@@ -11,6 +11,15 @@ struct Recording: Identifiable, Equatable {
 enum LengthLevel: Equatable {
     case ok, warn, over
     init(seconds: Double) { self = seconds >= 600 ? .over : seconds >= 300 ? .warn : .ok }
+
+    /// Shown beside the colour, so the state isn't told by colour alone.
+    var warning: String? {
+        switch self {
+        case .ok: nil
+        case .warn: "Over 5 min — consider wrapping up"
+        case .over: "Over 10 min — long recordings are harder for the agent"
+        }
+    }
 }
 
 func formatDuration(_ seconds: Double) -> String {

@@ -1,0 +1,274 @@
+import AppKit
+import SwiftUI
+
+/// What the picker returns. `rect` is display-local points, top-left origin.
+struct CaptureTarget {
+    var mode: Manifest.Capture.Mode
+    var displayID: CGDirectDisplayID
+    var rect: CGRect
+    var windowID: CGWindowID?
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+
+    static func with(displayID: CGDirectDisplayID) -> NSScreen? { screens.first { $0.displayID == displayID } }
+}
+
+/// Borderless panel that can take keyboard focus (Esc, Return, the W/H fields).
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    convenience init(frame: NSRect, level: NSWindow.Level) {
+        self.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        self.level = level
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    }
+}
+
+/// Canvas row 3. Opens on the screen under the pointer.
+// ponytail: one screen per pick (the one under the pointer); a panel per display if multi-monitor picking matters.
+@MainActor
+enum AreaPicker {
+    static func pick() async -> CaptureTarget? {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return nil }
+        let model = PickerModel(screen: screen)
+
+        return await withCheckedContinuation { continuation in
+            let panel = KeyPanel(frame: screen.frame, level: .screenSaver)
+            var finished = false
+            let finish: (CaptureTarget?) -> Void = { target in
+                guard !finished else { return }
+                finished = true
+                if target != nil { model.save() }
+                panel.orderOut(nil)
+                continuation.resume(returning: target)
+            }
+            panel.contentView = NSHostingView(rootView: PickerView(model: model, finish: finish))
+            NSApp.activate()
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+}
+
+@Observable @MainActor
+final class PickerModel {
+    let bounds: CGRect
+    let displayID: CGDirectDisplayID
+    /// Quartz global origin of this display, for window hit-testing.
+    let displayOrigin: CGPoint
+    var mode: Manifest.Capture.Mode
+    var rect: CGRect
+    var hover: (id: CGWindowID, rect: CGRect)?
+    var picked: (id: CGWindowID, rect: CGRect)?
+
+    init(screen: NSScreen) {
+        bounds = CGRect(origin: .zero, size: screen.frame.size)
+        displayID = screen.displayID
+        displayOrigin = CGDisplayBounds(screen.displayID).origin
+        let defaults = UserDefaults.standard
+        mode = defaults.string(forKey: "captureMode").flatMap(Manifest.Capture.Mode.init) ?? .area
+        if let saved = defaults.string(forKey: "captureRect") {
+            rect = AreaGeometry.clamp(NSRectFromString(saved), within: bounds)
+        } else {
+            rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: bounds)
+        }
+    }
+
+    /// The last mode and area are reused next time.
+    func save() {
+        UserDefaults.standard.set(mode.rawValue, forKey: "captureMode")
+        UserDefaults.standard.set(NSStringFromRect(rect), forKey: "captureRect")
+    }
+
+    /// The rect that will be recorded in the current mode, if any.
+    var selection: CGRect? {
+        switch mode {
+        case .area: rect
+        case .screen: bounds
+        case .window: picked?.rect
+        }
+    }
+
+    var target: CaptureTarget? {
+        guard let selection else { return nil }
+        return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowID: mode == .window ? picked?.id : nil)
+    }
+
+    /// Frontmost normal window under a display-local point, not ours.
+    func window(at p: CGPoint) -> (id: CGWindowID, rect: CGRect)? {
+        let global = CGPoint(x: p.x + displayOrigin.x, y: p.y + displayOrigin.y)
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowOwnerPID as String] as? pid_t) != getpid(),
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: dict), frame.contains(global),
+                  let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
+            return (id, frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y))
+        }
+        return nil
+    }
+}
+
+private struct PickerView: View {
+    @Bindable var model: PickerModel
+    let finish: (CaptureTarget?) -> Void
+    @State private var dragStart: CGRect?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            dim
+            switch model.mode {
+            case .area: areaFrame
+            case .window: windowLayer
+            case .screen: EmptyView()
+            }
+            captureBar.position(x: model.bounds.midX, y: model.bounds.maxY - 64)
+        }
+        .frame(width: model.bounds.width, height: model.bounds.height)
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// Everything outside the selection is dimmed and not recorded.
+    private var dim: some View {
+        let hole = model.mode == .window ? (model.picked ?? model.hover)?.rect : model.selection
+        return Path { p in
+            p.addRect(model.bounds)
+            if let hole { p.addRect(hole) }
+        }
+        .fill(.black.opacity(model.mode == .screen ? 0.15 : 0.5), style: FillStyle(eoFill: true))
+        .allowsHitTesting(false)
+    }
+
+    private var areaFrame: some View {
+        let r = model.rect
+        return ZStack(alignment: .topLeading) {
+            Rectangle().strokeBorder(.white, lineWidth: 2)
+                .contentShape(Rectangle())
+                .frame(width: r.width, height: r.height)
+                .gesture(DragGesture(minimumDistance: 1)
+                    .onChanged { v in
+                        let start = dragStart ?? model.rect
+                        dragStart = start
+                        model.rect = AreaGeometry.move(start, by: v.translation, within: model.bounds)
+                    }
+                    .onEnded { _ in dragStart = nil })
+                .offset(x: r.minX, y: r.minY)
+            Text("\(Int(r.width)) × \(Int(r.height))")
+                .monospacedDigit().padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+                .position(x: r.maxX - 60, y: r.maxY - 24)
+                .allowsHitTesting(false)
+            ForEach(Handle.allCases, id: \.self) { handle in
+                handleView(handle).position(handlePoint(handle, r))
+            }
+        }
+    }
+
+    private func handlePoint(_ h: Handle, _ r: CGRect) -> CGPoint {
+        CGPoint(x: h.movesLeft ? r.minX : h.movesRight ? r.maxX : r.midX,
+                y: h.movesTop ? r.minY : h.movesBottom ? r.maxY : r.midY)
+    }
+
+    private func handleView(_ h: Handle) -> some View {
+        let corner = (h.movesLeft || h.movesRight) && (h.movesTop || h.movesBottom)
+        let horizontal = h == .top || h == .bottom
+        let size = corner ? CGSize(width: 10, height: 10) : horizontal ? CGSize(width: 24, height: 6) : CGSize(width: 6, height: 24)
+        return RoundedRectangle(cornerRadius: corner ? 1 : 3)
+            .fill(.white)
+            .overlay(RoundedRectangle(cornerRadius: corner ? 1 : 3).strokeBorder(Color.accentColor))
+            .frame(width: size.width, height: size.height)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1)
+                .onChanged { v in
+                    let start = dragStart ?? model.rect
+                    dragStart = start
+                    model.rect = AreaGeometry.resize(start, handle: h, by: v.translation, within: model.bounds)
+                }
+                .onEnded { _ in dragStart = nil })
+            .accessibilityLabel("Resize handle")
+    }
+
+    /// Hover highlights a window, click picks it. The recording follows the window if it moves.
+    private var windowLayer: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let p) = phase { model.hover = model.window(at: p) } else { model.hover = nil }
+                }
+                .onTapGesture(coordinateSpace: .local) { p in model.picked = model.window(at: p) }
+            if let w = model.picked ?? model.hover {
+                Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
+                    .frame(width: w.rect.width, height: w.rect.height)
+                    .offset(x: w.rect.minX, y: w.rect.minY)
+                    .allowsHitTesting(false)
+                Text(model.picked == nil ? "Click to record this window · \(Int(w.rect.width)) × \(Int(w.rect.height))"
+                                         : "This window · \(Int(w.rect.width)) × \(Int(w.rect.height)). Windows on top of it are not captured.")
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                    .position(x: w.rect.midX, y: w.rect.midY)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var captureBar: some View {
+        let size = model.selection?.size ?? model.bounds.size
+        return HStack(spacing: 14) {
+            Picker("What to record", selection: $model.mode) {
+                Text("Whole screen").tag(Manifest.Capture.Mode.screen)
+                Text("Window").tag(Manifest.Capture.Mode.window)
+                Text("Area").tag(Manifest.Capture.Mode.area)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+
+            if model.mode == .area {
+                HStack(spacing: 6) {
+                    sizeField("W", \.width)
+                    sizeField("H", \.height)
+                }
+            } else if model.mode == .window && model.picked == nil {
+                Text("Hover a window, then click it").foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: size))) tokens / min").fontWeight(.semibold).monospacedDigit()
+                Text("whole screen ≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: model.bounds.size)))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
+            Button { finish(model.target) } label: { Label("Record", systemImage: "circle.fill") }
+                .buttonStyle(.borderedProminent).tint(.red)
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.target == nil)
+        }
+        .padding(10)
+        .background(Color(white: 0.11).opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+        .fixedSize()
+    }
+
+    /// Exact size in points, e.g. 390 × 844 for a phone viewport.
+    private func sizeField(_ label: String, _ key: WritableKeyPath<CGSize, CGFloat>) -> some View {
+        LabeledContent(label) {
+            TextField(label, value: Binding(
+                get: { Int(model.rect.size[keyPath: key]) },
+                set: { value in
+                    var size = model.rect.size
+                    size[keyPath: key] = CGFloat(value)
+                    model.rect = AreaGeometry.clamp(CGRect(origin: model.rect.origin, size: size), within: model.bounds)
+                }), format: .number)
+            .labelsHidden().frame(width: 56).multilineTextAlignment(.center)
+        }
+    }
+}

@@ -2,13 +2,27 @@ import SwiftUI
 
 @main
 struct RecorderApp: App {
-    @State private var library = Library()
+    @State private var library: Library
+    @State private var capture: CaptureController
     @State private var permissions = Permissions()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
+    init() {
+        let library = Library()
+        _library = State(initialValue: library)
+        _capture = State(initialValue: CaptureController(library: library))
+    }
+
     var body: some Scene {
-        MenuBarExtra("Recorder", systemImage: "record.circle") {
-            MenuContent(library: library, onboardingDone: onboardingDone)
+        MenuBarExtra {
+            MenuContent(library: library, capture: capture, onboardingDone: onboardingDone)
+        } label: {
+            // Canvas 2.3: red dot and timer while recording.
+            if let session = capture.session {
+                Label(formatDuration(session.elapsed), systemImage: "record.circle.fill").labelStyle(.titleAndIcon)
+            } else {
+                Image(systemName: "record.circle")
+            }
         }
 
         Window("Welcome to Recorder", id: "onboarding") {
@@ -23,19 +37,32 @@ struct RecorderApp: App {
     }
 }
 
-/// Canvas 2.2. The recording state (2.3) comes with capture in A2.
+/// Canvas 2.2 (idle) and 2.3 (recording).
 struct MenuContent: View {
     let library: Library
+    let capture: CaptureController
     let onboardingDone: Bool
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if let session = capture.session {
+            Button("Stop Recording · \(formatDuration(session.elapsed))") { capture.stop() }
+            Button("Discard Recording") { capture.discard() }
+            Divider()
+            if let warning = session.level.warning { Text(warning) }
+            Text("≈ \(TokenEstimator.format(session.tokens)) tokens to hand over · \(session.input.clicks.count) clicks")
+        } else {
+            idle
+        }
+    }
+
+    @ViewBuilder private var idle: some View {
         if !onboardingDone {
             Button("Finish Setup…") { openWindow(id: "onboarding"); NSApp.activate() }
             Divider()
         }
-        Button("Start Recording") {}  // A2: opens the area picker
-            .disabled(true)
+        Button("Start Recording") { capture.start() }
+            .disabled(!capture.isIdle)
         Text("Screen and microphone · clicks and cursor · no keystrokes")
         Divider()
 

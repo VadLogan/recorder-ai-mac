@@ -1,0 +1,44 @@
+import CoreGraphics
+import Foundation
+
+/// Plan item 7. An image costs about width × height ÷ 750 tokens; transcript about 200 tokens a minute.
+enum TokenEstimator {
+    static let maxLongSide: CGFloat = 1280
+
+    /// Key frame (and video) size for a capture size in points: long side at most 1280, even dimensions for H.264.
+    static func frameSize(for size: CGSize) -> CGSize {
+        let scale = min(1, maxLongSide / max(size.width, size.height, 1))
+        return CGSize(width: max(2, (size.width * scale / 2).rounded() * 2),
+                      height: max(2, (size.height * scale / 2).rounded() * 2))
+    }
+
+    static func frameTokens(_ size: CGSize) -> Double {
+        let f = frameSize(for: size)
+        return f.width * f.height / 750
+    }
+
+    /// Live projection: one frame every 10 s plus the one at t=0, plus transcript. Click and scene
+    /// frames are left out because they can't be predicted; the final estimate counts real frames.
+    static func projected(seconds t: Double, area: CGSize) -> Double {
+        (floor(t / 10) + 1) * frameTokens(area) + 200 * t / 60
+    }
+
+    static func perMinute(area: CGSize) -> Double { 6 * frameTokens(area) + 200 }
+
+    /// "3.4k", or the plain number below 1000.
+    static func format(_ tokens: Double) -> String {
+        tokens >= 1000 ? String(format: "%.1fk", tokens / 1000) : String(Int(tokens))
+    }
+}
+
+/// Sortable recording id: 48-bit millisecond time + 80 random bits, Crockford base32.
+enum ULID {
+    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    static func make(date: Date = .now) -> String {
+        var ms = UInt64(max(0, date.timeIntervalSince1970 * 1000))
+        var time = [Character]()
+        for _ in 0..<10 { time.insert(alphabet[Int(ms % 32)], at: 0); ms /= 32 }
+        return String(time) + String((0..<16).map { _ in alphabet[Int.random(in: 0..<32)] })
+    }
+}

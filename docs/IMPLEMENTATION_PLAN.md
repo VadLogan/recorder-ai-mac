@@ -60,8 +60,9 @@ The JSON Schema lives in `schema/`. Swift `Codable` types and TS `zod` types are
    - The area is locked during recording, shown by a red frame and a label with the timer and size. The panel ignores mouse events so the screen stays usable.
    - The app's own windows (HUD, frame, label) are excluded from capture with `SCContentFilter(excludingWindows:)`.
    - HUD (4.1–4.2): timer white / yellow after 5 min / red after 10 min, with a text warning beside the colour; mic level; projected tokens labelled "cost of handing over the recording"; click count; Stop.
-5. **Input** (`Input/ClickTap.swift`): a listen-only `CGEventTap` for mouse-down events plus a 10 Hz cursor sampler. Points are converted to area coordinates and anything outside the area is dropped. No keyboard events, by design.
-   - **To check first in A2:** whether a listen-only tap for mouse events needs Accessibility at all. If it works without it, drop that permission from onboarding (1.2) and Settings (6.1) and update the canvas; onboarding then asks for two permissions.
+5. **Input** (`Input/InputRecorder.swift`): a global `NSEvent` monitor for mouse-down events plus a 10 Hz cursor sampler. Points are converted to area coordinates and anything outside the area is dropped. No keyboard events, by design.
+   - A global monitor was chosen over a `CGEventTap` because Apple documents that only key events need Accessibility; mouse events don't. It also never sees clicks on the app's own windows (the HUD's Stop).
+   - **To confirm on a real recording:** clicks are recorded with Accessibility off. If they are, drop that permission from onboarding (1.2) and Settings (6.1) and update the canvas; onboarding then asks for two permissions.
 6. **Processing** (5.1): runs after Stop, with a panel showing the steps.
    - **Key frames:** one every 10 s, plus one 300 ms after each click, plus scene changes. A scene change is a downscaled frame-difference above a threshold. Near-duplicates are removed. Frames are downscaled so the long side is at most 1280 and saved as JPEG at 0.8 quality.
    - **Transcription:** WhisperKit, run in the background. The default model is base.en; small and large-v3-turbo are offered for other languages. Models download to `~/Library/Application Support/Recorder/models/`.
