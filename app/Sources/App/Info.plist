@@ -22,5 +22,7 @@
 	<string>1</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Recorder records your voice so Claude Code gets your explanation along with the screen.</string>
 </dict>
 </plist>

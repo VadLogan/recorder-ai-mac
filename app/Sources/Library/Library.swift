@@ -1,0 +1,80 @@
+import Foundation
+
+struct Recording: Identifiable, Equatable {
+    var manifest: Manifest
+    var url: URL
+    var sizeBytes: Int64
+    var id: String { manifest.id }
+}
+
+/// Length rule from the requirements: no warning, yellow after 5 min, red after 10 min.
+enum LengthLevel: Equatable {
+    case ok, warn, over
+    init(seconds: Double) { self = seconds >= 600 ? .over : seconds >= 300 ? .warn : .ok }
+}
+
+func formatDuration(_ seconds: Double) -> String {
+    let s = Int(seconds)
+    return String(format: "%d:%02d", s / 60, s % 60)
+}
+
+/// The recordings folder the MCP server also reads. Rescans when entries appear, disappear or are
+/// renamed, which covers the writer's `.<id>.partial` → `<id>` rename.
+@Observable @MainActor
+final class Library {
+    let root: URL
+    private(set) var recordings: [Recording] = []
+    @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+
+    /// RECORDER_RECORDINGS_DIR points the app at another folder, e.g. schema/fixtures during development.
+    static var defaultRoot: URL {
+        if let dir = ProcessInfo.processInfo.environment["RECORDER_RECORDINGS_DIR"] {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        return URL.applicationSupportDirectory.appending(path: "Recorder/recordings", directoryHint: .isDirectory)
+    }
+
+    init(root: URL = Library.defaultRoot) {
+        self.root = root
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        refresh()
+        watch()
+    }
+
+    var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
+
+    func refresh() {
+        let new = Self.scan(root)
+        if new != recordings { recordings = new }
+    }
+
+    /// Ready packages, newest first. Hidden entries (`.<id>.partial`) and packages that don't load are skipped.
+    nonisolated static func scan(_ root: URL) -> [Recording] {
+        let fm = FileManager.default
+        let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return dirs.compactMap { dir -> Recording? in
+            guard let manifest = try? Manifest.load(from: dir), manifest.status == .ready else { return nil }
+            return Recording(manifest: manifest, url: dir, sizeBytes: size(of: dir))
+        }
+        .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+    }
+
+    nonisolated static func size(of dir: URL) -> Int64 {
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey])
+        var total: Int64 = 0
+        while let url = files?.nextObject() as? URL {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return total
+    }
+
+    private func watch() {
+        let fd = open(root.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+}

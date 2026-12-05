@@ -21,6 +21,12 @@ targets:
       properties:
         LSUIElement: true
         CFBundleDisplayName: Recorder
+        NSMicrophoneUsageDescription: Recorder records your voice so Claude Code gets your explanation along with the screen.
+    entitlements:
+      path: Sources/App/Recorder.entitlements
+      properties:
+        # Hardened runtime blocks the microphone without this.
+        com.apple.security.device.audio-input: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.vadlogan.recorder

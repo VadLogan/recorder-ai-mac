@@ -59,18 +59,25 @@ struct RecordingPackage: Equatable, Sendable {
     enum LoadError: Error, Equatable { case newerSchema(Int) }
 
     static func load(from dir: URL) throws -> RecordingPackage {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        func read<T: Decodable>(_ name: String) throws -> T {
-            try decoder.decode(T.self, from: Data(contentsOf: dir.appendingPathComponent("\(name).json")))
-        }
+        try RecordingPackage(manifest: Manifest.load(from: dir), transcript: readJSON(dir, "transcript"),
+                             clicks: readJSON(dir, "clicks"), cursor: readJSON(dir, "cursor"), frames: readJSON(dir, "frames"))
+    }
+}
+
+extension Manifest {
+    static func load(from dir: URL) throws -> Manifest {
         // Check the version before decoding the rest: a newer major may have changed any field.
         struct Version: Decodable { var schemaVersion: Int }
-        let version: Version = try read("manifest")
-        guard version.schemaVersion <= Manifest.currentSchemaVersion else {
-            throw LoadError.newerSchema(version.schemaVersion)
+        let version: Version = try readJSON(dir, "manifest")
+        guard version.schemaVersion <= currentSchemaVersion else {
+            throw RecordingPackage.LoadError.newerSchema(version.schemaVersion)
         }
-        return try RecordingPackage(manifest: read("manifest"), transcript: read("transcript"),
-                                    clicks: read("clicks"), cursor: read("cursor"), frames: read("frames"))
+        return try readJSON(dir, "manifest")
     }
+}
+
+private func readJSON<T: Decodable>(_ dir: URL, _ name: String) throws -> T {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return try decoder.decode(T.self, from: Data(contentsOf: dir.appendingPathComponent("\(name).json")))
 }
