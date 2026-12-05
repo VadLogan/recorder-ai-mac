@@ -1,0 +1,38 @@
+name: Recorder
+options:
+  bundleIdPrefix: io.github.vadlogan
+  deploymentTarget:
+    macOS: "15.0"
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Recorder:
+    type: application
+    platform: macOS
+    sources: [Sources]
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: Recorder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.vadlogan.recorder
+        ENABLE_HARDENED_RUNTIME: YES
+    scheme:
+      testTargets: [RecorderTests]
+  RecorderTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Recorder

@@ -1,0 +1,9 @@
+// Default: ad hoc signing, so the project builds anywhere (CI included).
+// macOS ties Screen Recording permission to the signature, so with ad hoc signing
+// it resets after every rebuild. Local.xcconfig (gitignored) switches to your
+// stable Apple Development certificate; copy Local.xcconfig.example to start.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

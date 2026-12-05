@@ -1,0 +1,40 @@
+# Recorder for Claude Code
+
+A free, open-source macOS menu bar app that records part of your screen, your voice and your clicks, and hands the recording to Claude Code as a package (timestamped transcript, key frames, clicks). Everything runs locally: no account, no cloud.
+
+Status: POC, Phase A0 (scaffolding). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+
+## Layout
+
+- `app/`: the Swift macOS app (macOS 15+), generated with XcodeGen from `app/project.yml`
+- `schema/`: the package format (`package-v1.schema.json`), a validator and the golden fixture package
+
+## Build the app
+
+```bash
+brew install xcodegen
+cd app && xcodegen && open Recorder.xcodeproj
+```
+
+Without a signing team the app is signed ad hoc, so macOS asks for Screen Recording again after every rebuild. To keep the permission, sign with your stable Apple Development certificate:
+
+```bash
+cp app/Config/Local.xcconfig.example app/Config/Local.xcconfig   # then set DEVELOPMENT_TEAM
+```
+
+Run the tests:
+
+```bash
+cd app && xcodegen && xcodebuild test -project Recorder.xcodeproj -scheme Recorder -destination 'platform=macOS'
+```
+
+## Check a package against the schema
+
+```bash
+pip install jsonschema
+python3 schema/validate.py schema/fixtures/sample-recording
+```
+
+## License
+
+MIT

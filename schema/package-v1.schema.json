@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VadLogan/recorder-ai/schema/package-v1.schema.json",
+  "title": "Recorder package v1",
+  "description": "One recording folder: <id>/ with manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4. This schema describes the JSON files as one object keyed by file name without .json. Readers ignore unknown fields. Times are seconds from the start of the recording. Coordinates are points relative to the top-left of the capture area.",
+  "type": "object",
+  "required": ["manifest", "transcript", "clicks", "cursor", "frames"],
+  "properties": {
+    "manifest": { "$ref": "#/$defs/manifest" },
+    "transcript": { "type": "array", "items": { "$ref": "#/$defs/segment" } },
+    "clicks": { "type": "array", "items": { "$ref": "#/$defs/click" } },
+    "cursor": { "type": "array", "items": { "$ref": "#/$defs/cursorSample" } },
+    "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } }
+  },
+  "$defs": {
+    "seconds": { "type": "number", "minimum": 0 },
+    "size": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "title", "createdAt", "durationSec", "status", "capture", "transcription", "counts", "tokenEstimate"],
+      "properties": {
+        "schemaVersion": { "const": 1, "description": "Major version. A reader that sees a higher one must ask the user to update." },
+        "id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "ULID, also the folder name." },
+        "title": { "type": "string", "minLength": 1, "description": "First transcript phrase cut to 60 characters, renamable." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "durationSec": { "$ref": "#/$defs/seconds" },
+        "status": { "enum": ["processing", "ready", "failed"] },
+        "capture": {
+          "type": "object",
+          "required": ["mode", "rect", "displayScale", "frameSize"],
+          "properties": {
+            "mode": { "enum": ["screen", "window", "area"] },
+            "rect": {
+              "type": "object",
+              "description": "Captured area in global display points at the start of the recording.",
+              "required": ["x", "y", "width", "height"],
+              "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "displayScale": { "type": "number", "exclusiveMinimum": 0 },
+            "frameSize": { "$ref": "#/$defs/size", "description": "Pixel size of the key frames (long side at most 1280)." }
+          }
+        },
+        "transcription": {
+          "type": "object",
+          "required": ["model", "language"],
+          "properties": {
+            "model": { "type": "string", "minLength": 1 },
+            "language": { "type": "string", "minLength": 2, "description": "ISO 639-1 code." }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": ["frames", "clicks", "words"],
+          "properties": {
+            "frames": { "type": "integer", "minimum": 0 },
+            "clicks": { "type": "integer", "minimum": 0 },
+            "words": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." }
+      }
+    },
+    "segment": {
+      "type": "object",
+      "required": ["start", "end", "text"],
+      "properties": {
+        "start": { "$ref": "#/$defs/seconds" },
+        "end": { "$ref": "#/$defs/seconds" },
+        "text": { "type": "string" }
+      }
+    },
+    "click": {
+      "type": "object",
+      "required": ["t", "x", "y", "button"],
+      "properties": {
+        "t": { "$ref": "#/$defs/seconds" },
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "button": { "enum": ["left", "right", "other"] }
+      }
+    },
+    "cursorSample": {
+      "type": "object",
+      "required": ["t", "x", "y"],
+      "properties": {
+        "t": { "$ref": "#/$defs/seconds" },
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["file", "t", "reason"],
+      "properties": {
+        "file": { "type": "string", "pattern": "^frames/[0-9]{4}\\.jpg$" },
+        "t": { "$ref": "#/$defs/seconds" },
+        "reason": { "enum": ["interval", "click", "scene"] }
+      }
+    }
+  }
+}

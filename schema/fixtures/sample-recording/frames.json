@@ -1,0 +1,22 @@
+[
+  {
+    "file": "frames/0001.jpg",
+    "t": 0.0,
+    "reason": "interval"
+  },
+  {
+    "file": "frames/0002.jpg",
+    "t": 9.2,
+    "reason": "click"
+  },
+  {
+    "file": "frames/0003.jpg",
+    "t": 12.7,
+    "reason": "click"
+  },
+  {
+    "file": "frames/0004.jpg",
+    "t": 20.0,
+    "reason": "interval"
+  }
+]

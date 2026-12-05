@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "01JEB5R2X0Q8M4N7T9V3W6Y1ZK",
+  "title": "The sign-up form shows undefined instead of an error",
+  "createdAt": "2026-12-05T14:12:00Z",
+  "durationSec": 24.0,
+  "status": "ready",
+  "capture": {
+    "mode": "area",
+    "rect": {
+      "x": 240,
+      "y": 140,
+      "width": 760,
+      "height": 560
+    },
+    "displayScale": 2,
+    "frameSize": {
+      "width": 760,
+      "height": 560
+    }
+  },
+  "transcription": {
+    "model": "openai_whisper-base.en",
+    "language": "en"
+  },
+  "counts": {
+    "frames": 4,
+    "clicks": 2,
+    "words": 44
+  },
+  "tokenEstimate": 2331
+}

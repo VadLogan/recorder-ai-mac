@@ -1,0 +1,22 @@
+[
+  {
+    "start": 0.4,
+    "end": 3.2,
+    "text": "The sign-up form shows undefined instead of an error."
+  },
+  {
+    "start": 4.0,
+    "end": 9.5,
+    "text": "I type a password that is too short and click Create account."
+  },
+  {
+    "start": 11.0,
+    "end": 15.2,
+    "text": "Right here, under the button, it just says undefined."
+  },
+  {
+    "start": 16.0,
+    "end": 22.8,
+    "text": "It should say password must be at least 8 characters under the password field."
+  }
+]
