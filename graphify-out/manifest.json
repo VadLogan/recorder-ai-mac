@@ -1,0 +1,248 @@
+{
+  "app/Sources/App/HotKey.swift": {
+    "mtime": 1796469403.857989,
+    "seen": 1796494571.175333,
+    "ast_hash": "30965b871f531237d03b59bba8ef3748",
+    "semantic_hash": "30965b871f531237d03b59bba8ef3748"
+  },
+  "app/Sources/App/RecorderApp.swift": {
+    "mtime": 1796478133.2454221,
+    "seen": 1796494571.175336,
+    "ast_hash": "fe1dabd94d0dd75df8b9707ed59df83a",
+    "semantic_hash": "fe1dabd94d0dd75df8b9707ed59df83a"
+  },
+  "app/Sources/Capture/AreaGeometry.swift": {
+    "mtime": 1796462293.6260357,
+    "seen": 1796494571.175337,
+    "ast_hash": "fc41b64b206a8035a44b2baab7979efc",
+    "semantic_hash": "fc41b64b206a8035a44b2baab7979efc"
+  },
+  "app/Sources/Capture/AreaPicker.swift": {
+    "mtime": 1796471175.8475902,
+    "seen": 1796494571.175337,
+    "ast_hash": "9dce661fab931268c6301a97f64488b3",
+    "semantic_hash": "9dce661fab931268c6301a97f64488b3"
+  },
+  "app/Sources/Capture/CaptureController.swift": {
+    "mtime": 1796486013.8971312,
+    "seen": 1796494571.175338,
+    "ast_hash": "ccae1f3954b6b4a1103712f9600525f3",
+    "semantic_hash": "ccae1f3954b6b4a1103712f9600525f3"
+  },
+  "app/Sources/Capture/RecordingSession.swift": {
+    "mtime": 1796463104.9863262,
+    "seen": 1796494571.175338,
+    "ast_hash": "c56327e13001c5bf7a60a17b4f3558a9",
+    "semantic_hash": "c56327e13001c5bf7a60a17b4f3558a9"
+  },
+  "app/Sources/Input/InputRecorder.swift": {
+    "mtime": 1796462366.6873944,
+    "seen": 1796494571.175339,
+    "ast_hash": "c25196efc318324a34eedea2d70f7a12",
+    "semantic_hash": "c25196efc318324a34eedea2d70f7a12"
+  },
+  "app/Sources/Library/Library.swift": {
+    "mtime": 1796463666.5155158,
+    "seen": 1796494571.175339,
+    "ast_hash": "a2ac918a0cb3bdaffd3ca92b2848f9bd",
+    "semantic_hash": "a2ac918a0cb3bdaffd3ca92b2848f9bd"
+  },
+  "app/Sources/Library/RecordingsView.swift": {
+    "mtime": 1796468330.7327368,
+    "seen": 1796494571.17534,
+    "ast_hash": "a87b9157cd58886844e6f2d8aa39300b",
+    "semantic_hash": "a87b9157cd58886844e6f2d8aa39300b"
+  },
+  "app/Sources/Library/SettingsView.swift": {
+    "mtime": 1796463032.2610488,
+    "seen": 1796494571.17534,
+    "ast_hash": "d9ca04b5260768e05cc1e3f606dadc35",
+    "semantic_hash": "d9ca04b5260768e05cc1e3f606dadc35"
+  },
+  "app/Sources/Onboarding/OnboardingView.swift": {
+    "mtime": 1796463032.1238396,
+    "seen": 1796494571.1753411,
+    "ast_hash": "7b107361604eb503ee40ada2c7be8fbf",
+    "semantic_hash": "7b107361604eb503ee40ada2c7be8fbf"
+  },
+  "app/Sources/Onboarding/Permissions.swift": {
+    "mtime": 1796461007.1420553,
+    "seen": 1796494571.1753411,
+    "ast_hash": "9930a05a03607bfff61d507855c2364e",
+    "semantic_hash": "9930a05a03607bfff61d507855c2364e"
+  },
+  "app/Sources/Processing/KeyFrames.swift": {
+    "mtime": 1796463097.3224487,
+    "seen": 1796494571.175342,
+    "ast_hash": "b9cb062d86cfcd83c02e731f587d7361",
+    "semantic_hash": "b9cb062d86cfcd83c02e731f587d7361"
+  },
+  "app/Sources/Processing/Package.swift": {
+    "mtime": 1796461024.2192295,
+    "seen": 1796494571.175342,
+    "ast_hash": "01155cb6a43a44e158dfa7e84faad920",
+    "semantic_hash": "01155cb6a43a44e158dfa7e84faad920"
+  },
+  "app/Sources/Processing/PackageWriter.swift": {
+    "mtime": 1796463276.0068433,
+    "seen": 1796494571.175343,
+    "ast_hash": "6bec05a546397ef07025ee0c2f5f484e",
+    "semantic_hash": "6bec05a546397ef07025ee0c2f5f484e"
+  },
+  "app/Sources/Processing/ProcessingView.swift": {
+    "mtime": 1796463141.6003046,
+    "seen": 1796494571.175343,
+    "ast_hash": "5ef81b4671f211116eaaea3daa1d4401",
+    "semantic_hash": "5ef81b4671f211116eaaea3daa1d4401"
+  },
+  "app/Sources/Processing/TokenEstimator.swift": {
+    "mtime": 1796462293.8156846,
+    "seen": 1796494571.1753442,
+    "ast_hash": "c9fc1b46b40d754172ed9fa481b9d411",
+    "semantic_hash": "c9fc1b46b40d754172ed9fa481b9d411"
+  },
+  "app/Sources/Transcription/ModelCatalog.swift": {
+    "mtime": 1796461007.3146644,
+    "seen": 1796494571.1753442,
+    "ast_hash": "7bb133a9d1d26b81043fe687bcc6862e",
+    "semantic_hash": "7bb133a9d1d26b81043fe687bcc6862e"
+  },
+  "app/Sources/Transcription/ModelInstaller.swift": {
+    "mtime": 1796463105.2748096,
+    "seen": 1796494571.1753442,
+    "ast_hash": "936bdd040a85e626d2a1258dfb0dd579",
+    "semantic_hash": "936bdd040a85e626d2a1258dfb0dd579"
+  },
+  "app/Tests/CaptureMathTests.swift": {
+    "mtime": 1796462293.9521813,
+    "seen": 1796494571.175345,
+    "ast_hash": "5507a5ec14f551890922f290fa64cf7f",
+    "semantic_hash": "5507a5ec14f551890922f290fa64cf7f"
+  },
+  "app/Tests/LibraryTests.swift": {
+    "mtime": 1796468351.4419992,
+    "seen": 1796494571.175345,
+    "ast_hash": "4395eb327ce6c0047b4f98ba025beb58",
+    "semantic_hash": "4395eb327ce6c0047b4f98ba025beb58"
+  },
+  "app/Tests/PackageTests.swift": {
+    "mtime": 1796460576.2124062,
+    "seen": 1796494571.175346,
+    "ast_hash": "8ae409370873a916c70e0ba8a5dface6",
+    "semantic_hash": "8ae409370873a916c70e0ba8a5dface6"
+  },
+  "app/Tests/ProcessingTests.swift": {
+    "mtime": 1796463666.7868438,
+    "seen": 1796494571.1753469,
+    "ast_hash": "d65e901d9438c3d614f14f792acc4bfc",
+    "semantic_hash": "d65e901d9438c3d614f14f792acc4bfc"
+  },
+  "schema/fixtures/sample-recording/clicks.json": {
+    "mtime": 1796460538.5754044,
+    "seen": 1796494571.1753469,
+    "ast_hash": "9cdeb488f5f7fdff21703791a78c7d16",
+    "semantic_hash": "9cdeb488f5f7fdff21703791a78c7d16"
+  },
+  "schema/fixtures/sample-recording/cursor.json": {
+    "mtime": 1796460538.5761106,
+    "seen": 1796494571.175348,
+    "ast_hash": "dd0ce2e3cc1c256b90d2f8522da778e3",
+    "semantic_hash": "dd0ce2e3cc1c256b90d2f8522da778e3"
+  },
+  "schema/fixtures/sample-recording/frames.json": {
+    "mtime": 1796460538.576229,
+    "seen": 1796494571.175348,
+    "ast_hash": "8dfdaf979c9e68a8d9e53e702edff536",
+    "semantic_hash": "8dfdaf979c9e68a8d9e53e702edff536"
+  },
+  "schema/fixtures/sample-recording/manifest.json": {
+    "mtime": 1796460538.5748801,
+    "seen": 1796494571.175348,
+    "ast_hash": "6017b4c6e27bdc50bb58c7615401654f",
+    "semantic_hash": "6017b4c6e27bdc50bb58c7615401654f"
+  },
+  "schema/fixtures/sample-recording/transcript.json": {
+    "mtime": 1796460538.575055,
+    "seen": 1796494571.175349,
+    "ast_hash": "8f64e28d9d04a703ae72fa19e6ed799c",
+    "semantic_hash": "8f64e28d9d04a703ae72fa19e6ed799c"
+  },
+  "schema/package-v1.schema.json": {
+    "mtime": 1796460510.2274973,
+    "seen": 1796494571.175349,
+    "ast_hash": "3146c0d6a9278dc43debe2986e97563f",
+    "semantic_hash": "3146c0d6a9278dc43debe2986e97563f"
+  },
+  "schema/validate.py": {
+    "mtime": 1796460510.412441,
+    "seen": 1796494571.17535,
+    "ast_hash": "59cdbdd63f605e443003d6bb3c932f6d",
+    "semantic_hash": "59cdbdd63f605e443003d6bb3c932f6d"
+  },
+  "scripts/rebuild.sh": {
+    "mtime": 1796478183.7981248,
+    "seen": 1796494571.17535,
+    "ast_hash": "58efd9607e2a52f32d7a5e6d0f03b36c",
+    "semantic_hash": "58efd9607e2a52f32d7a5e6d0f03b36c"
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1796460576.3584898,
+    "seen": 1796494571.1753511,
+    "ast_hash": "9481f312b6643c29289e74ee93672c71",
+    "semantic_hash": "9481f312b6643c29289e74ee93672c71"
+  },
+  "README.md": {
+    "mtime": 1796468608.236552,
+    "seen": 1796494571.1753511,
+    "ast_hash": "520f2db22bb1118aca81a29d26ef2c93",
+    "semantic_hash": "520f2db22bb1118aca81a29d26ef2c93"
+  },
+  "app/project.yml": {
+    "mtime": 1796463014.1621633,
+    "seen": 1796494571.175352,
+    "ast_hash": "f2d02c0ae8ffac0784ee58a141eeb841",
+    "semantic_hash": "f2d02c0ae8ffac0784ee58a141eeb841"
+  },
+  "docs/IMPLEMENTATION_PLAN.md": {
+    "mtime": 1796462431.6671557,
+    "seen": 1796494571.175352,
+    "ast_hash": "b4cf38f62d0feba127910394186f9bd1",
+    "semantic_hash": "b4cf38f62d0feba127910394186f9bd1"
+  },
+  "docs/POC and MVP Requirements macOS Recorder for Claude Code.md": {
+    "mtime": 1796459891.3682127,
+    "seen": 1796494571.175353,
+    "ast_hash": "0812d970e7ab05e64fe18fd87469415b",
+    "semantic_hash": "0812d970e7ab05e64fe18fd87469415b"
+  },
+  "schema/fixtures/sample-recording/frames/0001.jpg": {
+    "mtime": 1796460528.8638074,
+    "seen": 1796494571.175353,
+    "ast_hash": "57cc897da69cf6cf994ec35e1a102c56",
+    "semantic_hash": "57cc897da69cf6cf994ec35e1a102c56"
+  },
+  "schema/fixtures/sample-recording/frames/0002.jpg": {
+    "mtime": 1796460528.8647268,
+    "seen": 1796494571.175353,
+    "ast_hash": "1a6f2def73a2a9584bf9cdee51d4c4e8",
+    "semantic_hash": "1a6f2def73a2a9584bf9cdee51d4c4e8"
+  },
+  "schema/fixtures/sample-recording/frames/0003.jpg": {
+    "mtime": 1796460528.8656101,
+    "seen": 1796494571.175354,
+    "ast_hash": "39ef6066b707873adb99408574995c80",
+    "semantic_hash": "39ef6066b707873adb99408574995c80"
+  },
+  "schema/fixtures/sample-recording/frames/0004.jpg": {
+    "mtime": 1796460528.866551,
+    "seen": 1796494571.175354,
+    "ast_hash": "b3009d173725265c2a9ed6f3dfc8f21a",
+    "semantic_hash": "b3009d173725265c2a9ed6f3dfc8f21a"
+  },
+  "schema/fixtures/sample-recording/video.mp4": {
+    "mtime": 1796460529.1227133,
+    "seen": 1796494571.175355,
+    "ast_hash": "7311345ea0aa841443e4aab929c878b9",
+    "semantic_hash": "7311345ea0aa841443e4aab929c878b9"
+  }
+}
