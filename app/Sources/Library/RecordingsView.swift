@@ -85,6 +85,24 @@ extension LengthLevel {
     }
 }
 
+/// AppKit's player view. SwiftUI's `VideoPlayer` aborts at launch of this window on macOS 27
+/// (type metadata failure inside `_AVKit_SwiftUI`), so it is not used.
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+
 @Observable @MainActor
 final class PlayerModel {
     let player = AVPlayer()
@@ -179,7 +197,8 @@ private struct RecordingDetail: View {
 
     private var video: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VideoPlayer(player: player.player) { overlay }
+            PlayerView(player: player.player)
+                .overlay { overlay }
                 .aspectRatio(CGFloat(m.capture.frameSize.width) / CGFloat(max(m.capture.frameSize.height, 1)), contentMode: .fit)
                 .frame(maxHeight: 480)
                 .clipShape(RoundedRectangle(cornerRadius: 8))

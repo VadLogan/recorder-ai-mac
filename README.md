@@ -16,6 +16,12 @@ brew install xcodegen
 cd app && xcodegen && open Recorder.xcodeproj
 ```
 
+Or from the terminal, rebuild and relaunch in one step (add `test` to run the unit tests first):
+
+```bash
+scripts/rebuild.sh
+```
+
 Without a signing team the app is signed ad hoc, so macOS asks for Screen Recording again after every rebuild. To keep the permission, sign with your stable Apple Development certificate:
 
 ```bash

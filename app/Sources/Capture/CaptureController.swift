@@ -15,6 +15,16 @@ final class CaptureController {
     init(library: Library, installer: ModelInstaller) {
         self.library = library
         self.installer = installer
+        HotKey.register { [weak self] in self?.toggle() }
+    }
+
+    /// Global hot key: start from idle, stop while recording, ignore while picking.
+    func toggle() {
+        switch state {
+        case .idle: start()
+        case .recording: stop()
+        case .picking: break
+        }
     }
 
     var session: RecordingSession? {
@@ -144,22 +154,28 @@ private struct HUDView: View {
     let stop: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        // Compact: no reserved width; long texts live in tooltips (the full warning is also in the menu).
+        HStack(spacing: 12) {
             Circle().fill(.red).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
                 Text(formatDuration(session.elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
                     .foregroundStyle(session.level.color)
-                Text(session.level.warning ?? "Recording").font(.caption).foregroundStyle(session.level.color.opacity(0.85))
+                // "Over 5 min — consider wrapping up" → "Over 5 min"
+                Text(session.level.warning.map { String($0.split(separator: " — ")[0]) } ?? "Recording")
+                    .font(.caption).foregroundStyle(session.level.color.opacity(0.85))
             }
-            .frame(width: 280, alignment: .leading)
-            Capsule().fill(.white.opacity(0.2)).frame(width: 44, height: 6)
-                .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 44 * CGFloat(session.micLevel), height: 6) }
+            // The panel is sized once at start; leave room for "10:00" and "Over 10 min" so nothing clips later.
+            .frame(minWidth: 76, alignment: .leading)
+            .help(session.level.warning ?? "")
+            Capsule().fill(.white.opacity(0.2)).frame(width: 32, height: 6)
+                .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 32 * CGFloat(session.micLevel), height: 6) }
                 .accessibilityLabel("Microphone level")
             VStack(alignment: .leading, spacing: 1) {
                 Text("≈ \(TokenEstimator.format(session.tokens)) tokens").fontWeight(.semibold).monospacedDigit()
-                Text("cost of handing over the recording").font(.caption).foregroundStyle(.secondary)
+                Text("\(session.input.clicks.count) clicks").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
-            Text("\(session.input.clicks.count) clicks").monospacedDigit()
+            .fixedSize()
+            .help("Approximate cost of handing over the recording")
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

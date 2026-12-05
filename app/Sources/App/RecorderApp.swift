@@ -18,7 +18,7 @@ struct RecorderApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(library: library, capture: capture, onboardingDone: onboardingDone)
+            MenuContent(library: library, capture: capture, permissions: permissions, onboardingDone: onboardingDone)
         } label: {
             // Canvas 2.3: red dot and timer while recording.
             if let session = capture.session {
@@ -49,12 +49,14 @@ struct RecorderApp: App {
 struct MenuContent: View {
     let library: Library
     let capture: CaptureController
+    let permissions: Permissions
     let onboardingDone: Bool
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if let session = capture.session {
             Button("Stop Recording · \(formatDuration(session.elapsed))") { capture.stop() }
+                .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
             Button("Discard Recording") { capture.discard() }
             Divider()
             if let warning = session.level.warning { Text(warning) }
@@ -70,6 +72,7 @@ struct MenuContent: View {
             Divider()
         }
         Button("Start Recording") { capture.start() }
+            .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
             .disabled(!capture.isIdle)
         Text("Screen and microphone · clicks and cursor · no keystrokes")
         Divider()
@@ -84,8 +87,27 @@ struct MenuContent: View {
         }
         Button("Show All Recordings…") { showRecordings(nil) }
         Divider()
+        permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    /// Status of each permission, with a way to fix it. Refreshed every time the menu opens.
+    private var permissionsMenu: some View {
+        Menu("Permissions · \(permissions.grantedCount) of \(Permissions.Kind.allCases.count) allowed") {
+            ForEach(Permissions.Kind.allCases) { kind in
+                let granted = permissions.granted[kind] == true
+                Menu {
+                    Text(kind.reason)
+                    Divider()
+                    Button(granted ? "Open System Settings…" : "Allow…") { permissions.request(kind) }
+                } label: {
+                    Label("\(kind.title) — \(granted ? "Allowed" : "Not allowed")",
+                          systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                }
+            }
+        }
+        .onAppear { permissions.refresh() }
     }
 
     private func showRecordings(_ id: String?) {

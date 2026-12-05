@@ -64,7 +64,9 @@ final class PickerModel {
     let displayID: CGDirectDisplayID
     /// Quartz global origin of this display, for window hit-testing.
     let displayOrigin: CGPoint
-    var mode: Manifest.Capture.Mode
+    var mode: Manifest.Capture.Mode {
+        didSet { if mode == .window && picked == nil { picked = topWindow() } }
+    }
     var rect: CGRect
     var hover: (id: CGWindowID, rect: CGRect)?
     var picked: (id: CGWindowID, rect: CGRect)?
@@ -80,6 +82,7 @@ final class PickerModel {
         } else {
             rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: bounds)
         }
+        if mode == .window { picked = topWindow() }
     }
 
     /// The last mode and area are reused next time.
@@ -105,12 +108,25 @@ final class PickerModel {
     /// Frontmost normal window under a display-local point, not ours.
     func window(at p: CGPoint) -> (id: CGWindowID, rect: CGRect)? {
         let global = CGPoint(x: p.x + displayOrigin.x, y: p.y + displayOrigin.y)
+        return frontmostWindow { $0.contains(global) }
+    }
+
+    /// Frontmost visible window on this display, pre-picked in Window mode.
+    func topWindow() -> (id: CGWindowID, rect: CGRect)? {
+        let display = CGRect(origin: displayOrigin, size: bounds.size)
+        // ponytail: 100 pt floor skips invisible helper windows some apps keep at layer 0.
+        return frontmostWindow { $0.intersects(display) && $0.width >= 100 && $0.height >= 100 }
+    }
+
+    /// Normal windows (layer 0, not ours) front to back; first whose Quartz global frame matches.
+    private func frontmostWindow(where match: (CGRect) -> Bool) -> (id: CGWindowID, rect: CGRect)? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowOwnerPID as String] as? pid_t) != getpid(),
                   let dict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: dict), frame.contains(global),
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let frame = CGRect(dictionaryRepresentation: dict), match(frame),
                   let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
             return (id, frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y))
         }
@@ -122,6 +138,22 @@ private struct PickerView: View {
     @Bindable var model: PickerModel
     let finish: (CaptureTarget?) -> Void
     @State private var dragStart: CGRect?
+    /// Capture bar centre while dragging this time; otherwise the saved spot, else bottom-centre.
+    @State private var barCenter: CGPoint?
+    @State private var barDragStart: CGPoint?
+    @AppStorage("captureBarCenter") private var savedBar = ""
+
+    private var barPosition: CGPoint {
+        barCenter ?? (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
+                                       : clampBar(NSPointFromString(savedBar)))
+    }
+
+    /// Keeps the centre on this screen (a saved spot may come from a bigger one).
+    // ponytail: clamps the centre, so up to half the bar can leave the screen; still always grabbable.
+    private func clampBar(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(p.x, model.bounds.minX), model.bounds.maxX),
+                y: min(max(p.y, model.bounds.minY + 30), model.bounds.maxY - 30))
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -131,9 +163,10 @@ private struct PickerView: View {
             case .window: windowLayer
             case .screen: EmptyView()
             }
-            captureBar.position(x: model.bounds.midX, y: model.bounds.maxY - 64)
+            captureBar.position(barPosition)
         }
         .frame(width: model.bounds.width, height: model.bounds.height)
+        .coordinateSpace(.named("picker"))
         .environment(\.colorScheme, .dark)
     }
 
@@ -152,16 +185,11 @@ private struct PickerView: View {
         let r = model.rect
         return ZStack(alignment: .topLeading) {
             Rectangle().strokeBorder(.white, lineWidth: 2)
-                .contentShape(Rectangle())
                 .frame(width: r.width, height: r.height)
-                .gesture(DragGesture(minimumDistance: 1)
-                    .onChanged { v in
-                        let start = dragStart ?? model.rect
-                        dragStart = start
-                        model.rect = AreaGeometry.move(start, by: v.translation, within: model.bounds)
-                    }
-                    .onEnded { _ in dragStart = nil })
                 .offset(x: r.minX, y: r.minY)
+                .allowsHitTesting(false)
+            // Inside the area, just above the bottom resize handle.
+            moveThumb.position(x: r.midX, y: r.maxY - 26)
             Text("\(Int(r.width)) × \(Int(r.height))")
                 .monospacedDigit().padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
@@ -171,6 +199,30 @@ private struct PickerView: View {
                 handleView(handle).position(handlePoint(handle, r))
             }
         }
+    }
+
+    /// Drag here to move the whole area.
+    private var moveThumb: some View {
+        // Grip: six dots, two rows of three.
+        VStack(spacing: 4) {
+            ForEach(0..<2, id: \.self) { _ in
+                HStack(spacing: 4) { ForEach(0..<3, id: \.self) { _ in Circle().fill(.white).frame(width: 4, height: 4) } }
+            }
+        }
+            .frame(width: 38, height: 22)
+            .background(.black.opacity(0.85), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white, lineWidth: 1.5))
+            .frame(width: 48, height: 32)
+            .contentShape(Rectangle())
+            .pointerStyle(dragStart == nil ? .grabIdle : .grabActive)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
+                .onChanged { v in
+                    let start = dragStart ?? model.rect
+                    dragStart = start
+                    model.rect = AreaGeometry.move(start, by: v.translation, within: model.bounds)
+                }
+                .onEnded { _ in dragStart = nil })
+            .accessibilityLabel("Move area")
     }
 
     private func handlePoint(_ h: Handle, _ r: CGRect) -> CGPoint {
@@ -188,7 +240,8 @@ private struct PickerView: View {
             .frame(width: size.width, height: size.height)
             .frame(width: 24, height: 24)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1)
+            .pointerStyle(dragStart == nil ? .grabIdle : .grabActive)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
                 .onChanged { v in
                     let start = dragStart ?? model.rect
                     dragStart = start
@@ -254,7 +307,22 @@ private struct PickerView: View {
                 .disabled(model.target == nil)
         }
         .padding(10)
-        .background(Color(white: 0.11).opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+        // Drag by the bar's background; the controls keep their own clicks.
+        // Light bar on the dark dim: the dark one vanished against a dark Dock.
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.965).opacity(0.97))
+            .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
+            .pointerStyle(barDragStart == nil ? .grabIdle : .grabActive)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
+                .onChanged { v in
+                    let start = barDragStart ?? barPosition
+                    barDragStart = start
+                    barCenter = clampBar(CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height))
+                }
+                .onEnded { _ in
+                    barDragStart = nil
+                    if let barCenter { savedBar = NSStringFromPoint(barCenter) }
+                }))
+        .environment(\.colorScheme, .light)
         .fixedSize()
     }
 

@@ -1,5 +1,16 @@
+import AVKit
+import SwiftUI
 import XCTest
 @testable import Recorder
+
+extension NSView {
+    func firstSubview<T: NSView>(of type: T.Type) -> T? {
+        for sub in subviews {
+            if let match = sub as? T ?? sub.firstSubview(of: type) { return match }
+        }
+        return nil
+    }
+}
 
 final class LibraryTests: XCTestCase {
     let fixture = URL(fileURLWithPath: #filePath)
@@ -55,6 +66,22 @@ final class LibraryTests: XCTestCase {
         var expected = before.manifest
         expected.title = "Signup error copy"
         XCTAssertEqual(after.manifest, expected)
+    }
+
+    /// Renders the Recordings view on a real package, player included. (It does not reproduce the old
+    /// VideoPlayer abort, which only happened when the app's Window scene was built.)
+    @MainActor
+    func testRecordingsWindowRendersARecording() throws {
+        try addPackage("a", [:])
+        let library = Library(root: root)
+        library.selectedID = library.recordings.first?.id
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: RecordingsView(library: library))
+        window.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertNotNil(window.contentView?.firstSubview(of: AVPlayerView.self), "player view should be on screen")
+        window.close()
     }
 
     func testLatestIndexAtOrBefore() {
