@@ -3,6 +3,7 @@ import SwiftUI
 /// Canvas 1.1–1.4: welcome → permissions → transcription model → connect Claude Code.
 struct OnboardingView: View {
     let permissions: Permissions
+    let installer: ModelInstaller
     @State private var step = 0
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
     @Environment(\.dismiss) private var dismiss
@@ -22,7 +23,7 @@ struct OnboardingView: View {
                 switch step {
                 case 0: Welcome { step = 1 }
                 case 1: PermissionsStep(permissions: permissions) { step = 2 }
-                case 2: ModelStep { step = 3 }
+                case 2: ModelStep(installer: installer) { step = 3 }
                 default: PluginStep { onboardingDone = true; dismiss() }
                 }
             }
@@ -119,18 +120,26 @@ struct PermissionRows: View {
 }
 
 private struct ModelStep: View {
+    let installer: ModelInstaller
     let next: () -> Void
+    @AppStorage(Prefs.model) private var model = ModelCatalog.baseEn
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pick a transcription model").font(.title3.bold())
             Text("Your voice is transcribed on this Mac. English is the default; pick a multilingual model to explain in your own language.")
                 .foregroundStyle(.secondary)
-            ModelPicker()
+            ModelPicker(installer: installer)
             HStack {
-                // ponytail: the choice is saved now; the download itself arrives with WhisperKit in A3.
                 Text("Models download once and run offline.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Continue", action: next).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                // No automatic download: switching between models shouldn't start a 1.6 GB transfer.
+                if installer.installed.contains(model) {
+                    Button("Continue", action: next).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Download") { installer.install(model) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .disabled(installer.progress[model] != nil)
+                }
             }
         }
     }
@@ -139,6 +148,7 @@ private struct ModelStep: View {
 /// Language picker plus one radio row per model. Changing the language selects the recommended model;
 /// English-only models are disabled for other languages. Used by onboarding and Settings › Transcription.
 struct ModelPicker: View {
+    let installer: ModelInstaller
     @AppStorage(Prefs.language) private var language = "en"
     @AppStorage(Prefs.model) private var model = ModelCatalog.baseEn
 
@@ -160,8 +170,21 @@ struct ModelPicker: View {
                             Text(m.languages).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if m.id == ModelCatalog.recommended(forLanguage: language) {
-                            Text("Recommended").font(.caption.bold()).foregroundStyle(.green)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            if m.id == ModelCatalog.recommended(forLanguage: language) {
+                                Text("Recommended").font(.caption.bold()).foregroundStyle(.green)
+                            }
+                            if let p = installer.progress[m.id] {
+                                ProgressView(value: p).frame(width: 90)
+                                    .accessibilityLabel("Downloading \(m.name)")
+                            } else if installer.installed.contains(m.id) {
+                                Text("Installed").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Button("Install") { installer.install(m.id) }.controlSize(.small)
+                            }
+                            if let error = installer.errors[m.id] {
+                                Text(error).font(.caption2).foregroundStyle(.red).lineLimit(2).frame(maxWidth: 160, alignment: .trailing)
+                            }
                         }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)

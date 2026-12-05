@@ -1,0 +1,134 @@
+@preconcurrency import AVFoundation
+import XCTest
+@testable import Recorder
+
+final class ProcessingTests: XCTestCase {
+    let fixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("schema/fixtures/sample-recording")
+    var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    /// What RecordingSession leaves after Stop: video, clicks, cursor and a `processing` manifest.
+    func makePartial(video: URL? = nil) throws -> (dir: URL, id: String) {
+        let id = ULID.make()
+        let dir = root.appendingPathComponent(".\(id).partial")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for name in ["clicks.json", "cursor.json"] {
+            try FileManager.default.copyItem(at: fixture.appendingPathComponent(name), to: dir.appendingPathComponent(name))
+        }
+        try FileManager.default.copyItem(at: video ?? fixture.appendingPathComponent("video.mp4"), to: dir.appendingPathComponent("video.mp4"))
+        var manifest = try Manifest.load(from: fixture)
+        manifest.id = id
+        manifest.status = .processing
+        manifest.title = "Untitled recording"
+        manifest.counts = .init(frames: 0, clicks: 2, words: 0)
+        manifest.tokenEstimate = 0
+        try PackageWriter.writeJSON(manifest, dir, "manifest")
+        return (dir, id)
+    }
+
+    func testPlanMergesCandidatesAndPrefersClicks() {
+        let plan = KeyFrames.plan(duration: 24, clicks: [8.9, 12.4], scenes: [12.5, 30])
+        XCTAssertEqual(plan.map(\.t), [0, 9.2, 10, 12.7, 20].map { $0 }, accuracy: 0.001)
+        XCTAssertEqual(plan.map(\.reason), [.interval, .click, .interval, .click, .interval])
+    }
+
+    func testTitleIsFirstPhraseCutAtWordBoundary() {
+        let date = Date(timeIntervalSince1970: 0)
+        func seg(_ text: String) -> [TranscriptSegment] { [TranscriptSegment(start: 0, end: 1, text: text)] }
+        XCTAssertEqual(PackageWriter.title(from: seg(" The sign-up form shows undefined. "), createdAt: date), "The sign-up form shows undefined")
+        let long = PackageWriter.title(from: seg("Pagination skips page two in the orders table whenever the filter panel is open"), createdAt: date)
+        XCTAssertEqual(long, "Pagination skips page two in the orders table whenever the")
+        XCTAssertLessThanOrEqual(long.count, 60)
+        XCTAssertEqual(PackageWriter.title(from: seg("the sign up form"), createdAt: date), "The sign up form")
+        XCTAssertTrue(PackageWriter.title(from: [], createdAt: date).hasPrefix("Recording, "))
+    }
+
+    func testProcessesFixtureVideoIntoReadyPackage() async throws {
+        let (dir, id) = try makePartial()
+        let transcript = try JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: fixture.appendingPathComponent("transcript.json")))
+
+        let final = try await PackageWriter.process(partial: dir, transcribe: { _, _ in transcript })
+
+        XCTAssertEqual(final.lastPathComponent, id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        let pkg = try RecordingPackage.load(from: final)
+        XCTAssertEqual(pkg.manifest.status, .ready)
+        XCTAssertEqual(pkg.manifest.title, "The sign-up form shows undefined instead of an error")
+        XCTAssertEqual(pkg.manifest.counts.frames, pkg.frames.count)
+        XCTAssertEqual(pkg.manifest.counts.words, 44)
+        XCTAssertEqual(pkg.manifest.durationSec, 24, accuracy: 0.2)
+        XCTAssertEqual(pkg.frames.first?.t, 0)
+        XCTAssertEqual(pkg.frames.filter { $0.reason == .click }.map(\.t), [9.2, 12.7])
+        for frame in pkg.frames {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: final.appendingPathComponent(frame.file).path), frame.file)
+        }
+        let chars = transcript.reduce(0) { $0 + $1.text.count }
+        XCTAssertEqual(pkg.manifest.tokenEstimate, Int((Double(pkg.frames.count) * 760 * 560 / 750 + Double(chars) / 4).rounded()))
+        XCTAssertEqual(Library.scan(root).map(\.id), [id])
+    }
+
+    func testFailureMarksPackageFailedAndStillRenames() async throws {
+        let (dir, id) = try makePartial()
+        struct Boom: Error {}
+        do {
+            _ = try await PackageWriter.process(partial: dir, transcribe: { _, _ in throw Boom() })
+            XCTFail("expected an error")
+        } catch is Boom {}
+        let manifest = try Manifest.load(from: root.appendingPathComponent(id))
+        XCTAssertEqual(manifest.status, .failed)
+        XCTAssertEqual(Library.scan(root), [])
+    }
+
+    /// Real WhisperKit on spoken audio. Downloads base.en (~140 MB) the first time.
+    /// Run with: TEST_RUNNER_RECORDER_E2E=1 xcodebuild test …
+    @MainActor
+    func testEndToEndTranscribesSpeech() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RECORDER_E2E"] == "1", "set RECORDER_E2E=1")
+        let speech = root.appendingPathComponent("speech.aiff")
+        let say = try Process.run(URL(fileURLWithPath: "/usr/bin/say"), arguments: ["-o", speech.path, "The sign-up form shows undefined instead of an error."])
+        say.waitUntilExit()
+
+        // Fixture video + spoken audio → one mp4, like SCRecordingOutput writes.
+        let composition = AVMutableComposition()
+        let video = AVURLAsset(url: fixture.appendingPathComponent("video.mp4"))
+        let audio = AVURLAsset(url: speech)
+        let range = CMTimeRange(start: .zero, duration: try await video.load(.duration))
+        let audioRange = CMTimeRange(start: .zero, duration: min(try await audio.load(.duration), range.duration))
+        try composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
+            .insertTimeRange(range, of: try await video.loadTracks(withMediaType: .video)[0], at: .zero)
+        try composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
+            .insertTimeRange(audioRange, of: try await audio.loadTracks(withMediaType: .audio)[0], at: .zero)
+        let mp4 = root.appendingPathComponent("with-speech.mp4")
+        try await AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality)!.export(to: mp4, as: .mp4)
+
+        let (dir, _) = try makePartial(video: mp4)
+        let installer = ModelInstaller()
+        let final = try await PackageWriter.process(partial: dir, transcribe: { video, settings in
+            let folder = try await installer.ensure(settings.model)
+            return try await Transcriber.transcribe(audio: video, modelFolder: folder, language: settings.language)
+        })
+
+        let pkg = try RecordingPackage.load(from: final)
+        let text = pkg.transcript.map(\.text).joined(separator: " ").lowercased()
+        XCTAssertTrue(text.contains("undefined"), text)
+        XCTAssertEqual(pkg.manifest.status, .ready)
+        XCTAssertGreaterThan(pkg.manifest.counts.words, 5)
+        // RECORDER_E2E_OUT=<dir> keeps the package, e.g. for schema/validate.py.
+        if let out = ProcessInfo.processInfo.environment["RECORDER_E2E_OUT"] {
+            try FileManager.default.copyItem(at: final, to: URL(fileURLWithPath: out).appendingPathComponent(final.lastPathComponent))
+        }
+    }
+}
+
+private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertEqual(a.count, b.count, file: file, line: line)
+    for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: accuracy, file: file, line: line) }
+}

@@ -8,9 +8,14 @@ final class CaptureController {
 
     private(set) var state = State.idle
     @ObservationIgnored private let library: Library
+    @ObservationIgnored private let installer: ModelInstaller
     @ObservationIgnored private var panels: [NSPanel] = []
+    @ObservationIgnored private var processingWindow: NSPanel?
 
-    init(library: Library) { self.library = library }
+    init(library: Library, installer: ModelInstaller) {
+        self.library = library
+        self.installer = installer
+    }
 
     var session: RecordingSession? {
         if case .recording(let s) = state { s } else { nil }
@@ -40,9 +45,46 @@ final class CaptureController {
         guard let session else { return }
         end()
         Task {
-            do { _ = try await session.stop() } catch { Self.alert("The recording didn't finish cleanly", error) }
-            // A3: processing runs here, then the folder is renamed and appears in the library.
+            let partial: URL
+            do { partial = try await session.stop() } catch {
+                Self.alert("The recording didn't finish cleanly", error)
+                return
+            }
+            await process(partial)
         }
+    }
+
+    /// Key frames, transcript, package; shows progress in the processing panel.
+    private func process(_ partial: URL) async {
+        let job = ProcessingJob()
+        showProcessing(job)
+        let transcribe: PackageWriter.Transcribe = { [installer] video, settings in
+            let folder = try await installer.ensure(settings.model)
+            return try await Transcriber.transcribe(audio: video, modelFolder: folder, language: settings.language)
+        }
+        do {
+            let url = try await PackageWriter.process(partial: partial, transcribe: transcribe) { job.step = $0 }
+            job.url = url
+            job.manifest = try? Manifest.load(from: url)
+        } catch {
+            job.error = error.localizedDescription
+            job.url = library.root
+        }
+        library.refresh()
+    }
+
+    private func showProcessing(_ job: ProcessingJob) {
+        processingWindow?.close()
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        panel.title = "Recorder"
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating
+        let host = NSHostingController(rootView: ProcessingView(job: job))
+        host.sizingOptions = .preferredContentSize
+        panel.contentViewController = host
+        panel.center()
+        panel.orderFrontRegardless()
+        processingWindow = panel
     }
 
     func discard() {

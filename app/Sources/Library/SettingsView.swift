@@ -4,11 +4,12 @@ import SwiftUI
 struct SettingsView: View {
     let permissions: Permissions
     let library: Library
+    let installer: ModelInstaller
 
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { General(permissions: permissions) }
-            Tab("Transcription", systemImage: "waveform") { ScrollView { ModelPicker().padding(20) } }
+            Tab("Transcription", systemImage: "waveform") { ScrollView { ModelPicker(installer: installer).padding(20) } }
             Tab("Storage", systemImage: "internaldrive") { Storage(library: library) }
         }
         .frame(width: 560, height: 480)

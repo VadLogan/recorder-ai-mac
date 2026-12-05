@@ -6,6 +6,10 @@ options:
 configFiles:
   Debug: Config/Signing.xcconfig
   Release: Config/Signing.xcconfig
+packages:
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit
+    exactVersion: 1.1.1
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -16,6 +20,9 @@ targets:
     type: application
     platform: macOS
     sources: [Sources]
+    dependencies:
+      - package: WhisperKit
+        product: WhisperKit
     info:
       path: Sources/App/Info.plist
       properties:

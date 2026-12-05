@@ -4,13 +4,16 @@ import SwiftUI
 struct RecorderApp: App {
     @State private var library: Library
     @State private var capture: CaptureController
+    @State private var installer: ModelInstaller
     @State private var permissions = Permissions()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
         let library = Library()
+        let installer = ModelInstaller()
         _library = State(initialValue: library)
-        _capture = State(initialValue: CaptureController(library: library))
+        _installer = State(initialValue: installer)
+        _capture = State(initialValue: CaptureController(library: library, installer: installer))
     }
 
     var body: some Scene {
@@ -26,13 +29,13 @@ struct RecorderApp: App {
         }
 
         Window("Welcome to Recorder", id: "onboarding") {
-            OnboardingView(permissions: permissions)
+            OnboardingView(permissions: permissions, installer: installer)
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
 
         Settings {
-            SettingsView(permissions: permissions, library: library)
+            SettingsView(permissions: permissions, library: library, installer: installer)
         }
     }
 }

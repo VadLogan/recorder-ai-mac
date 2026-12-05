@@ -148,10 +148,7 @@ final class RecordingSession {
     }
 
     private func writeJSON<T: Encodable>(_ value: T, _ name: String) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(value).write(to: dir.appendingPathComponent("\(name).json"))
+        try PackageWriter.writeJSON(value, dir, name)
     }
 }
 
