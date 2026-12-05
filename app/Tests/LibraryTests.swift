@@ -30,13 +30,41 @@ final class LibraryTests: XCTestCase {
         try addPackage(".01JEB5R2X0Q8M4N7T9V3W6Y1Z3.partial", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1Z3"])
         try addPackage("processing", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1Z4", "status": "processing"])
         try addPackage("future", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1Z5", "schemaVersion": 2])
+        try addPackage("failed", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1Z6", "status": "failed", "createdAt": "2026-12-03T10:00:00Z"])
         try FileManager.default.createDirectory(at: root.appendingPathComponent("junk"), withIntermediateDirectories: true)
 
         let list = Library.scan(root)
 
-        XCTAssertEqual(list.map(\.id), ["01JEB5R2X0Q8M4N7T9V3W6Y1Z2", "01JEB5R2X0Q8M4N7T9V3W6Y1Z1"])
+        XCTAssertEqual(list.map(\.id), ["01JEB5R2X0Q8M4N7T9V3W6Y1Z2", "01JEB5R2X0Q8M4N7T9V3W6Y1Z6", "01JEB5R2X0Q8M4N7T9V3W6Y1Z1"])
+        XCTAssertEqual(list[1].manifest.status, .failed)
         XCTAssertEqual(list[0].sizeBytes, Library.size(of: fixture), accuracy: 200)  // manifest re-serialised
         XCTAssertGreaterThan(list[0].sizeBytes, 50_000)
+    }
+
+    @MainActor
+    func testRenameRewritesTitleOnly() throws {
+        try addPackage("a", [:])
+        let library = Library(root: root)
+        let before = try XCTUnwrap(library.recordings.first)
+
+        try library.rename(before, to: "  Signup error copy  ")
+        try library.rename(before, to: "   ")  // ignored
+
+        let after = try XCTUnwrap(library.recordings.first)
+        XCTAssertEqual(after.manifest.title, "Signup error copy")
+        var expected = before.manifest
+        expected.title = "Signup error copy"
+        XCTAssertEqual(after.manifest, expected)
+    }
+
+    func testLatestIndexAtOrBefore() {
+        let times = [0.0, 9.2, 12.7, 20]
+        XCTAssertNil(latestIndex(times, atOrBefore: -1) { $0 })
+        XCTAssertEqual(latestIndex(times, atOrBefore: 0) { $0 }, 0)
+        XCTAssertEqual(latestIndex(times, atOrBefore: 12.69) { $0 }, 1)
+        XCTAssertEqual(latestIndex(times, atOrBefore: 12.7) { $0 }, 2)
+        XCTAssertEqual(latestIndex(times, atOrBefore: 99) { $0 }, 3)
+        XCTAssertNil(latestIndex([Double](), atOrBefore: 5) { $0 })
     }
 
     func testEmptyOrMissingFolder() {

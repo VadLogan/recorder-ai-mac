@@ -34,6 +34,11 @@ struct RecorderApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
 
+        Window("Recordings", id: "recordings") {
+            RecordingsView(library: library)
+        }
+        .defaultSize(width: 1100, height: 760)
+
         Settings {
             SettingsView(permissions: permissions, library: library, installer: installer)
         }
@@ -69,18 +74,23 @@ struct MenuContent: View {
         Text("Screen and microphone · clicks and cursor · no keystrokes")
         Divider()
 
-        if !library.recordings.isEmpty {
+        if !library.ready.isEmpty {
             Text("Recent")
-            ForEach(library.recordings.prefix(3)) { recording in
-                // ponytail: reveals the package in Finder until the Recordings window lands in A4.
+            ForEach(library.ready.prefix(3)) { recording in
                 Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))") {
-                    NSWorkspace.shared.activateFileViewerSelecting([recording.url])
+                    showRecordings(recording.id)
                 }
             }
         }
-        Button("Show All Recordings…") { NSWorkspace.shared.open(library.root) }
+        Button("Show All Recordings…") { showRecordings(nil) }
         Divider()
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    private func showRecordings(_ id: String?) {
+        library.selectedID = id
+        openWindow(id: "recordings")
+        NSApp.activate()
     }
 }

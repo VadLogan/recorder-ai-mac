@@ -32,7 +32,10 @@ func formatDuration(_ seconds: Double) -> String {
 @Observable @MainActor
 final class Library {
     let root: URL
+    /// Ready and failed packages, newest first. Failed ones are listed so they can be deleted.
     private(set) var recordings: [Recording] = []
+    /// Set by the menu before it opens the Recordings window.
+    var selectedID: String?
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
 
     /// RECORDER_RECORDINGS_DIR points the app at another folder, e.g. schema/fixtures during development.
@@ -51,18 +54,35 @@ final class Library {
     }
 
     var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
+    var ready: [Recording] { recordings.filter { $0.manifest.status == .ready } }
 
     func refresh() {
         let new = Self.scan(root)
         if new != recordings { recordings = new }
     }
 
-    /// Ready packages, newest first. Hidden entries (`.<id>.partial`) and packages that don't load are skipped.
+    func rename(_ recording: Recording, to title: String) throws {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        var manifest = try Manifest.load(from: recording.url)
+        manifest.title = title
+        try PackageWriter.writeJSON(manifest, recording.url, "manifest")
+        refresh()
+    }
+
+    /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.
+    func trash(_ recording: Recording) throws {
+        try FileManager.default.trashItem(at: recording.url, resultingItemURL: nil)
+        refresh()
+    }
+
+    /// Ready and failed packages, newest first. Hidden entries (`.<id>.partial`), packages still
+    /// processing and packages that don't load are skipped.
     nonisolated static func scan(_ root: URL) -> [Recording] {
         let fm = FileManager.default
         let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return dirs.compactMap { dir -> Recording? in
-            guard let manifest = try? Manifest.load(from: dir), manifest.status == .ready else { return nil }
+            guard let manifest = try? Manifest.load(from: dir), manifest.status != .processing else { return nil }
             return Recording(manifest: manifest, url: dir, sizeBytes: size(of: dir))
         }
         .sorted { $0.manifest.createdAt > $1.manifest.createdAt }

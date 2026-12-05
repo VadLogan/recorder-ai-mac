@@ -84,7 +84,7 @@ final class ProcessingTests: XCTestCase {
         } catch is Boom {}
         let manifest = try Manifest.load(from: root.appendingPathComponent(id))
         XCTAssertEqual(manifest.status, .failed)
-        XCTAssertEqual(Library.scan(root), [])
+        XCTAssertEqual(Library.scan(root).map(\.manifest.status), [.failed])
     }
 
     /// Real WhisperKit on spoken audio. Downloads base.en (~140 MB) the first time.

@@ -1,0 +1,310 @@
+import AVKit
+import SwiftUI
+
+/// Index of the last item whose time is ≤ t (items sorted by time), or nil if none is.
+func latestIndex<T>(_ items: [T], atOrBefore t: Double, time: (T) -> Double) -> Int? {
+    var lo = 0, hi = items.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if time(items[mid]) <= t { lo = mid + 1 } else { hi = mid }
+    }
+    return lo == 0 ? nil : lo - 1
+}
+
+/// Canvas 5.2.
+struct RecordingsView: View {
+    let library: Library
+    @State private var selection: String?
+
+    var body: some View {
+        NavigationSplitView {
+            List(library.recordings, selection: $selection) { RecordingRow(recording: $0).tag($0.id) }
+                .safeAreaInset(edge: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                        Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                }
+                .navigationSplitViewColumnWidth(min: 260, ideal: 320)
+        } detail: {
+            if let recording = library.recordings.first(where: { $0.id == selection }) {
+                RecordingDetail(recording: recording, library: library, isLatest: recording.id == library.ready.first?.id) {
+                    selection = nil
+                }
+                .id(recording.id)
+            } else {
+                ContentUnavailableView("No recording selected", systemImage: "record.circle",
+                                       description: Text("Recordings appear here after you stop one."))
+            }
+        }
+        .frame(minWidth: 900, minHeight: 600)
+        .onAppear {
+            selection = library.selectedID ?? selection ?? library.recordings.first?.id
+            NSApp.activate()
+        }
+        .onChange(of: library.selectedID) { _, id in if let id { selection = id } }
+    }
+}
+
+private struct RecordingRow: View {
+    let recording: Recording
+
+    var body: some View {
+        let m = recording.manifest
+        VStack(alignment: .leading, spacing: 3) {
+            Text(m.title).lineLimit(2)
+            HStack(spacing: 8) {
+                Text(Self.date(m.createdAt))
+                if m.status == .failed {
+                    Text("Failed").foregroundStyle(.red)
+                } else {
+                    Text(formatDuration(m.durationSec)).monospacedDigit().foregroundStyle(LengthLevel(seconds: m.durationSec).listColor)
+                }
+                Spacer()
+                Text(recording.sizeBytes.formatted(.byteCount(style: .file)))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+    }
+
+    static func date(_ d: Date) -> String {
+        let time = d.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(d) { return "Today, \(time)" }
+        if Calendar.current.isDateInYesterday(d) { return "Yesterday, \(time)" }
+        return d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+}
+
+extension LengthLevel {
+    /// Length colour on a regular window background.
+    var listColor: Color {
+        switch self { case .ok: .secondary; case .warn: .orange; case .over: .red }
+    }
+}
+
+@Observable @MainActor
+final class PlayerModel {
+    let player = AVPlayer()
+    private(set) var time: Double = 0
+    @ObservationIgnored private var observer: Any?
+
+    func load(_ url: URL) {
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated { self?.time = t.seconds }
+        }
+    }
+
+    func seek(_ t: Double) {
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        time = t
+    }
+
+    func unload() {
+        player.pause()
+        if let observer { player.removeTimeObserver(observer) }
+        observer = nil
+    }
+}
+
+private struct RecordingDetail: View {
+    let recording: Recording
+    let library: Library
+    let isLatest: Bool
+    let deleted: () -> Void
+
+    @State private var package: RecordingPackage?
+    @State private var title = ""
+    @State private var player = PlayerModel()
+    @State private var showClicks = true
+    @State private var showCursor = false
+    @State private var confirmDelete = false
+    @State private var error: String?
+
+    private var m: Manifest { recording.manifest }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if m.status == .failed {
+                    Label("Processing failed, so this recording has no key frames or transcript. Delete it and record again.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+                video
+                HStack(alignment: .top, spacing: 24) {
+                    transcript.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 16) {
+                        packageCard
+                        handOff
+                    }
+                    .frame(width: 300)
+                }
+            }
+            .padding(20)
+        }
+        .task {
+            title = m.title
+            package = try? RecordingPackage.load(from: recording.url)
+            player.load(recording.url.appendingPathComponent("video.mp4"))
+        }
+        .onDisappear { player.unload() }
+        .confirmationDialog("Move “\(m.title)” to the Trash?", isPresented: $confirmDelete) {
+            Button("Move to Trash", role: .destructive) {
+                do { try library.trash(recording); deleted() } catch { self.error = error.localizedDescription }
+            }
+        } message: {
+            Text("The video and the package for Claude Code go to the Trash. Empty the Trash to free the space.")
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            TextField("Recording name", text: $title)
+                .font(.title2.weight(.semibold)).textFieldStyle(.plain)
+                .onSubmit {
+                    do { try library.rename(recording, to: title) } catch { self.error = error.localizedDescription }
+                }
+            Spacer()
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([recording.url]) }
+            Button("Delete", role: .destructive) { confirmDelete = true }
+        }
+    }
+
+    // MARK: Video, timeline, overlays
+
+    private var video: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VideoPlayer(player: player.player) { overlay }
+                .aspectRatio(CGFloat(m.capture.frameSize.width) / CGFloat(max(m.capture.frameSize.height, 1)), contentMode: .fit)
+                .frame(maxHeight: 480)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            timeline
+            HStack {
+                if let frames = package?.frames, !frames.isEmpty {
+                    let i = latestIndex(frames, atOrBefore: player.time + 0.05) { $0.t } ?? 0
+                    Text("Key frame \(i + 1) of \(frames.count) · \(formatDuration(frames[i].t))")
+                }
+                Spacer()
+                Text("\(formatDuration(player.time)) / \(formatDuration(m.durationSec))").monospacedDigit()
+                Toggle("Clicks", isOn: $showClicks)
+                Toggle("Cursor", isOn: $showCursor)
+            }
+            .toggleStyle(.checkbox)
+            .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Click rings near the current time and the recorded cursor, drawn in capture-area points scaled to the video.
+    private var overlay: some View {
+        GeometryReader { geo in
+            let scale = geo.size.width / max(m.capture.rect.width, 1)
+            ZStack(alignment: .topLeading) {
+                if showClicks, let clicks = package?.clicks {
+                    ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
+                        if abs(c.t - player.time) < 0.6 {
+                            Circle().strokeBorder(.red, lineWidth: 3).frame(width: 28, height: 28)
+                                .position(x: c.x * scale, y: c.y * scale)
+                        }
+                    }
+                }
+                if showCursor, let cursor = package?.cursor,
+                   let i = latestIndex(cursor, atOrBefore: player.time, time: { $0.t }) {
+                    Circle().fill(.blue.opacity(0.7)).frame(width: 12, height: 12)
+                        .position(x: cursor[i].x * scale, y: cursor[i].y * scale)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Progress bar with a marker per click; click a marker or anywhere on the bar to seek.
+    private var timeline: some View {
+        GeometryReader { geo in
+            let duration = max(m.durationSec, 0.1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary).frame(height: 6)
+                Capsule().fill(Color.accentColor).frame(width: geo.size.width * min(1, player.time / duration), height: 6)
+                if showClicks, let clicks = package?.clicks {
+                    ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
+                        Rectangle().fill(.red).frame(width: 2, height: 16)
+                            .offset(x: geo.size.width * c.t / duration - 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            .frame(height: 20)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                player.seek(min(max(0, v.location.x / geo.size.width), 1) * duration)
+            })
+            .accessibilityElement()
+            .accessibilityLabel("Timeline, \(package?.clicks.count ?? 0) click markers")
+            .accessibilityValue(formatDuration(player.time))
+        }
+        .frame(height: 20)
+    }
+
+    // MARK: Transcript and hand-off
+
+    private var transcript: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Transcript").font(.headline)
+            if let segments = package?.transcript, !segments.isEmpty {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
+                    let current = player.time >= s.start && player.time < s.end
+                    Button { player.seek(s.start) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(s.text).multilineTextAlignment(.leading)
+                        }
+                        .padding(.vertical, 2).padding(.horizontal, 6)
+                        .background(current ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Text("No speech was transcribed.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var packageCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Package for the agent").font(.headline)
+            Text("\(m.counts.frames) key frames")
+            Text("\(m.counts.clicks) clicks")
+            Text("≈ \(TokenEstimator.format(Double(m.tokenEstimate))) tokens to hand over")
+            Text("schemaVersion \(m.schemaVersion)").foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var handOff: some View {
+        let command = isLatest ? "/recorder:last" : "/recorder:list"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Hand it to Claude Code").font(.headline)
+            HStack {
+                Text(command).monospaced()
+                Spacer()
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(command, forType: .string)
+                }
+            }
+            .padding(10)
+            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            Text(isLatest ? "This is your latest recording. For an older one, run /recorder:list and pick it."
+                          : "Run /recorder:list in Claude Code and pick “\(m.title)”.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(m.status != .ready)
+    }
+}
