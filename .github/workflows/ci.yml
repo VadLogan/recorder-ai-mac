@@ -25,3 +25,15 @@ jobs:
           python-version: "3.12"
       - run: pip install jsonschema
       - run: python schema/validate.py schema/fixtures/sample-recording
+
+  mcp:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc -p .
+      - run: bun test

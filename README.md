@@ -8,6 +8,9 @@ Status: POC, Phase A0 (scaffolding). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPL
 
 - `app/`: the Swift macOS app (macOS 15+), generated with XcodeGen from `app/project.yml`
 - `schema/`: the package format (`package-v1.schema.json`), a validator and the golden fixture package
+- `mcp/`: the MCP server (TypeScript, Bun) that reads finished packages for a coding agent
+
+The Claude Code plugin (the `/recorder:last` and `/recorder:list` skills, the plugin manifest and the marketplace) is kept in a separate repository, so it can also support other coding agents. This repository ships the MCP server the plugin starts.
 
 ## Build the app
 
@@ -33,6 +36,24 @@ Run the tests:
 ```bash
 cd app && xcodegen && xcodebuild test -project Recorder.xcodeproj -scheme Recorder -destination 'platform=macOS'
 ```
+
+## Test the MCP server
+
+```bash
+cd mcp && bun install && bun test
+```
+
+Run it against your recordings and call its tools from the MCP Inspector, or register it with Claude Code:
+
+```bash
+npx @modelcontextprotocol/inspector --cli bun mcp/src/server.ts --method tools/call --tool-name list_recordings
+```
+
+```bash
+claude mcp add recorder -- bun $PWD/mcp/src/server.ts
+```
+
+Set `RECORDER_DIR` to read recordings from another folder.
 
 ## Check a package against the schema
 
