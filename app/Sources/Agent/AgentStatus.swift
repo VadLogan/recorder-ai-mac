@@ -87,6 +87,12 @@ final class AgentMonitor {
 
     var state: AgentState { snapshot.state }
 
+    /// Suffix for a recent item in the menu. In the title, not a badge: NSMenu always shows the title.
+    func menuMark(_ id: String) -> String {
+        if state.readingID == id { return "  ·  Reading…" }
+        return snapshot.lastRead(of: id) == nil ? "" : "  ·  ✓ Read"
+    }
+
     init(dir: URL, isAlive: @escaping @Sendable (Int32) -> Bool = AgentMonitor.isAlive) {
         self.dir = dir
         self.isAlive = isAlive

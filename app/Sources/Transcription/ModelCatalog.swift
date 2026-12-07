@@ -43,4 +43,9 @@ enum Prefs {
     static let onboardingDone = "onboardingDone"
     static let language = "transcriptionLanguage"
     static let model = "transcriptionModel"
+    static let notifyAgentConnect = "notifyAgentConnect"
+    static let notifyAgentRead = "notifyAgentRead"
+
+    /// Unset reads as `true`: the agent notifications are on by default.
+    static func bool(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }

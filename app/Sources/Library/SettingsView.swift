@@ -5,10 +5,11 @@ struct SettingsView: View {
     let permissions: Permissions
     let library: Library
     let installer: ModelInstaller
+    let agent: AgentMonitor
 
     var body: some View {
         TabView {
-            Tab("General", systemImage: "gearshape") { General(permissions: permissions) }
+            Tab("General", systemImage: "gearshape") { General(permissions: permissions, library: library, agent: agent) }
             Tab("Transcription", systemImage: "waveform") { ScrollView { ModelPicker(installer: installer).padding(20) } }
             Tab("Storage", systemImage: "internaldrive") { Storage(library: library) }
         }
@@ -19,10 +20,13 @@ struct SettingsView: View {
 
 private struct General: View {
     let permissions: Permissions
+    let library: Library
+    let agent: AgentMonitor
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Permissions").font(.headline)
             PermissionRows(permissions: permissions)
+            AgentSettings(agent: agent, library: library)
             Text("Recording length").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                 GridRow { Text("Up to 5 min"); Text("No warning").foregroundStyle(.secondary) }

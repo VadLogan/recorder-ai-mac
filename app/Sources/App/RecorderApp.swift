@@ -7,13 +7,21 @@ struct RecorderApp: App {
     @State private var installer: ModelInstaller
     @State private var permissions = Permissions()
     @State private var agent: AgentMonitor
+    private let notifier = AgentNotifier()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
         let library = Library()
         let installer = ModelInstaller()
         _library = State(initialValue: library)
-        _agent = State(initialValue: AgentMonitor(dir: library.agentDir))
+        let agent = AgentMonitor(dir: library.agentDir)
+        let notifier = notifier
+        agent.onConnect = { notifier.connected($0) }
+        agent.onRead = { read in
+            // Reads of recordings that no longer exist are ignored.
+            if let m = library.recordings.first(where: { $0.id == read.id })?.manifest { notifier.read(read, title: m.title) }
+        }
+        _agent = State(initialValue: agent)
         _installer = State(initialValue: installer)
         _capture = State(initialValue: CaptureController(library: library, installer: installer))
     }
@@ -44,7 +52,7 @@ struct RecorderApp: App {
         .defaultSize(width: 1100, height: 760)
 
         Settings {
-            SettingsView(permissions: permissions, library: library, installer: installer)
+            SettingsView(permissions: permissions, library: library, installer: installer, agent: agent)
         }
     }
 }
@@ -87,7 +95,7 @@ struct MenuContent: View {
         if !library.ready.isEmpty {
             Text("Recent")
             ForEach(library.ready.prefix(3)) { recording in
-                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(readMark(recording.id))") {
+                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(agent.menuMark(recording.id))") {
                     showRecordings(recording.id)
                 }
             }
@@ -113,12 +121,6 @@ struct MenuContent: View {
         if row.state == .none {
             Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
         }
-    }
-
-    /// In the title, not a badge: NSMenu always shows the title, and the state reads as text.
-    private func readMark(_ id: String) -> String {
-        if agent.state.readingID == id { return "  ·  Reading…" }
-        return agent.snapshot.lastRead(of: id) == nil ? "" : "  ·  ✓ Read"
     }
 
     /// Status of each permission, with a way to fix it. Refreshed every time the menu opens.

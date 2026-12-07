@@ -344,11 +344,11 @@ private struct RecordingDetail: View {
                 .font(.caption).foregroundStyle(.secondary)
             if state == .none {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("The command works once Claude Code has the Recorder plugin.")
+                    Text("The command works once Claude Code has the Recorder plugin.").foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                     Link("How to connect", destination: AgentMonitor.connectHelp).fontWeight(.semibold)
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption)
             }
             if let read = agent.snapshot.lastRead(of: m.id) {
                 Label {
