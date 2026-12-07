@@ -22,6 +22,7 @@ final class RecordingSession {
     let start = Date()
     private(set) var elapsed: Double = 0
     private(set) var micLevel: Float = 0
+    private(set) var voice: Set<VoiceProblem> = []
     let input: InputRecorder
 
     @ObservationIgnored private let stream: SCStream
@@ -31,6 +32,7 @@ final class RecordingSession {
     @ObservationIgnored private let globalRect: CGRect
 
     var level: LengthLevel { LengthLevel(seconds: elapsed) }
+    var status: RecordingStatus { RecordingStatus(length: level, voice: voice) }
     var tokens: Double { TokenEstimator.projected(seconds: elapsed, area: target.rect.size) }
 
     init(target: CaptureTarget, root: URL) async throws {
@@ -74,7 +76,7 @@ final class RecordingSession {
         recording.outputFileType = .mp4
         recording.videoCodecType = .h264
 
-        sink = StreamSink()
+        sink = StreamSink(start: start)
         stream = SCStream(filter: filter, configuration: config, delegate: nil)
         input = InputRecorder(start: start, area: area)
         do {
@@ -91,6 +93,8 @@ final class RecordingSession {
                 guard let self else { return }
                 self.elapsed = Date().timeIntervalSince(self.start)
                 self.micLevel = self.sink.level
+                let voice = self.sink.voice
+                if voice != self.voice { self.voice = voice }
             }
         }
         log.info("Recording \(self.id, privacy: .public) into \(self.dir.path, privacy: .public)")
@@ -152,31 +156,46 @@ final class RecordingSession {
     }
 }
 
-/// Receives microphone buffers (for the level meter) and the recording output's finish callback,
+/// Receives microphone buffers (for the level meter and the voice check) and the recording output's finish callback,
 /// both on ScreenCaptureKit's queues.
 private final class StreamSink: NSObject, SCStreamOutput, SCRecordingOutputDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "io.github.vadlogan.recorder.audio")
     private let lock = NSLock()
+    private let start: Date
     private var _level: Float = 0
+    private var check = VoiceCheck()
+    private var _voice: Set<VoiceProblem> = []
     private var result: Result<Void, Error>?
     private var waiter: CheckedContinuation<Void, Error>?
 
     var level: Float { lock.withLock { _level } }
+    var voice: Set<VoiceProblem> { lock.withLock { _voice } }
+
+    init(start: Date) { self.start = start }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .microphone else { return }
         // ponytail: assumes Float32 PCM, which is what SCStream delivers for the microphone.
-        let level = (try? buffer.withAudioBufferList { list, _ -> Float in
-            guard let first = list.first, let data = first.mData else { return 0 }
+        let measured = try? buffer.withAudioBufferList { list, _ -> (rms: Float, peak: Float)? in
+            guard let first = list.first, let data = first.mData else { return nil }
             let samples = data.assumingMemoryBound(to: Float.self)
             let n = Int(first.mDataByteSize) / MemoryLayout<Float>.size
-            guard n > 0 else { return 0 }
+            guard n > 0 else { return nil }
             var sum: Float = 0
-            for i in 0..<n { sum += samples[i] * samples[i] }
-            let db = 20 * log10(max(sqrt(sum / Float(n)), 1e-5))
-            return min(1, max(0, (db + 50) / 50))
-        }) ?? 0
-        lock.withLock { _level = level }
+            var peak: Float = 0
+            for i in 0..<n {
+                sum += samples[i] * samples[i]
+                peak = max(peak, abs(samples[i]))
+            }
+            // dBFS; digital silence floors at -120.
+            return (20 * log10(max(sqrt(sum / Float(n)), 1e-6)), 20 * log10(max(peak, 1e-6)))
+        }
+        guard let (rms, peak) = measured ?? nil else { return }
+        let time = Date().timeIntervalSince(start)
+        lock.withLock {
+            _level = min(1, max(0, (rms + 50) / 50))
+            _voice = check.add(time: time, rmsDb: rms, peakDb: peak)
+        }
     }
 
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) { complete(.success(())) }

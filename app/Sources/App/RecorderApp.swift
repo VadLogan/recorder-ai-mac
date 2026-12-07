@@ -30,9 +30,8 @@ struct RecorderApp: App {
         MenuBarExtra {
             MenuContent(library: library, capture: capture, permissions: permissions, agent: agent, onboardingDone: onboardingDone)
         } label: {
-            // Canvas 2.3: red dot and timer while recording. Design 010/01: agent status dot on the icon.
-            let symbol = capture.session == nil ? "record.circle" : "record.circle.fill"
-            let icon = AgentDot.menuBarIcon(agent.state, symbol: symbol).map { Image(nsImage: $0) } ?? Image(systemName: symbol)
+            // Design 011/03: the bot with the recording status on its antenna, and the timer. Design 010/01: agent dot.
+            let icon = Image(nsImage: Bot.menuBarIcon(capture.session?.status, agent: agent.state))
             if let session = capture.session {
                 Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
             } else {
@@ -72,7 +71,8 @@ struct MenuContent: View {
                 .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
             Button("Discard Recording") { capture.discard() }
             Divider()
-            if let warning = session.level.warning { Text(warning) }
+            // Spec 011: every active problem, highest first.
+            ForEach(session.status.reasons, id: \.text) { Text($0.text) }
             Text("≈ \(TokenEstimator.format(session.tokens)) tokens to hand over · \(session.input.clicks.count) clicks")
         } else {
             idle
