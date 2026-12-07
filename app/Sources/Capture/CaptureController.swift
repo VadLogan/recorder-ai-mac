@@ -137,42 +137,57 @@ final class CaptureController {
     }
 }
 
-extension LengthLevel {
-    /// HUD colours on a dark background: white, yellow after 5 min, red after 10 min.
-    var color: Color {
+extension RecordingStatus.Color {
+    /// Design 011/03 hexes: the HUD is always dark.
+    var hud: Color {
         switch self {
-        case .ok: .white
-        case .warn: Color(red: 1, green: 0.84, blue: 0.04)
-        case .over: Color(red: 1, green: 0.41, blue: 0.38)
+        case .green: Color(red: 0x3D / 255, green: 0xDC / 255, blue: 0x74 / 255)
+        case .yellow: Color(red: 1, green: 0xC8 / 255, blue: 0x3D / 255)
+        case .red: Color(red: 1, green: 0x4F / 255, blue: 0x3A / 255)
         }
     }
 }
 
-/// Canvas 4.1–4.2. Fixed width so a warning appearing later isn't clipped.
+/// Canvas 4.1–4.2 with design 011/04–05. Fixed width so a status appearing later isn't clipped.
 private struct HUDView: View {
     let session: RecordingSession
     let stop: () -> Void
 
     var body: some View {
-        // Compact: no reserved width; long texts live in tooltips (the full warning is also in the menu).
+        HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
+                   tokens: session.tokens, clicks: session.input.clicks.count, stop: stop)
+    }
+}
+
+/// The HUD from plain values, so it can be rendered without a recording.
+struct HUDContent: View {
+    let elapsed: Double
+    let status: RecordingStatus
+    let micLevel: Float
+    let tokens: Double
+    let clicks: Int
+    var animated = true
+    let stop: () -> Void
+
+    var body: some View {
+        let color = status.color.hud
+        // Compact: long texts live in the tooltip (and in the menu).
         HStack(spacing: 12) {
-            Circle().fill(.red).frame(width: 8, height: 8)
+            HUDBot(status: status, animated: animated)
             VStack(alignment: .leading, spacing: 1) {
-                Text(formatDuration(session.elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(session.level.color)
-                // "Over 5 min — consider wrapping up" → "Over 5 min"
-                Text(session.level.warning.map { String($0.split(separator: " — ")[0]) } ?? "Recording")
-                    .font(.caption).foregroundStyle(session.level.color.opacity(0.85))
+                Text(formatDuration(elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
+                Text(status.short).font(.caption).opacity(0.85)
             }
-            // The panel is sized once at start; leave room for "10:00" and "Over 10 min" so nothing clips later.
-            .frame(minWidth: 76, alignment: .leading)
-            .help(session.level.warning ?? "")
+            .foregroundStyle(color)
+            // The panel is sized once at start; room for "10:00" and "Can't hear you" so nothing clips later.
+            .frame(width: 92, alignment: .leading)
+            .help(status.help)
             Capsule().fill(.white.opacity(0.2)).frame(width: 32, height: 6)
-                .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 32 * CGFloat(session.micLevel), height: 6) }
+                .overlay(alignment: .leading) { Capsule().fill(color).frame(width: 32 * CGFloat(micLevel), height: 6) }
                 .accessibilityLabel("Microphone level")
             VStack(alignment: .leading, spacing: 1) {
-                Text("≈ \(TokenEstimator.format(session.tokens)) tokens").fontWeight(.semibold).monospacedDigit()
-                Text("\(session.input.clicks.count) clicks").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text("≈ \(TokenEstimator.format(tokens)) tokens").fontWeight(.semibold).monospacedDigit()
+                Text("\(clicks) clicks").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .fixedSize()
             .help("Approximate cost of handing over the recording")
@@ -182,6 +197,62 @@ private struct HUDView: View {
         .background(Color(white: 0.11).opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
+    }
+}
+
+/// Design 011/04 "Recording" loop (light blinks every 1.2 s with a pulse ring, slow eye blink) or, while a voice
+/// problem is active, 011/05's poor-voice loop (light flickers, head leans, eyes squint). Static with Reduce Motion.
+struct HUDBot: View {
+    let status: RecordingStatus
+    var animated = true
+    var size: CGFloat = 28
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let still = reduceMotion || !animated
+        // The pulse ring grows past the glyph's top, so the canvas overhangs the layout frame.
+        let overhang = size / 4
+        TimelineView(.animation(paused: still)) { timeline in
+            let pose = Self.pose(status, at: still ? nil : timeline.date.timeIntervalSinceReferenceDate)
+            Canvas { context, _ in
+                context.translateBy(x: overhang, y: overhang)
+                context.withCGContext { Bot.draw($0, pose, ink: CGColor(gray: 1, alpha: 1), side: size) }
+            }
+            .frame(width: size + 2 * overhang, height: size + 2 * overhang)
+        }
+        .padding(-overhang)
+        .frame(width: size, height: size)
+        .accessibilityElement()
+        .accessibilityLabel(status.accessibilityLabel)
+    }
+
+    /// The pose at time `t` in seconds; nil is the static pose.
+    static func pose(_ status: RecordingStatus, at t: Double?) -> BotPose {
+        let light = NSColor(status.color.hud).cgColor
+        guard let t else { return BotPose(eyes: status.poorVoice ? .squint : .open, light: light, lightRadius: 2.1) }
+        if status.poorVoice {
+            // flicker 2.4 s (steps), lean and squint 3.2 s (ease-in-out).
+            let f = t.truncatingRemainder(dividingBy: 2.4) / 2.4
+            let flicker: CGFloat = f < 0.12 ? 1 : f < 0.16 ? 0.25 : f < 0.22 ? 1 : f < 0.26 ? 0.35 : f < 0.64 ? 1 : f < 0.68 ? 0.3 : 1
+            let l = t.truncatingRemainder(dividingBy: 3.2) / 3.2
+            let lean = keyframes(l, [(0, 0), (0.25, 0), (0.35, 1), (0.6, 1), (1, 0)])
+            return BotPose(eyes: .squint, light: light, lightRadius: 2.1, lightOpacity: flicker,
+                           tilt: -7 * lean, eyeScale: 1.4 - 0.63 * lean)
+        }
+        // rec 1.2 s: on for the first half, dim for the second; ring grows and fades (ease-out).
+        let r = t.truncatingRemainder(dividingBy: 1.2) / 1.2
+        let grow = 1 - (1 - r) * (1 - r)
+        let blink = keyframes(t.truncatingRemainder(dividingBy: 6) / 6, [(0, 1), (0.9, 1), (0.94, 0.08), (1, 1)])
+        return BotPose(eyes: .open, light: light, lightRadius: 2.1, lightOpacity: r < 0.5 ? 1 : 0.18,
+                       ring: (1 + 1.6 * grow, 0.7 * (1 - grow)), eyeScale: blink)
+    }
+
+    /// Eased interpolation between (progress, value) stops.
+    private static func keyframes(_ p: Double, _ stops: [(Double, Double)]) -> CGFloat {
+        guard let i = stops.firstIndex(where: { $0.0 > p }), i > 0 else { return stops.last!.1 }
+        let (p0, v0) = stops[i - 1], (p1, v1) = stops[i]
+        let x = (p - p0) / (p1 - p0)
+        return v0 + (v1 - v0) * x * x * (3 - 2 * x)
     }
 }
 
