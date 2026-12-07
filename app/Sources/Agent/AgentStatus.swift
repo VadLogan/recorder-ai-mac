@@ -172,28 +172,5 @@ enum AgentDot {
         image.accessibilityDescription = state.title
         return image
     }
-
-    /// The record symbol with a status dot cut into its bottom-right corner. Nil for no agent: the plain template symbol stays.
-    static func menuBarIcon(_ state: AgentState, symbol: String) -> NSImage? {
-        guard let color = state.color,
-              let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-              .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) else { return nil }
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { rect in
-            // Drawn at display time, so labelColor follows the menu bar's light or dark appearance.
-            let symbol = base.withSymbolConfiguration(.init(paletteColors: [.labelColor])) ?? base
-            let s = symbol.size
-            symbol.draw(in: NSRect(x: (rect.width - s.width) / 2, y: (rect.height - s.height) / 2, width: s.width, height: s.height))
-            let dot = NSRect(x: rect.maxX - 7.4, y: 0.6, width: 6.4, height: 6.4)
-            NSGraphicsContext.current?.compositingOperation = .clear
-            NSBezierPath(ovalIn: dot.insetBy(dx: -1.4, dy: -1.4)).fill()
-            NSGraphicsContext.current?.compositingOperation = .sourceOver
-            color.setFill()
-            NSBezierPath(ovalIn: dot).fill()
-            return true
-        }
-        image.isTemplate = false
-        image.accessibilityDescription = "Recorder, \(state.title)"
-        return image
-    }
 }
+
