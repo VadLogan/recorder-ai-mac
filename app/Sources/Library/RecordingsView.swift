@@ -14,11 +14,14 @@ func latestIndex<T>(_ items: [T], atOrBefore t: Double, time: (T) -> Double) -> 
 /// Canvas 5.2.
 struct RecordingsView: View {
     let library: Library
+    let agent: AgentMonitor
     @State private var selection: String?
 
     var body: some View {
         NavigationSplitView {
-            List(library.recordings, selection: $selection) { RecordingRow(recording: $0).tag($0.id) }
+            List(library.recordings, selection: $selection) {
+                RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+            }
                 .safeAreaInset(edge: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
@@ -30,7 +33,7 @@ struct RecordingsView: View {
                 .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
             if let recording = library.recordings.first(where: { $0.id == selection }) {
-                RecordingDetail(recording: recording, library: library, isLatest: recording.id == library.ready.first?.id) {
+                RecordingDetail(recording: recording, library: library, agent: agent, isLatest: recording.id == library.ready.first?.id) {
                     selection = nil
                 }
                 .id(recording.id)
@@ -40,6 +43,7 @@ struct RecordingsView: View {
             }
         }
         .frame(minWidth: 900, minHeight: 600)
+        .toolbar { ToolbarItem(placement: .primaryAction) { AgentPill(state: agent.state) } }
         .onAppear {
             selection = library.selectedID ?? selection ?? library.recordings.first?.id
             NSApp.activate()
@@ -50,11 +54,15 @@ struct RecordingsView: View {
 
 private struct RecordingRow: View {
     let recording: Recording
+    let read: Bool
 
     var body: some View {
         let m = recording.manifest
         VStack(alignment: .leading, spacing: 3) {
-            Text(m.title).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(m.title).lineLimit(2)
+                if read { Spacer(minLength: 0); ReadBadge() }
+            }
             HStack(spacing: 8) {
                 Text(Self.date(m.createdAt))
                 if m.status == .failed {
@@ -131,6 +139,7 @@ final class PlayerModel {
 private struct RecordingDetail: View {
     let recording: Recording
     let library: Library
+    let agent: AgentMonitor
     let isLatest: Bool
     let deleted: () -> Void
 
@@ -307,8 +316,18 @@ private struct RecordingDetail: View {
 
     private var handOff: some View {
         let command = isLatest ? "/recorder:last" : "/recorder:list"
+        let state = agent.state
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Hand it to Claude Code").font(.headline)
+            // Design 010/02: connection status in the card header.
+            HStack(spacing: 6) {
+                Text("Hand off to agent").font(.headline)
+                Spacer(minLength: 4)
+                AgentDotView(state: state)
+                Text(state.title).font(.caption.weight(.semibold))
+                    .foregroundStyle(state.color.map { Color(nsColor: $0) } ?? .secondary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
             HStack {
                 Text(command).monospaced()
                 Spacer()
@@ -323,6 +342,25 @@ private struct RecordingDetail: View {
             Text(isLatest ? "This is your latest recording. For an older one, run /recorder:list and pick it."
                           : "Run /recorder:list in Claude Code and pick “\(m.title)”.")
                 .font(.caption).foregroundStyle(.secondary)
+            if state == .none {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("The command works once Claude Code has the Recorder plugin.").foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Link("How to connect", destination: AgentMonitor.connectHelp).fontWeight(.semibold)
+                }
+                .font(.caption)
+            }
+            if let read = agent.snapshot.lastRead(of: m.id) {
+                Label {
+                    Text("Claude read this recording at \(readTime(read.at)) — transcript and \(read.frames) key frames.")
+                } icon: {
+                    Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.semibold)
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            }
         }
         .disabled(m.status != .ready)
     }

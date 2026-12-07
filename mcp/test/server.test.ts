@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { MAX_FRAMES, createServer, pickEvenly } from "../src/server";
+import { type AgentStatus, MAX_FRAMES, agentDir, agentStatus, createServer, pickEvenly } from "../src/server";
 
 const FIXTURE = join(import.meta.dir, "../../schema/fixtures/sample-recording");
 const ID = "01JEB5R2X0Q8M4N7T9V3W6Y1ZK";
 
-async function connect(root: string) {
+async function connect(root: string, status?: AgentStatus) {
   const [a, b] = InMemoryTransport.createLinkedPair();
-  await createServer(root).connect(a);
-  const client = new Client({ name: "test", version: "0" });
+  await createServer(root, status).connect(a);
+  const client = new Client({ name: "claude-code", version: "0" });
   await client.connect(b);
   return client;
 }
@@ -81,4 +81,70 @@ test("get_recording errors are tool errors", async () => {
   const bad = await client.callTool({ name: "get_recording", arguments: { id: "../x" } });
   expect(bad.isError).toBe(true);
   expect(texts(bad)[0]).toContain("Not a recording id");
+});
+
+// Agent status side channel (010). Recordings live in <tmp>/recordings, status in <tmp>/agent.
+async function statusSetup() {
+  const base = await mkdtemp(join(tmpdir(), "recorder-"));
+  const root = join(base, "recordings");
+  await cp(FIXTURE, join(root, ID), { recursive: true });
+  const dir = agentDir(root);
+  const status = agentStatus(dir, 4242);
+  const writes: unknown[] = [];
+  const write = status.write;
+  status.write = (p) => (writes.push(p), write(p));
+  const client = await connect(root, status);
+  await Bun.sleep(20); // let the initialize write land
+  return { root, dir, status, writes, client };
+}
+const readStatus = async (dir: string) => JSON.parse(await readFile(join(dir, "4242.json"), "utf8"));
+
+test("status file is written on initialize with the client name", async () => {
+  const { dir } = await statusSetup();
+  const s = await readStatus(dir);
+  expect(s).toMatchObject({ pid: 4242, client: "claude-code", reading: null });
+  expect(s.startedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+});
+
+test("get_recording sets reading, clears it and appends to reads.jsonl", async () => {
+  const { dir, client, writes } = await statusSetup();
+  const r = await client.callTool({ name: "get_recording", arguments: {} });
+  expect(r.isError).toBeFalsy();
+  expect(writes.slice(-2)).toEqual([{ reading: ID }, { reading: null }]);
+  expect((await readStatus(dir)).reading).toBeNull();
+  const lines = (await readFile(join(dir, "reads.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({ id: ID, frames: 4 });
+});
+
+test("a failing get_recording clears reading and logs no read", async () => {
+  const { root, dir, client, writes } = await statusSetup();
+  await rm(join(root, ID, "frames/0002.jpg"));
+  const r = await client.callTool({ name: "get_recording", arguments: { id: ID } });
+  expect(r.isError).toBe(true);
+  expect(writes.slice(-2)).toEqual([{ reading: ID }, { reading: null }]);
+  expect((await readStatus(dir)).reading).toBeNull();
+  expect(await readFile(join(dir, "reads.jsonl"), "utf8").catch(() => "none")).toBe("none");
+});
+
+test("an unwritable agent folder doesn't break tools", async () => {
+  const { dir, client } = await statusSetup();
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir);
+  await chmod(dir, 0o500);
+  try {
+    const list = await client.callTool({ name: "list_recordings" });
+    expect(list.isError).toBeFalsy();
+    const r = await client.callTool({ name: "get_recording", arguments: {} });
+    expect(r.isError).toBeFalsy();
+    expect(images(r)).toHaveLength(4);
+  } finally {
+    await chmod(dir, 0o700);
+  }
+});
+
+test("remove deletes the status file", async () => {
+  const { dir, status } = await statusSetup();
+  status.remove();
+  expect(await readFile(join(dir, "4242.json"), "utf8").catch(() => "gone")).toBe("gone");
 });

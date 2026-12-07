@@ -6,25 +6,37 @@ struct RecorderApp: App {
     @State private var capture: CaptureController
     @State private var installer: ModelInstaller
     @State private var permissions = Permissions()
+    @State private var agent: AgentMonitor
+    private let notifier = AgentNotifier()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
         let library = Library()
         let installer = ModelInstaller()
         _library = State(initialValue: library)
+        let agent = AgentMonitor(dir: library.agentDir)
+        let notifier = notifier
+        agent.onConnect = { notifier.connected($0) }
+        agent.onRead = { read in
+            // Reads of recordings that no longer exist are ignored.
+            if let m = library.recordings.first(where: { $0.id == read.id })?.manifest { notifier.read(read, title: m.title) }
+        }
+        _agent = State(initialValue: agent)
         _installer = State(initialValue: installer)
         _capture = State(initialValue: CaptureController(library: library, installer: installer))
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(library: library, capture: capture, permissions: permissions, onboardingDone: onboardingDone)
+            MenuContent(library: library, capture: capture, permissions: permissions, agent: agent, onboardingDone: onboardingDone)
         } label: {
-            // Canvas 2.3: red dot and timer while recording.
+            // Canvas 2.3: red dot and timer while recording. Design 010/01: agent status dot on the icon.
+            let symbol = capture.session == nil ? "record.circle" : "record.circle.fill"
+            let icon = AgentDot.menuBarIcon(agent.state, symbol: symbol).map { Image(nsImage: $0) } ?? Image(systemName: symbol)
             if let session = capture.session {
-                Label(formatDuration(session.elapsed), systemImage: "record.circle.fill").labelStyle(.titleAndIcon)
+                Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
             } else {
-                Image(systemName: "record.circle")
+                icon
             }
         }
 
@@ -35,12 +47,12 @@ struct RecorderApp: App {
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
 
         Window("Recordings", id: "recordings") {
-            RecordingsView(library: library)
+            RecordingsView(library: library, agent: agent)
         }
         .defaultSize(width: 1100, height: 760)
 
         Settings {
-            SettingsView(permissions: permissions, library: library, installer: installer)
+            SettingsView(permissions: permissions, library: library, installer: installer, agent: agent)
         }
     }
 }
@@ -50,6 +62,7 @@ struct MenuContent: View {
     let library: Library
     let capture: CaptureController
     let permissions: Permissions
+    let agent: AgentMonitor
     let onboardingDone: Bool
     @Environment(\.openWindow) private var openWindow
 
@@ -67,6 +80,8 @@ struct MenuContent: View {
     }
 
     @ViewBuilder private var idle: some View {
+        agentRow
+        Divider()
         if !onboardingDone {
             Button("Finish Setup…") { openWindow(id: "onboarding"); NSApp.activate() }
             Divider()
@@ -80,7 +95,7 @@ struct MenuContent: View {
         if !library.ready.isEmpty {
             Text("Recent")
             ForEach(library.ready.prefix(3)) { recording in
-                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))") {
+                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(agent.menuMark(recording.id))") {
                     showRecordings(recording.id)
                 }
             }
@@ -90,6 +105,22 @@ struct MenuContent: View {
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    /// Design 010/01: is an agent connected, and what did it last read.
+    @ViewBuilder private var agentRow: some View {
+        let row = AgentMenuRow(agent: agent, library: library)
+        Button {
+            if row.state == .none { NSWorkspace.shared.open(AgentMonitor.connectHelp) } else { showRecordings(row.recordingID) }
+        } label: {
+            Label {
+                Text(row.title)
+                if let detail = row.detail { Text(detail) }
+            } icon: { Image(nsImage: AgentDot.image(row.state)) }
+        }
+        if row.state == .none {
+            Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
+        }
     }
 
     /// Status of each permission, with a way to fix it. Refreshed every time the menu opens.
@@ -114,5 +145,35 @@ struct MenuContent: View {
         library.selectedID = id
         openWindow(id: "recordings")
         NSApp.activate()
+    }
+}
+
+/// The first menu row's text (design 010/01).
+@MainActor
+struct AgentMenuRow {
+    let state: AgentState
+    let detail: String?
+    /// The recording the row opens: the one being read, or the last one read.
+    let recordingID: String?
+    var title: String { state.title }
+
+    init(agent: AgentMonitor, library: Library) {
+        state = agent.state
+        func manifest(_ id: String) -> Manifest? { library.recordings.first { $0.id == id }?.manifest }
+        switch state {
+        case .none:
+            detail = "Recordings are saved. Claude Code sees them once the plugin is installed."
+            recordingID = nil
+        case let .reading(_, _, id):
+            detail = manifest(id).map { "“\($0.title)” · \($0.counts.frames) key frames" }
+            recordingID = id
+        case .connected:
+            // Reads of deleted recordings are ignored.
+            let last = agent.snapshot.reads.last { manifest($0.id) != nil }
+            detail = last.flatMap { read in
+                manifest(read.id).map { "Last read “\($0.title)” · \(read.at.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))" }
+            }
+            recordingID = last?.id
+        }
     }
 }
