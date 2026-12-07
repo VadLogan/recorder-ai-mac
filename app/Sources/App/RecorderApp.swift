@@ -6,25 +6,29 @@ struct RecorderApp: App {
     @State private var capture: CaptureController
     @State private var installer: ModelInstaller
     @State private var permissions = Permissions()
+    @State private var agent: AgentMonitor
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
         let library = Library()
         let installer = ModelInstaller()
         _library = State(initialValue: library)
+        _agent = State(initialValue: AgentMonitor(dir: library.agentDir))
         _installer = State(initialValue: installer)
         _capture = State(initialValue: CaptureController(library: library, installer: installer))
     }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(library: library, capture: capture, permissions: permissions, onboardingDone: onboardingDone)
+            MenuContent(library: library, capture: capture, permissions: permissions, agent: agent, onboardingDone: onboardingDone)
         } label: {
-            // Canvas 2.3: red dot and timer while recording.
+            // Canvas 2.3: red dot and timer while recording. Design 010/01: agent status dot on the icon.
+            let symbol = capture.session == nil ? "record.circle" : "record.circle.fill"
+            let icon = AgentDot.menuBarIcon(agent.state, symbol: symbol).map { Image(nsImage: $0) } ?? Image(systemName: symbol)
             if let session = capture.session {
-                Label(formatDuration(session.elapsed), systemImage: "record.circle.fill").labelStyle(.titleAndIcon)
+                Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
             } else {
-                Image(systemName: "record.circle")
+                icon
             }
         }
 
@@ -50,6 +54,7 @@ struct MenuContent: View {
     let library: Library
     let capture: CaptureController
     let permissions: Permissions
+    let agent: AgentMonitor
     let onboardingDone: Bool
     @Environment(\.openWindow) private var openWindow
 
@@ -67,6 +72,8 @@ struct MenuContent: View {
     }
 
     @ViewBuilder private var idle: some View {
+        agentRow
+        Divider()
         if !onboardingDone {
             Button("Finish Setup…") { openWindow(id: "onboarding"); NSApp.activate() }
             Divider()
@@ -80,7 +87,7 @@ struct MenuContent: View {
         if !library.ready.isEmpty {
             Text("Recent")
             ForEach(library.ready.prefix(3)) { recording in
-                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))") {
+                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(readMark(recording.id))") {
                     showRecordings(recording.id)
                 }
             }
@@ -90,6 +97,47 @@ struct MenuContent: View {
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    /// Design 010/01: is an agent connected, and what did it last read.
+    @ViewBuilder private var agentRow: some View {
+        let state = agent.state
+        let dot = Image(nsImage: AgentDot.image(state))
+        switch state {
+        case .none:
+            Button { NSWorkspace.shared.open(AgentMonitor.connectHelp) } label: {
+                Label {
+                    Text(state.title)
+                    Text("Recordings are saved. Claude Code sees them once the plugin is installed.")
+                } icon: { dot }
+            }
+            Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
+        case let .reading(_, _, id):
+            let recording = library.recordings.first { $0.id == id }
+            Button { showRecordings(id) } label: {
+                Label {
+                    Text(state.title)
+                    if let m = recording?.manifest { Text("“\(m.title)” · \(m.counts.frames) key frames") }
+                } icon: { dot }
+            }
+        case .connected:
+            // Reads of deleted recordings are ignored.
+            let last = agent.snapshot.reads.last { read in library.recordings.contains { $0.id == read.id } }
+            Button { showRecordings(last?.id) } label: {
+                Label {
+                    Text(state.title)
+                    if let last, let m = library.recordings.first(where: { $0.id == last.id })?.manifest {
+                        Text("Last read “\(m.title)” · \(last.at.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))")
+                    }
+                } icon: { dot }
+            }
+        }
+    }
+
+    /// In the title, not a badge: NSMenu always shows the title, and the state reads as text.
+    private func readMark(_ id: String) -> String {
+        if agent.state.readingID == id { return "  ·  Reading…" }
+        return agent.snapshot.lastRead(of: id) == nil ? "" : "  ·  ✓ Read"
     }
 
     /// Status of each permission, with a way to fix it. Refreshed every time the menu opens.
