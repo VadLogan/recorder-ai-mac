@@ -1,7 +1,8 @@
 // MCP server over stdio: read-only tools that hand finished recordings to a coding agent.
 // Tool names and arguments are the interface the separate skills repository relies on.
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { unlinkSync } from "node:fs";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -45,8 +46,48 @@ function describe(r: Recording, shown: number): string {
   ].join("\n");
 }
 
-export function createServer(root = recordingsDir()): McpServer {
+const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+
+/** Status side channel the app watches: `<pid>.json` (who is connected, what it reads) and `reads.jsonl`. */
+export const agentDir = (root: string) => join(dirname(root), "agent");
+
+export type AgentStatus = ReturnType<typeof agentStatus>;
+
+/** Bookkeeping only: every failure is logged to stderr and swallowed so tools never fail because of it. */
+export function agentStatus(dir: string, pid = process.pid) {
+  const file = join(dir, `${pid}.json`);
+  let state = { pid, client: null as string | null, startedAt: now(), reading: null as string | null };
+  let queue = Promise.resolve();
+  const safe = (what: string, f: () => Promise<void>) =>
+    (queue = queue.then(f).catch((e) => console.error(`recorder: agent status ${what} failed: ${e}`)));
+  return {
+    file,
+    /** Atomic rewrite (temp + rename), serialised so writes land in order. */
+    write: (patch: Partial<typeof state>) => {
+      state = { ...state, ...patch };
+      const json = JSON.stringify(state);
+      return safe("write", async () => {
+        await mkdir(dir, { recursive: true });
+        await writeFile(`${file}.tmp`, json);
+        await rename(`${file}.tmp`, file);
+      });
+    },
+    read: (id: string, frames: number) =>
+      safe("append", async () => {
+        await mkdir(dir, { recursive: true });
+        await appendFile(join(dir, "reads.jsonl"), JSON.stringify({ id, at: now(), frames }) + "\n");
+      }),
+    remove: () => {
+      try {
+        unlinkSync(file);
+      } catch {}
+    },
+  };
+}
+
+export function createServer(root = recordingsDir(), status: AgentStatus = agentStatus(agentDir(root))): McpServer {
   const server = new McpServer({ name: "recorder", version: "0.1.0" });
+  server.server.oninitialized = () => void status.write({ client: server.server.getClientVersion()?.name ?? null });
 
   server.registerTool(
     "list_recordings",
@@ -79,7 +120,14 @@ export function createServer(root = recordingsDir()): McpServer {
       const r = id ? await loadRecording(id, root) : await lastRecording(root);
       if (!r) return { content: [{ type: "text", text: "No recordings yet. Record one with Recorder." }], isError: true };
       const frames = pickEvenly(r.frames, MAX_FRAMES);
-      const images = await Promise.all(frames.map((f) => readFile(join(r.dir, f.file))));
+      await status.write({ reading: r.manifest.id });
+      let images: Buffer[];
+      try {
+        images = await Promise.all(frames.map((f) => readFile(join(r.dir, f.file))));
+        await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
+      } finally {
+        await status.write({ reading: null });
+      }
       return {
         content: [
           { type: "text", text: describe(r, frames.length) },
@@ -95,4 +143,11 @@ export function createServer(root = recordingsDir()): McpServer {
   return server;
 }
 
-if (import.meta.main) await createServer().connect(new StdioServerTransport());
+if (import.meta.main) {
+  const root = recordingsDir();
+  const status = agentStatus(agentDir(root));
+  process.on("exit", status.remove);
+  for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(0));
+  process.stdin.on("end", () => process.exit(0));
+  await createServer(root, status).connect(new StdioServerTransport());
+}
