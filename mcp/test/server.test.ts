@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,6 +131,7 @@ test("an unwritable agent folder doesn't break tools", async () => {
   const { dir, client } = await statusSetup();
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir);
+  const err = spyOn(console, "error").mockImplementation(() => {});
   await chmod(dir, 0o500);
   try {
     const list = await client.callTool({ name: "list_recordings" });
@@ -138,7 +139,10 @@ test("an unwritable agent folder doesn't break tools", async () => {
     const r = await client.callTool({ name: "get_recording", arguments: {} });
     expect(r.isError).toBeFalsy();
     expect(images(r)).toHaveLength(4);
+    await Bun.sleep(20); // let the queued status writes fail
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("EACCES"));
   } finally {
+    err.mockRestore();
     await chmod(dir, 0o700);
   }
 });
