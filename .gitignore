@@ -6,3 +6,4 @@ app/Config/Local.xcconfig
 build/
 DerivedData/
 node_modules/
+mcp/node_modules/
