@@ -39,7 +39,7 @@ struct RecorderApp: App {
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
 
         Window("Recordings", id: "recordings") {
-            RecordingsView(library: library)
+            RecordingsView(library: library, agent: agent)
         }
         .defaultSize(width: 1100, height: 760)
 
@@ -101,36 +101,17 @@ struct MenuContent: View {
 
     /// Design 010/01: is an agent connected, and what did it last read.
     @ViewBuilder private var agentRow: some View {
-        let state = agent.state
-        let dot = Image(nsImage: AgentDot.image(state))
-        switch state {
-        case .none:
-            Button { NSWorkspace.shared.open(AgentMonitor.connectHelp) } label: {
-                Label {
-                    Text(state.title)
-                    Text("Recordings are saved. Claude Code sees them once the plugin is installed.")
-                } icon: { dot }
-            }
+        let row = AgentMenuRow(agent: agent, library: library)
+        Button {
+            if row.state == .none { NSWorkspace.shared.open(AgentMonitor.connectHelp) } else { showRecordings(row.recordingID) }
+        } label: {
+            Label {
+                Text(row.title)
+                if let detail = row.detail { Text(detail) }
+            } icon: { Image(nsImage: AgentDot.image(row.state)) }
+        }
+        if row.state == .none {
             Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
-        case let .reading(_, _, id):
-            let recording = library.recordings.first { $0.id == id }
-            Button { showRecordings(id) } label: {
-                Label {
-                    Text(state.title)
-                    if let m = recording?.manifest { Text("“\(m.title)” · \(m.counts.frames) key frames") }
-                } icon: { dot }
-            }
-        case .connected:
-            // Reads of deleted recordings are ignored.
-            let last = agent.snapshot.reads.last { read in library.recordings.contains { $0.id == read.id } }
-            Button { showRecordings(last?.id) } label: {
-                Label {
-                    Text(state.title)
-                    if let last, let m = library.recordings.first(where: { $0.id == last.id })?.manifest {
-                        Text("Last read “\(m.title)” · \(last.at.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))")
-                    }
-                } icon: { dot }
-            }
         }
     }
 
@@ -162,5 +143,35 @@ struct MenuContent: View {
         library.selectedID = id
         openWindow(id: "recordings")
         NSApp.activate()
+    }
+}
+
+/// The first menu row's text (design 010/01).
+@MainActor
+struct AgentMenuRow {
+    let state: AgentState
+    let detail: String?
+    /// The recording the row opens: the one being read, or the last one read.
+    let recordingID: String?
+    var title: String { state.title }
+
+    init(agent: AgentMonitor, library: Library) {
+        state = agent.state
+        func manifest(_ id: String) -> Manifest? { library.recordings.first { $0.id == id }?.manifest }
+        switch state {
+        case .none:
+            detail = "Recordings are saved. Claude Code sees them once the plugin is installed."
+            recordingID = nil
+        case let .reading(_, _, id):
+            detail = manifest(id).map { "“\($0.title)” · \($0.counts.frames) key frames" }
+            recordingID = id
+        case .connected:
+            // Reads of deleted recordings are ignored.
+            let last = agent.snapshot.reads.last { manifest($0.id) != nil }
+            detail = last.flatMap { read in
+                manifest(read.id).map { "Last read “\($0.title)” · \(read.at.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))" }
+            }
+            recordingID = last?.id
+        }
     }
 }

@@ -77,7 +77,7 @@ final class LibraryTests: XCTestCase {
         library.selectedID = library.recordings.first?.id
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: RecordingsView(library: library))
+        window.contentView = NSHostingView(rootView: RecordingsView(library: library, agent: AgentMonitor(dir: library.agentDir)))
         window.orderFront(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         XCTAssertNotNil(window.contentView?.firstSubview(of: AVPlayerView.self), "player view should be on screen")
