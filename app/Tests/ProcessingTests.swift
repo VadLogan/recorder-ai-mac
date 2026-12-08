@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AppKit
 import XCTest
 @testable import Recorder
 
@@ -131,4 +132,23 @@ final class ProcessingTests: XCTestCase {
 private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertEqual(a.count, b.count, file: file, line: line)
     for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: accuracy, file: file, line: line) }
+}
+
+/// B-013: a finished panel must not come back when the app is activated again.
+@MainActor
+final class ProcessingPanelTests: XCTestCase {
+    func deactivate() { NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp) }
+
+    func testFinishedPanelClosesWhenAppDeactivates() {
+        let job = ProcessingJob()
+        let panel = ProcessingPanel(job: job)
+        panel.orderFrontRegardless()
+        deactivate()
+        XCTAssertTrue(panel.isVisible, "still processing: keep the panel")
+
+        job.error = "boom"
+        deactivate()
+        XCTAssertFalse(panel.isVisible, "finished panel must close, not hide until the next activation")
+        panel.close()
+    }
 }
