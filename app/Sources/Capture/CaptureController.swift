@@ -66,20 +66,13 @@ final class CaptureController {
 
     /// Key frames, transcript, package; shows progress in the processing panel.
     private func process(_ partial: URL) async {
-        let job = ProcessingJob()
+        let job = ProcessingJob(partial: partial)
         showProcessing(job)
         let transcribe: PackageWriter.Transcribe = { [installer] video, settings in
             let folder = try await installer.ensure(settings.model)
             return try await Transcriber.transcribe(audio: video, modelFolder: folder, language: settings.language)
         }
-        do {
-            let url = try await PackageWriter.process(partial: partial, transcribe: transcribe) { job.step = $0 }
-            job.url = url
-            job.manifest = try? Manifest.load(from: url)
-        } catch {
-            job.error = error.localizedDescription
-            job.url = library.root
-        }
+        await job.run(transcribe: transcribe)
         library.refresh()
     }
 

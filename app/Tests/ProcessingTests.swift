@@ -76,6 +76,54 @@ final class ProcessingTests: XCTestCase {
         XCTAssertEqual(Library.scan(root).map(\.id), [id])
     }
 
+    /// Spec 013: the window gets the key frames before transcription and the transcript before the package step.
+    @MainActor
+    func testJobGetsResultsBeforeThePackageIsWritten() async throws {
+        let (dir, id) = try makePartial()
+        let transcript = [TranscriptSegment(start: 0, end: 2, text: "Hello there")]
+        let job = ProcessingJob(partial: dir)
+        XCTAssertEqual(job.clicks.count, 2)
+        XCTAssertEqual(job.manifest?.id, id)
+
+        var seen: [(PackageWriter.Event, frames: Bool, transcript: Bool)] = []
+        let final = try await PackageWriter.process(partial: dir, transcribe: { _, _ in transcript }) { event in
+            job.apply(event)
+            seen.append((event, job.frames != nil, job.transcript != nil))
+        }
+
+        let steps = seen.compactMap { e -> (PackageWriter.Step, Bool, Bool)? in
+            if case .step(let s) = e.0 { (s, e.frames, e.transcript) } else { nil }
+        }
+        XCTAssertEqual(steps.map(\.0), [.frames, .transcript, .package])
+        XCTAssertEqual(steps.map(\.1), [false, true, true], "frames arrive before the transcript step")
+        XCTAssertEqual(steps.map(\.2), [false, false, true], "transcript arrives before the package step")
+        XCTAssertEqual(job.transcript, transcript)
+        XCTAssertEqual(job.frames, try RecordingPackage.load(from: final).frames)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(job.frames![0].file).path) == false,
+                      "partial folder is gone after the rename")
+    }
+
+    @MainActor
+    func testJobRunEndsWithFinalURL() async throws {
+        let (dir, id) = try makePartial()
+        let job = ProcessingJob(partial: dir)
+        XCTAssertEqual(job.folder, dir)
+        await job.run(transcribe: { _, _ in [] })
+        XCTAssertTrue(job.isReady)
+        XCTAssertEqual(job.folder, root.appendingPathComponent(id, isDirectory: true))
+        XCTAssertEqual(job.manifest?.status, .ready)
+        XCTAssertEqual(job.transcript, [])
+
+        let (dir2, id2) = try makePartial()
+        let failed = ProcessingJob(partial: dir2)
+        struct Boom: Error {}
+        await failed.run(transcribe: { _, _ in throw Boom() })
+        XCTAssertFalse(failed.isReady)
+        XCTAssertNotNil(failed.error)
+        XCTAssertEqual(failed.url?.lastPathComponent, id2)
+        XCTAssertNotNil(failed.frames, "frames picked before the failure stay visible")
+    }
+
     func testFailureMarksPackageFailedAndStillRenames() async throws {
         let (dir, id) = try makePartial()
         struct Boom: Error {}
@@ -139,14 +187,15 @@ private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file
 final class ProcessingPanelTests: XCTestCase {
     func deactivate() { NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp) }
 
-    func testFinishedPanelClosesWhenAppDeactivates() {
-        let job = ProcessingJob()
+    func testFinishedPanelClosesWhenAppDeactivates() async {
+        let job = ProcessingJob(partial: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let panel = ProcessingPanel(job: job)
         panel.orderFrontRegardless()
         deactivate()
         XCTAssertTrue(panel.isVisible, "still processing: keep the panel")
 
-        job.error = "boom"
+        struct Boom: Error {}
+        await job.run(transcribe: { _, _ in throw Boom() })
         deactivate()
         XCTAssertFalse(panel.isVisible, "finished panel must close, not hide until the next activation")
         panel.close()

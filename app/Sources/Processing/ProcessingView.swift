@@ -1,15 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// State of one post-Stop run, shown by ProcessingView.
-@Observable @MainActor
-final class ProcessingJob {
-    var step: PackageWriter.Step?
-    var manifest: Manifest?
-    var error: String?
-    var url: URL?
-}
-
 /// The floating panel that shows a ProcessingJob. Panels hide when the app deactivates and come back on the next
 /// activation, so once the job is finished the panel closes instead: a stale "Ready" never reappears (B-013).
 final class ProcessingPanel: NSPanel {
@@ -29,7 +20,7 @@ final class ProcessingPanel: NSPanel {
     }
 
     @objc private func appDidResignActive() {
-        if job.manifest != nil || job.error != nil { close() }
+        if job.isFinished { close() }
     }
 }
 
@@ -39,7 +30,7 @@ struct ProcessingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(job.manifest != nil ? "Ready for Claude Code" : job.error != nil ? "Processing failed" : "Preparing the package…")
+            Text(job.isReady ? "Ready for Claude Code" : job.error != nil ? "Processing failed" : "Preparing the package…")
                 .font(.title3.bold())
 
             VStack(alignment: .leading, spacing: 6) {
@@ -49,7 +40,7 @@ struct ProcessingView: View {
                 row("Package written", step: .package)
             }
 
-            if let m = job.manifest {
+            if job.isReady, let m = job.manifest {
                 Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 2) {
                     GridRow {
                         Text(formatDuration(m.durationSec)).font(.headline).monospacedDigit()
@@ -89,8 +80,8 @@ struct ProcessingView: View {
     }
 
     private func row(_ label: String, step: PackageWriter.Step? = nil, done: Bool = false) -> some View {
-        let isDone = done || job.manifest != nil || (step != nil && (job.step?.rawValue ?? -1) > step!.rawValue)
-        let isCurrent = step != nil && job.step == step && job.manifest == nil && job.error == nil
+        let isDone = done || job.isReady || (step != nil && (job.step?.rawValue ?? -1) > step!.rawValue)
+        let isCurrent = step != nil && job.step == step && !job.isFinished
         return HStack(spacing: 8) {
             if isCurrent {
                 ProgressView().controlSize(.small).frame(width: 16)
