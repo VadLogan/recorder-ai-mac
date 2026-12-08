@@ -95,7 +95,7 @@ extension LengthLevel {
 
 /// AppKit's player view. SwiftUI's `VideoPlayer` aborts at launch of this window on macOS 27
 /// (type metadata failure inside `_AVKit_SwiftUI`), so it is not used.
-private struct PlayerView: NSViewRepresentable {
+struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
 
     func makeNSView(context: Context) -> AVPlayerView {
@@ -250,31 +250,9 @@ private struct RecordingDetail: View {
         .allowsHitTesting(false)
     }
 
-    /// Progress bar with a marker per click; click a marker or anywhere on the bar to seek.
     private var timeline: some View {
-        GeometryReader { geo in
-            let duration = max(m.durationSec, 0.1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary).frame(height: 6)
-                Capsule().fill(Color.accentColor).frame(width: geo.size.width * min(1, player.time / duration), height: 6)
-                if showClicks, let clicks = package?.clicks {
-                    ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
-                        Rectangle().fill(.red).frame(width: 2, height: 16)
-                            .offset(x: geo.size.width * c.t / duration - 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
-            .frame(height: 20)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                player.seek(min(max(0, v.location.x / geo.size.width), 1) * duration)
-            })
-            .accessibilityElement()
-            .accessibilityLabel("Timeline, \(package?.clicks.count ?? 0) click markers")
-            .accessibilityValue(formatDuration(player.time))
-        }
-        .frame(height: 20)
+        ClickTimeline(player: player, duration: m.durationSec, clicks: showClicks ? package?.clicks ?? [] : [],
+                      accessibilityClicks: package?.clicks.count ?? 0)
     }
 
     // MARK: Transcript and hand-off
@@ -283,18 +261,7 @@ private struct RecordingDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Transcript").font(.headline)
             if let segments = package?.transcript, !segments.isEmpty {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
-                    let current = player.time >= s.start && player.time < s.end
-                    Button { player.seek(s.start) } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(.secondary)
-                            Text(s.text).multilineTextAlignment(.leading)
-                        }
-                        .padding(.vertical, 2).padding(.horizontal, 6)
-                        .background(current ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    .buttonStyle(.plain)
-                }
+                TranscriptList(segments: segments, player: player)
             } else {
                 Text("No speech was transcribed.").foregroundStyle(.secondary)
             }
@@ -363,5 +330,67 @@ private struct RecordingDetail: View {
             }
         }
         .disabled(m.status != .ready)
+    }
+}
+
+/// Progress bar with a marker per click; click a marker or anywhere on the bar to seek.
+struct ClickTimeline: View {
+    let player: PlayerModel
+    let duration: Double
+    let clicks: [Click]
+    var accessibilityClicks: Int?
+    var track: AnyShapeStyle = AnyShapeStyle(.quaternary)
+    var fill: Color = .accentColor
+    var marker: Color = .red
+    var height: CGFloat = 6
+    var markerHeight: CGFloat = 16
+
+    var body: some View {
+        GeometryReader { geo in
+            let duration = max(duration, 0.1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(track).frame(height: height)
+                Capsule().fill(fill).frame(width: geo.size.width * min(1, player.time / duration), height: height)
+                ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
+                    Rectangle().fill(marker).frame(width: 2, height: markerHeight)
+                        .offset(x: geo.size.width * c.t / duration - 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(height: 20)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                player.seek(min(max(0, v.location.x / geo.size.width), 1) * duration)
+            })
+            .accessibilityElement()
+            .accessibilityLabel("Timeline, \(accessibilityClicks ?? clicks.count) click markers")
+            .accessibilityValue(formatDuration(player.time))
+        }
+        .frame(height: 20)
+    }
+}
+
+/// Transcript segments with their start time; click one to seek. The current one is highlighted.
+struct TranscriptList: View {
+    let segments: [TranscriptSegment]
+    let player: PlayerModel
+    var timeColor: Color = .secondary
+    var highlight: Color = .accentColor
+
+    var body: some View {
+        ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
+            let current = player.time >= s.start && player.time < s.end
+            Button { player.seek(s.start) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(timeColor)
+                    Text(s.text).multilineTextAlignment(.leading)
+                }
+                .padding(.vertical, 2).padding(.horizontal, 6)
+                .background(current ? highlight.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(formatDuration(s.start)), \(s.text)")
+            .accessibilityHint("Plays the recording from here")
+        }
     }
 }
