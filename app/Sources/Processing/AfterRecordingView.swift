@@ -48,7 +48,7 @@ final class AfterRecordingWindow: NSWindow {
             player.load(job.folder.appendingPathComponent("video.mp4"))
             self.job = job
             host.rootView = AnyView(AfterRecordingView(
-                job: job, player: player, library: library,
+                job: job, player: player, library: library, startsFullScreen: styleMask.contains(.fullScreen),
                 recordNext: recordNext, showRecordings: showRecordings,
                 close: { [weak self] in self?.close() }
             )
@@ -132,6 +132,18 @@ struct AfterRecordingView: View {
     let recordNext: () -> Void
     let showRecordings: (String) -> Void
     let close: () -> Void
+    @State private var isFullScreen: Bool
+
+    init(job: ProcessingJob, player: PlayerModel, library: Library, startsFullScreen: Bool = false,
+         recordNext: @escaping () -> Void, showRecordings: @escaping (String) -> Void, close: @escaping () -> Void) {
+        self.job = job
+        self.player = player
+        self.library = library
+        self.recordNext = recordNext
+        self.showRecordings = showRecordings
+        self.close = close
+        _isFullScreen = State(initialValue: startsFullScreen)
+    }
 
     @AppStorage(Prefs.afterFramesOpen) private var framesOpen = true
     @AppStorage(Prefs.afterTranscriptOpen) private var transcriptOpen = true
@@ -141,16 +153,28 @@ struct AfterRecordingView: View {
     private var duration: Double { job.manifest?.durationSec ?? 0 }
 
     var body: some View {
-        ScrollView {
-            HStack(alignment: .top, spacing: 28) {
-                left.frame(maxWidth: .infinity)
-                right.frame(width: 340)
+        Group {
+            if isFullScreen {
+                FullScreenVideo(job: job, player: player)
+            } else {
+                ScrollView {
+                    HStack(alignment: .top, spacing: 28) {
+                        left.frame(maxWidth: .infinity)
+                        right.frame(width: 340)
+                    }
+                    .padding(28)
+                }
+                .background(Palette.window)
             }
-            .padding(28)
         }
-        .background(Palette.window)
         .foregroundStyle(Palette.cream)
         .environment(\.colorScheme, .dark)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) {
+            if $0.object is AfterRecordingWindow { isFullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) {
+            if $0.object is AfterRecordingWindow { isFullScreen = false }
+        }
         .onChange(of: job.url) { _, url in
             if let url { player.replace(with: url.appendingPathComponent("video.mp4")) }
         }
@@ -368,6 +392,66 @@ struct PlayerControls: View {
 extension EnvironmentValues {
     /// Set by the window: toggles macOS full screen.
     @Entry var toggleFullScreen: (() -> Void)?
+}
+
+// MARK: Full screen
+
+/// Design 013/02: the video alone, the key-frame strip and controls at the bottom, Exit at the top right.
+/// Controls hide after 3 s without mouse movement.
+struct FullScreenVideo: View {
+    let job: ProcessingJob
+    let player: PlayerModel
+    @Environment(\.toggleFullScreen) private var toggleFullScreen
+    @State private var lastMove = Date()
+    @State private var controlsShown = true
+
+    var body: some View {
+        // Video between the bars, as on the canvas; hidden controls fade out without moving the video.
+        VStack(spacing: 0) {
+            HStack {
+                Text("Recording · \(job.manifest.map { RecordingRow.date($0.createdAt) } ?? "")")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.text)
+                Spacer()
+                Button { toggleFullScreen?() } label: {
+                    Label("Exit full screen · Esc", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14).frame(height: 40)
+                        .background(Palette.control.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 24).frame(height: 80)
+            .opacity(controlsShown ? 1 : 0)
+            PlayerView(player: player.player, controls: .none)
+                .padding(.horizontal, 80).padding(.bottom, 16)
+            VStack(alignment: .leading, spacing: 12) {
+                if let frames = job.frames {
+                    FrameStrip(frames: frames, folder: job.folder, player: player,
+                               size: CGSize(width: 96, height: 60), showsClickNumber: false)
+                }
+                PlayerControls(player: player, duration: job.manifest?.durationSec ?? 0, clicks: job.clicks)
+            }
+            .padding(EdgeInsets(top: 16, leading: 24, bottom: 20, trailing: 24))
+            .background(Palette.ground.opacity(0.92))
+            .opacity(controlsShown ? 1 : 0)
+        }
+        .background(.black)
+        .onContinuousHover { _ in
+            lastMove = .now
+            if !controlsShown { withAnimation(.easeOut(duration: 0.2)) { controlsShown = true } }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                if controlsShown, Date().timeIntervalSince(lastMove) > 3 {
+                    withAnimation(.easeIn(duration: 0.3)) { controlsShown = false }
+                    NSCursor.setHiddenUntilMouseMoves(true)
+                }
+            }
+        }
+    }
 }
 
 // MARK: Key frames

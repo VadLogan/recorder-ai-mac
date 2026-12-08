@@ -41,6 +41,13 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         await ready.run(transcribe: { _, _ in transcript })
         window.player.seek(12.8)
         try await shoot(window, out.appendingPathComponent("013-02-ready.png"))
+
+        window.toggleFullScreen(nil)
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertTrue(window.styleMask.contains(.fullScreen))
+        try await shoot(window, out.appendingPathComponent("013-03-fullscreen.png"))
+        window.toggleFullScreen(nil)
+        try await Task.sleep(for: .seconds(1.5))
         window.close()
     }
 
