@@ -10,6 +10,29 @@ final class ProcessingJob {
     var url: URL?
 }
 
+/// The floating panel that shows a ProcessingJob. Panels hide when the app deactivates and come back on the next
+/// activation, so once the job is finished the panel closes instead: a stale "Ready" never reappears (B-013).
+final class ProcessingPanel: NSPanel {
+    let job: ProcessingJob
+
+    init(job: ProcessingJob) {
+        self.job = job
+        super.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        title = "Recorder"
+        isReleasedWhenClosed = false
+        level = .floating
+        let host = NSHostingController(rootView: ProcessingView(job: job))
+        host.sizingOptions = .preferredContentSize
+        contentViewController = host
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidResignActive),
+                                               name: NSApplication.didResignActiveNotification, object: nil)
+    }
+
+    @objc private func appDidResignActive() {
+        if job.manifest != nil || job.error != nil { close() }
+    }
+}
+
 /// Canvas 5.1: processing → ready, then the hand-off to Claude Code.
 struct ProcessingView: View {
     let job: ProcessingJob

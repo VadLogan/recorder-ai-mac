@@ -85,13 +85,7 @@ final class CaptureController {
 
     private func showProcessing(_ job: ProcessingJob) {
         processingWindow?.close()
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = "Recorder"
-        panel.isReleasedWhenClosed = false
-        panel.level = .floating
-        let host = NSHostingController(rootView: ProcessingView(job: job))
-        host.sizingOptions = .preferredContentSize
-        panel.contentViewController = host
+        let panel = ProcessingPanel(job: job)
         panel.center()
         panel.orderFrontRegardless()
         processingWindow = panel
