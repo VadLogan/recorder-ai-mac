@@ -52,7 +52,7 @@ struct RecordingsView: View {
     }
 }
 
-private struct RecordingRow: View {
+struct RecordingRow: View {
     let recording: Recording
     let read: Bool
 
@@ -97,11 +97,12 @@ extension LengthLevel {
 /// (type metadata failure inside `_AVKit_SwiftUI`), so it is not used.
 struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
+    var controls: AVPlayerViewControlsStyle = .inline
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.player = player
-        view.controlsStyle = .inline
+        view.controlsStyle = controls
         view.videoGravity = .resizeAspect
         return view
     }
@@ -114,14 +115,43 @@ struct PlayerView: NSViewRepresentable {
 @Observable @MainActor
 final class PlayerModel {
     let player = AVPlayer()
+    private(set) var url: URL?
     private(set) var time: Double = 0
+    private(set) var isPlaying = false
     @ObservationIgnored private var observer: Any?
 
     func load(_ url: URL) {
+        self.url = url
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        guard observer == nil else { return }
+        // Also called when playback starts or stops, which keeps `isPlaying` current.
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] t in
-            MainActor.assumeIsolated { self?.time = t.seconds }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.time = t.seconds
+                self.isPlaying = self.player.rate != 0
+            }
         }
+    }
+
+    /// Same video at a new path (the `.partial` folder renamed): keeps the position and play state.
+    func replace(with url: URL) {
+        guard url != self.url else { return }
+        let t = time, playing = player.rate != 0
+        load(url)
+        seek(t)
+        if playing { player.play() }
+    }
+
+    func toggle() {
+        if player.rate != 0 {
+            player.pause()
+        } else {
+            // At the end, play from the start again.
+            if let d = player.currentItem?.duration.seconds, d.isFinite, time >= d - 0.1 { seek(0) }
+            player.play()
+        }
+        isPlaying = player.rate != 0
     }
 
     func seek(_ t: Double) {
@@ -131,6 +161,7 @@ final class PlayerModel {
 
     func unload() {
         player.pause()
+        isPlaying = false
         if let observer { player.removeTimeObserver(observer) }
         observer = nil
     }

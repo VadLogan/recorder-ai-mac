@@ -1,0 +1,618 @@
+import AppKit
+import SwiftUI
+
+/// Spec 013: the window that opens on Stop. One instance, reused for the newest recording; hidden while recording
+/// and left out of screen capture.
+final class AfterRecordingWindow: NSWindow {
+    private(set) var job: ProcessingJob?
+    private(set) var player = PlayerModel()
+    private let library: Library
+    private let agent: AgentMonitor
+    private let recordNext: () -> Void
+    private let showRecordings: (String) -> Void
+    private let host = NSHostingController(rootView: AnyView(EmptyView()))
+
+    init(library: Library, agent: AgentMonitor, recordNext: @escaping () -> Void, showRecordings: @escaping (String) -> Void) {
+        self.library = library
+        self.agent = agent
+        self.recordNext = recordNext
+        self.showRecordings = showRecordings
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 900),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        title = "Recorder AI"
+        isReleasedWhenClosed = false
+        sharingType = .none
+        appearance = NSAppearance(named: .darkAqua)
+        backgroundColor = NSColor(Palette.titleBar)
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .line
+        collectionBehavior.insert(.fullScreenPrimary)
+        contentMinSize = NSSize(width: 940, height: 640)
+        host.sizingOptions = []
+        contentViewController = host
+        setContentSize(NSSize(width: 1180, height: 900))
+
+        let status = NSTitlebarAccessoryViewController()
+        status.layoutAttribute = .trailing
+        let statusView = NSHostingView(rootView: AgentTitleStatus(agent: agent))
+        statusView.frame.size = statusView.fittingSize
+        status.view = statusView
+        addTitlebarAccessoryViewController(status)
+    }
+
+    /// Shows `job`, replacing whatever the window showed before. The previous job keeps processing.
+    func show(_ job: ProcessingJob) {
+        if job !== self.job {
+            player.unload()
+            player = PlayerModel()
+            player.load(job.folder.appendingPathComponent("video.mp4"))
+            self.job = job
+            host.rootView = AnyView(AfterRecordingView(
+                job: job, player: player, library: library,
+                recordNext: recordNext, showRecordings: showRecordings,
+                close: { [weak self] in self?.close() }
+            )
+            .environment(\.toggleFullScreen, { [weak self] in self?.toggleFullScreen(nil) })
+            .id(ObjectIdentifier(job)))
+        }
+        if !isVisible { center() }
+        makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    /// Hides the window for a new recording. Returns whether it was on screen.
+    func hideForRecording() -> Bool {
+        let wasVisible = isVisible
+        player.player.pause()
+        if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
+        orderOut(nil)
+        return wasVisible
+    }
+
+    override func close() {
+        player.player.pause()
+        super.close()
+    }
+}
+
+/// Design 013 hexes: the window is always dark, like the HUD.
+enum Palette {
+    static let ground = Color(hex: 0x0E0F11)
+    static let window = Color(hex: 0x1A1C20)
+    static let titleBar = Color(hex: 0x15171A)
+    static let card = Color(hex: 0x15171A)
+    static let line = Color(hex: 0x2C2F35)
+    static let control = Color(hex: 0x22252A)
+    static let controlBorder = Color(hex: 0x3A3D44)
+    static let track = Color(hex: 0x34373E)
+    static let well = Color(hex: 0x0B0C0E)
+    static let cream = Color(hex: 0xF2EDE3)
+    static let text = Color(hex: 0xE4DFD5)
+    static let secondary = Color(hex: 0xB9B4AA)
+    static let tertiary = Color(hex: 0x9C978E)
+    static let green = Color(hex: 0x3DDC74)
+    static let yellow = Color(hex: 0xFFC83D)
+    static let red = Color(hex: 0xFF4F3A)
+    static let redText = Color(hex: 0xFF8A7A)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// 010/011's bot glyph with the agent light, and the agent state text, on the right of the title bar.
+private struct AgentTitleStatus: View {
+    let agent: AgentMonitor
+
+    var body: some View {
+        let state = agent.state
+        HStack(spacing: 6) {
+            Canvas { context, _ in
+                let pose = BotPose(eyes: state == .none ? .closed : .open, light: state.color?.cgColor)
+                context.withCGContext { Bot.draw($0, pose, ink: NSColor(Palette.cream).cgColor) }
+            }
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
+            Text(state.title).font(.system(size: 12)).foregroundStyle(Palette.secondary)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Design 013/01.
+struct AfterRecordingView: View {
+    let job: ProcessingJob
+    let player: PlayerModel
+    let library: Library
+    let recordNext: () -> Void
+    let showRecordings: (String) -> Void
+    let close: () -> Void
+
+    @AppStorage(Prefs.afterFramesOpen) private var framesOpen = true
+    @AppStorage(Prefs.afterTranscriptOpen) private var transcriptOpen = true
+    @State private var confirmDelete = false
+    @State private var deleteError: String?
+
+    private var duration: Double { job.manifest?.durationSec ?? 0 }
+
+    var body: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 28) {
+                left.frame(maxWidth: .infinity)
+                right.frame(width: 340)
+            }
+            .padding(28)
+        }
+        .background(Palette.window)
+        .foregroundStyle(Palette.cream)
+        .environment(\.colorScheme, .dark)
+        .onChange(of: job.url) { _, url in
+            if let url { player.replace(with: url.appendingPathComponent("video.mp4")) }
+        }
+        .confirmationDialog("Move this recording to the Trash?", isPresented: $confirmDelete) {
+            Button("Move to Trash", role: .destructive) { delete() }
+        } message: {
+            Text("The video and the package for Claude Code go to the Trash. Empty the Trash to free the space.")
+        }
+    }
+
+    // MARK: Left column
+
+    private var left: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Recording finished").font(.system(size: 22, weight: .bold))
+                Spacer()
+                Text(summary).font(.system(size: 13)).foregroundStyle(Palette.secondary)
+            }
+            VideoBox(player: player, duration: duration, clicks: job.clicks,
+                     aspect: job.manifest.map { CGFloat($0.capture.frameSize.width) / CGFloat(max($0.capture.frameSize.height, 1)) })
+            HStack(spacing: 10) {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
+                Button("All recordings") { if let id = job.manifest?.id { showRecordings(id) } }
+                    .disabled(!job.isReady)
+                Button("Delete") { confirmDelete = true }
+                    .buttonStyle(DarkButton(destructive: true))
+                    .disabled(!job.isFinished)
+                if let deleteError { Text(deleteError).font(.caption).foregroundStyle(Palette.redText) }
+            }
+            .buttonStyle(DarkButton())
+            keyFrames
+            transcript
+        }
+    }
+
+    /// "Today, 14:32 · 2:14 · 38 clicks"
+    private var summary: String {
+        guard let m = job.manifest else { return "" }
+        let n = job.clicks.count
+        return "\(RecordingRow.date(m.createdAt)) · \(formatDuration(m.durationSec)) · \(n) \(n == 1 ? "click" : "clicks")"
+    }
+
+    private var keyFrames: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionToggle(title: "Key frames", badge: job.frames.map { "\($0.count) · one around each click" } ?? "Waiting",
+                          isOpen: $framesOpen)
+            if framesOpen {
+                if let frames = job.frames {
+                    FrameStrip(frames: frames, folder: job.folder, player: player)
+                } else {
+                    Text("Key frames show here once they are picked, one around each click.")
+                        .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                        .frame(maxWidth: .infinity, minHeight: 75)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.controlBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                }
+            }
+        }
+    }
+
+    private var transcript: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionToggle(title: "Transcript", badge: job.transcript.map { "\(Self.words($0)) words" } ?? "In progress",
+                          isOpen: $transcriptOpen)
+            if transcriptOpen {
+                Group {
+                    if let segments = job.transcript {
+                        if segments.isEmpty {
+                            Text("No speech in this recording.")
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                TranscriptList(segments: segments, player: player, timeColor: Palette.yellow, highlight: Palette.yellow)
+                                    .font(.system(size: 14)).foregroundStyle(Palette.text)
+                            }
+                            .padding(.horizontal, -6)
+                        }
+                    } else {
+                        Text("The transcript shows here when transcription finishes.")
+                    }
+                }
+                .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    static func words(_ transcript: [TranscriptSegment]) -> Int {
+        transcript.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+    }
+
+    private func delete() {
+        do {
+            try FileManager.default.trashItem(at: job.folder, resultingItemURL: nil)
+            library.refresh()
+            close()
+        } catch {
+            deleteError = error.localizedDescription
+        }
+    }
+
+    // MARK: Right column
+
+    private var right: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            StepsCard(job: job)
+            HandOffCard(job: job)
+            VStack(spacing: 8) {
+                Button(action: recordNext) {
+                    HStack(spacing: 10) {
+                        Circle().fill(Color(hex: 0x1A0A07)).frame(width: 12, height: 12)
+                        Text("Record next").font(.system(size: 15, weight: .bold))
+                    }
+                    .foregroundStyle(Color(hex: 0x1A0A07))
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Palette.red, in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Text("⌃⌥R · this recording keeps processing in the background")
+                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            }
+        }
+    }
+}
+
+// MARK: Video
+
+/// 16:10 box with the video, a play button while paused, and the control bar.
+struct VideoBox: View {
+    let player: PlayerModel
+    let duration: Double
+    let clicks: [Click]
+    let aspect: CGFloat?
+
+    var body: some View {
+        // Width from the column, height from 16:10.
+        Color.clear.aspectRatio(16 / 10, contentMode: .fit).frame(maxWidth: .infinity).overlay { content }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    private var content: some View {
+        ZStack {
+            Palette.well
+            PlayerView(player: player.player, controls: .none)
+                .aspectRatio(aspect ?? 16 / 10, contentMode: .fit)
+                .padding(.bottom, 48)
+            if !player.isPlaying {
+                Button { player.toggle() } label: {
+                    Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(Palette.titleBar)
+                        .frame(width: 64, height: 64)
+                        .background(Palette.cream.opacity(0.92), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play recording")
+                .padding(.bottom, 48)
+            }
+            VStack {
+                Spacer()
+                PlayerControls(player: player, duration: duration, clicks: clicks, compact: true)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .background(Palette.ground.opacity(0.85))
+            }
+        }
+    }
+}
+
+/// Play/pause, time, seek bar with a yellow tick per click, length and the full-screen button.
+struct PlayerControls: View {
+    let player: PlayerModel
+    let duration: Double
+    let clicks: [Click]
+    /// The window layout: the play button sits in the video, so the bar starts with the time.
+    var compact = false
+    @Environment(\.toggleFullScreen) private var toggleFullScreen
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { player.toggle() } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: compact ? 12 : 14))
+                    .foregroundStyle(compact ? Palette.cream : Palette.titleBar)
+                    .frame(width: compact ? 24 : 36, height: compact ? 24 : 36)
+                    .background(compact ? Color.clear : Palette.cream, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .keyboardShortcut(.space, modifiers: [])
+            Text(formatDuration(player.time)).font(.system(size: 12, design: .monospaced))
+            ClickTimeline(player: player, duration: duration, clicks: clicks,
+                          track: AnyShapeStyle(Palette.track), fill: Palette.cream, marker: Palette.yellow,
+                          height: 4, markerHeight: 10)
+            Text(formatDuration(duration)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary)
+            if compact, let toggleFullScreen {
+                Button(action: toggleFullScreen) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Full screen")
+                .keyboardShortcut("f", modifiers: [.control, .command])
+            }
+        }
+        .foregroundStyle(Palette.cream)
+    }
+}
+
+extension EnvironmentValues {
+    /// Set by the window: toggles macOS full screen.
+    @Entry var toggleFullScreen: (() -> Void)?
+}
+
+// MARK: Key frames
+
+struct FrameStrip: View {
+    let frames: [KeyFrame]
+    let folder: URL
+    let player: PlayerModel
+    var size = CGSize(width: 120, height: 75)
+    var showsClickNumber = true
+
+    var body: some View {
+        let clickNumbers = Self.clickNumbers(frames)
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: 10) {
+                ForEach(Array(frames.enumerated()), id: \.offset) { i, f in
+                    let label = clickNumbers[i].map { "\(formatDuration(f.t)) · click \($0)" } ?? formatDuration(f.t)
+                    Button { player.seek(f.t) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            FrameThumb(url: folder.appendingPathComponent(f.file))
+                                .frame(width: size.width, height: size.height)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.line))
+                            Text(showsClickNumber ? label : formatDuration(f.t))
+                                .font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Key frame at \(label)")
+                    .accessibilityHint("Plays the recording from here")
+                }
+            }
+            .padding(.bottom, 4)
+        }
+        .frame(height: size.height + 26)
+    }
+
+    /// "click n" for frames picked for a click, counted in order.
+    static func clickNumbers(_ frames: [KeyFrame]) -> [Int?] {
+        var n = 0
+        return frames.map { f in
+            guard f.reason == .click else { return nil }
+            n += 1
+            return n
+        }
+    }
+}
+
+private struct FrameThumb: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            Palette.control
+            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
+        }
+        .task(id: url) { image = NSImage(contentsOf: url) }
+    }
+}
+
+// MARK: Sections, steps, hand-off
+
+/// A heading that collapses its section: chevron, title, badge.
+private struct SectionToggle: View {
+    let title: String
+    let badge: String
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        Button { isOpen.toggle() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(badge).font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(badge)")
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct StepsCard: View {
+    let job: ProcessingJob
+
+    enum Phase: Equatable { case done, current, pending, failed }
+    struct Row: Equatable { var title, detail: String; var state: Phase }
+
+    var body: some View {
+        let rows = Self.rows(job)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Getting it ready for Claude").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Text(Self.header(job)).font(.system(size: 12)).foregroundStyle(job.error != nil ? Palette.red : Palette.secondary)
+            }
+            ForEach(rows, id: \.title) { row in
+                HStack(alignment: .top, spacing: 12) {
+                    icon(row.state)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.title).font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(row.state == .pending ? Palette.tertiary : Palette.cream)
+                        Text(row.detail).font(.system(size: 12))
+                            .foregroundStyle(row.state == .failed ? Palette.redText : Palette.tertiary)
+                            .textSelection(.enabled)
+                        if row.state == .current { IndeterminateBar().padding(.top, 6) }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(row.title), \(Self.stateText(row.state)). \(row.detail)")
+            }
+        }
+        .padding(18)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    @ViewBuilder private func icon(_ state: Phase) -> some View {
+        switch state {
+        case .done:
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Palette.ground)
+                .frame(width: 22, height: 22).background(Palette.green, in: Circle())
+        case .current:
+            Circle().strokeBorder(Palette.yellow, lineWidth: 2).frame(width: 22, height: 22)
+                .overlay(Circle().fill(Palette.yellow).frame(width: 8, height: 8))
+        case .pending:
+            Circle().strokeBorder(Palette.controlBorder, lineWidth: 2).frame(width: 22, height: 22)
+        case .failed:
+            Circle().strokeBorder(Palette.red, lineWidth: 2).frame(width: 22, height: 22)
+                .overlay(Image(systemName: "xmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Palette.red))
+        }
+    }
+
+    static func stateText(_ state: Phase) -> String {
+        switch state { case .done: "done"; case .current: "in progress"; case .pending: "waiting"; case .failed: "failed" }
+    }
+
+    /// Index of the running (or failed) step; 4 once ready. Step 0, the video, is done when the window opens.
+    static func current(_ job: ProcessingJob) -> Int {
+        job.isReady ? 4 : (job.step?.rawValue ?? 0) + 1
+    }
+
+    static func header(_ job: ProcessingJob) -> String {
+        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 4"
+    }
+
+    static func rows(_ job: ProcessingJob) -> [Row] {
+        let at = current(job)
+        let words = job.transcript.map(AfterRecordingView.words)
+        let defs: [(String, String, String)] = [
+            ("Video saved", "", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
+            ("Picking key frames", "One around each click", "\(job.frames?.count ?? 0) frames around your clicks"),
+            ("Transcribing voice", "On-device speech recognition", "\(words ?? 0) words"),
+            ("Packaging for the agent", "Transcript, frames and click log", "Available to the recorder MCP server"),
+        ]
+        return defs.enumerated().map { i, d in
+            if i < at { return Row(title: d.0, detail: d.2, state: .done) }
+            if i == at, let error = job.error { return Row(title: d.0, detail: error, state: .failed) }
+            return Row(title: d.0, detail: d.1, state: i == at ? .current : .pending)
+        }
+    }
+}
+
+/// A yellow segment sliding along the track: transcription has no real progress (spec, out of scope).
+private struct IndeterminateBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            GeometryReader { geo in
+                let w = geo.size.width, seg = w * 0.35
+                let p = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                Capsule().fill(Palette.yellow).frame(width: seg, height: 4)
+                    .offset(x: -seg + (w + seg) * p)
+            }
+        }
+        .frame(height: 4)
+        .background(Palette.line)
+        .clipShape(Capsule())
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HandOffCard: View {
+    let job: ProcessingJob
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hand it to Claude Code").font(.system(size: 15, weight: .semibold))
+            Text(job.isReady ? "Ready. Run this in Claude Code and the agent will watch the recording and do what you showed."
+                 : job.error != nil ? "Processing failed, so there is nothing to hand over. Delete it and record again."
+                 : "Available when the package is ready.")
+                .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text("/recorder:last").font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(job.isReady ? Palette.cream : Palette.tertiary)
+                    .textSelection(.enabled)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("/recorder:last", forType: .string)
+                    copied = true
+                    Task { try? await Task.sleep(for: .seconds(2)); copied = false }
+                } label: {
+                    Text(copied ? "Copied" : "Copy").font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.titleBar)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(Palette.cream, in: RoundedRectangle(cornerRadius: 6))
+                        .opacity(job.isReady ? 1 : 0.35)
+                }
+                .buttonStyle(.plain)
+                .disabled(!job.isReady)
+                .accessibilityLabel(copied ? "Copied" : "Copy /recorder:last")
+            }
+            .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 6))
+            .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
+        }
+        .padding(18)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(job.isReady ? Palette.green : Palette.line))
+    }
+}
+
+/// 36 pt secondary button from the canvas; Delete is the outlined red variant.
+struct DarkButton: ButtonStyle {
+    var destructive = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(destructive ? Palette.redText : Palette.cream)
+            .padding(.horizontal, 14).frame(height: 36)
+            .background(destructive ? Color.clear : Palette.control, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+            .contentShape(Rectangle())
+    }
+}

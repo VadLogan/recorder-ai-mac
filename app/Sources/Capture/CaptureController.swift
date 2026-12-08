@@ -9,12 +9,17 @@ final class CaptureController {
     private(set) var state = State.idle
     @ObservationIgnored private let library: Library
     @ObservationIgnored private let installer: ModelInstaller
+    @ObservationIgnored private let agent: AgentMonitor
     @ObservationIgnored private var panels: [NSPanel] = []
-    @ObservationIgnored private var processingWindow: NSPanel?
+    /// The after-recording window (013): one, reused for each Stop.
+    @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
+    /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
+    @ObservationIgnored var showRecordings: (String?) -> Void = { _ in }
 
-    init(library: Library, installer: ModelInstaller) {
+    init(library: Library, installer: ModelInstaller, agent: AgentMonitor) {
         self.library = library
         self.installer = installer
+        self.agent = agent
         HotKey.register { [weak self] in self?.toggle() }
     }
 
@@ -38,8 +43,14 @@ final class CaptureController {
     func start() {
         guard isIdle else { return }
         state = .picking
+        // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
+        let wasShowing = afterRecording?.hideForRecording() ?? false
         Task {
-            guard let target = await AreaPicker.pick() else { state = .idle; return }
+            guard let target = await AreaPicker.pick() else {
+                state = .idle
+                if wasShowing { afterRecording?.makeKeyAndOrderFront(nil) }
+                return
+            }
             do {
                 let session = try await RecordingSession(target: target, root: library.root)
                 state = .recording(session)
@@ -64,7 +75,7 @@ final class CaptureController {
         }
     }
 
-    /// Key frames, transcript, package; shows progress in the processing panel.
+    /// Key frames, transcript, package; shows progress in the after-recording window.
     private func process(_ partial: URL) async {
         let job = ProcessingJob(partial: partial)
         showProcessing(job)
@@ -76,12 +87,14 @@ final class CaptureController {
         library.refresh()
     }
 
-    private func showProcessing(_ job: ProcessingJob) {
-        processingWindow?.close()
-        let panel = ProcessingPanel(job: job)
-        panel.center()
-        panel.orderFrontRegardless()
-        processingWindow = panel
+    /// Shows `job` in the after-recording window, creating it on the first Stop.
+    func showProcessing(_ job: ProcessingJob) {
+        let window = afterRecording ?? AfterRecordingWindow(
+            library: library, agent: agent,
+            recordNext: { [weak self] in self?.start() },
+            showRecordings: { [weak self] in self?.showRecordings($0) })
+        afterRecording = window
+        window.show(job)
     }
 
     func discard() {
