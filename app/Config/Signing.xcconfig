@@ -2,6 +2,7 @@
 // macOS ties Screen Recording permission to the signature, so with ad hoc signing
 // it resets after every rebuild. Local.xcconfig (gitignored) switches to your
 // stable Apple Development certificate; copy Local.xcconfig.example to start.
+// Without it, scripts/rebuild.sh signs with "Recorder Dev" (scripts/make-dev-cert.sh).
 CODE_SIGN_STYLE = Manual
 CODE_SIGN_IDENTITY = -
 DEVELOPMENT_TEAM =

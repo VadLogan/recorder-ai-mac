@@ -25,11 +25,13 @@ Or from the terminal, rebuild and relaunch in one step (add `test` to run the un
 scripts/rebuild.sh
 ```
 
-Without a signing team the app is signed ad hoc, so macOS asks for Screen Recording again after every rebuild. To keep the permission, sign with your stable Apple Development certificate:
+macOS ties Screen Recording, Microphone and the other permissions to the app's signature. Signed ad hoc, the app gets a new identity on every rebuild and loses them. Create a stable self-signed identity once per Mac (no password, no Apple account):
 
 ```bash
-cp app/Config/Local.xcconfig.example app/Config/Local.xcconfig   # then set DEVELOPMENT_TEAM
+scripts/make-dev-cert.sh
 ```
+
+`scripts/rebuild.sh` then signs with "Recorder Dev" in every worktree, and warns when it falls back to ad hoc. `scripts/check-signing.sh` builds twice and checks the identity stays the same. To sign with your Apple Development certificate instead, `cp app/Config/Local.xcconfig.example app/Config/Local.xcconfig` and set `DEVELOPMENT_TEAM`; it takes precedence.
 
 Run the tests:
 
