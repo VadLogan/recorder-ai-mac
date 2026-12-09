@@ -52,7 +52,7 @@ struct RecordingsView: View {
     }
 }
 
-private struct RecordingRow: View {
+struct RecordingRow: View {
     let recording: Recording
     let read: Bool
 
@@ -95,13 +95,14 @@ extension LengthLevel {
 
 /// AppKit's player view. SwiftUI's `VideoPlayer` aborts at launch of this window on macOS 27
 /// (type metadata failure inside `_AVKit_SwiftUI`), so it is not used.
-private struct PlayerView: NSViewRepresentable {
+struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
+    var controls: AVPlayerViewControlsStyle = .inline
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.player = player
-        view.controlsStyle = .inline
+        view.controlsStyle = controls
         view.videoGravity = .resizeAspect
         return view
     }
@@ -114,14 +115,43 @@ private struct PlayerView: NSViewRepresentable {
 @Observable @MainActor
 final class PlayerModel {
     let player = AVPlayer()
+    private(set) var url: URL?
     private(set) var time: Double = 0
+    private(set) var isPlaying = false
     @ObservationIgnored private var observer: Any?
 
     func load(_ url: URL) {
+        self.url = url
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        guard observer == nil else { return }
+        // Also called when playback starts or stops, which keeps `isPlaying` current.
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] t in
-            MainActor.assumeIsolated { self?.time = t.seconds }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.time = t.seconds
+                self.isPlaying = self.player.rate != 0
+            }
         }
+    }
+
+    /// Same video at a new path (the `.partial` folder renamed): keeps the position and play state.
+    func replace(with url: URL) {
+        guard url != self.url else { return }
+        let t = time, playing = player.rate != 0
+        load(url)
+        seek(t)
+        if playing { player.play() }
+    }
+
+    func toggle() {
+        if player.rate != 0 {
+            player.pause()
+        } else {
+            // At the end, play from the start again.
+            if let d = player.currentItem?.duration.seconds, d.isFinite, time >= d - 0.1 { seek(0) }
+            player.play()
+        }
+        isPlaying = player.rate != 0
     }
 
     func seek(_ t: Double) {
@@ -131,6 +161,7 @@ final class PlayerModel {
 
     func unload() {
         player.pause()
+        isPlaying = false
         if let observer { player.removeTimeObserver(observer) }
         observer = nil
     }
@@ -250,31 +281,9 @@ private struct RecordingDetail: View {
         .allowsHitTesting(false)
     }
 
-    /// Progress bar with a marker per click; click a marker or anywhere on the bar to seek.
     private var timeline: some View {
-        GeometryReader { geo in
-            let duration = max(m.durationSec, 0.1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary).frame(height: 6)
-                Capsule().fill(Color.accentColor).frame(width: geo.size.width * min(1, player.time / duration), height: 6)
-                if showClicks, let clicks = package?.clicks {
-                    ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
-                        Rectangle().fill(.red).frame(width: 2, height: 16)
-                            .offset(x: geo.size.width * c.t / duration - 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
-            .frame(height: 20)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                player.seek(min(max(0, v.location.x / geo.size.width), 1) * duration)
-            })
-            .accessibilityElement()
-            .accessibilityLabel("Timeline, \(package?.clicks.count ?? 0) click markers")
-            .accessibilityValue(formatDuration(player.time))
-        }
-        .frame(height: 20)
+        ClickTimeline(player: player, duration: m.durationSec, clicks: showClicks ? package?.clicks ?? [] : [],
+                      accessibilityClicks: package?.clicks.count ?? 0)
     }
 
     // MARK: Transcript and hand-off
@@ -283,18 +292,7 @@ private struct RecordingDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Transcript").font(.headline)
             if let segments = package?.transcript, !segments.isEmpty {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
-                    let current = player.time >= s.start && player.time < s.end
-                    Button { player.seek(s.start) } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(.secondary)
-                            Text(s.text).multilineTextAlignment(.leading)
-                        }
-                        .padding(.vertical, 2).padding(.horizontal, 6)
-                        .background(current ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    .buttonStyle(.plain)
-                }
+                TranscriptList(segments: segments, player: player)
             } else {
                 Text("No speech was transcribed.").foregroundStyle(.secondary)
             }
@@ -363,5 +361,67 @@ private struct RecordingDetail: View {
             }
         }
         .disabled(m.status != .ready)
+    }
+}
+
+/// Progress bar with a marker per click; click a marker or anywhere on the bar to seek.
+struct ClickTimeline: View {
+    let player: PlayerModel
+    let duration: Double
+    let clicks: [Click]
+    var accessibilityClicks: Int?
+    var track: AnyShapeStyle = AnyShapeStyle(.quaternary)
+    var fill: Color = .accentColor
+    var marker: Color = .red
+    var height: CGFloat = 6
+    var markerHeight: CGFloat = 16
+
+    var body: some View {
+        GeometryReader { geo in
+            let duration = max(duration, 0.1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(track).frame(height: height)
+                Capsule().fill(fill).frame(width: geo.size.width * min(1, player.time / duration), height: height)
+                ForEach(Array(clicks.enumerated()), id: \.offset) { _, c in
+                    Rectangle().fill(marker).frame(width: 2, height: markerHeight)
+                        .offset(x: geo.size.width * c.t / duration - 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(height: 20)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                player.seek(min(max(0, v.location.x / geo.size.width), 1) * duration)
+            })
+            .accessibilityElement()
+            .accessibilityLabel("Timeline, \(accessibilityClicks ?? clicks.count) click markers")
+            .accessibilityValue(formatDuration(player.time))
+        }
+        .frame(height: 20)
+    }
+}
+
+/// Transcript segments with their start time; click one to seek. The current one is highlighted.
+struct TranscriptList: View {
+    let segments: [TranscriptSegment]
+    let player: PlayerModel
+    var timeColor: Color = .secondary
+    var highlight: Color = .accentColor
+
+    var body: some View {
+        ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
+            let current = player.time >= s.start && player.time < s.end
+            Button { player.seek(s.start) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(timeColor)
+                    Text(s.text).multilineTextAlignment(.leading)
+                }
+                .padding(.vertical, 2).padding(.horizontal, 6)
+                .background(current ? highlight.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(formatDuration(s.start)), \(s.text)")
+            .accessibilityHint("Plays the recording from here")
+        }
     }
 }

@@ -23,20 +23,14 @@ struct RecorderApp: App {
         }
         _agent = State(initialValue: agent)
         _installer = State(initialValue: installer)
-        _capture = State(initialValue: CaptureController(library: library, installer: installer))
+        _capture = State(initialValue: CaptureController(library: library, installer: installer, agent: agent))
     }
 
     var body: some Scene {
         MenuBarExtra {
             MenuContent(library: library, capture: capture, permissions: permissions, agent: agent, onboardingDone: onboardingDone)
         } label: {
-            // Design 011/03: the bot with the recording status on its antenna, and the timer. Design 010/01: agent dot.
-            let icon = Image(nsImage: Bot.menuBarIcon(capture.session?.status, agent: agent.state))
-            if let session = capture.session {
-                Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
-            } else {
-                icon
-            }
+            MenuBarLabel(library: library, capture: capture, agent: agent)
         }
 
         Window("Welcome to Recorder", id: "onboarding") {
@@ -52,6 +46,33 @@ struct RecorderApp: App {
 
         Settings {
             SettingsView(permissions: permissions, library: library, installer: installer, agent: agent)
+        }
+    }
+}
+
+/// Design 011/03: the bot with the recording status on its antenna, and the timer. Design 010/01: agent dot.
+/// Always rendered, so it also hands the capture controller a way to open the Recordings window.
+private struct MenuBarLabel: View {
+    let library: Library
+    let capture: CaptureController
+    let agent: AgentMonitor
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let icon = Image(nsImage: Bot.menuBarIcon(capture.session?.status, agent: agent.state))
+        Group {
+            if let session = capture.session {
+                Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
+            } else {
+                icon
+            }
+        }
+        .onAppear {
+            capture.showRecordings = { [openWindow] id in
+                library.selectedID = id
+                openWindow(id: "recordings")
+                NSApp.activate()
+            }
         }
     }
 }

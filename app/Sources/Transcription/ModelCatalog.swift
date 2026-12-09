@@ -45,6 +45,8 @@ enum Prefs {
     static let model = "transcriptionModel"
     static let notifyAgentConnect = "notifyAgentConnect"
     static let notifyAgentRead = "notifyAgentRead"
+    static let afterFramesOpen = "afterRecording.framesOpen"
+    static let afterTranscriptOpen = "afterRecording.transcriptOpen"
 
     /// Unset reads as `true`: the agent notifications are on by default.
     static func bool(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }

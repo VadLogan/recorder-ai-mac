@@ -7,23 +7,32 @@ import Foundation
 enum PackageWriter {
     enum Step: Int, CaseIterable { case frames, transcript, package }
 
+    /// Progress and results as soon as each exists, so the window can show them before the package is written.
+    enum Event: Equatable, Sendable {
+        case step(Step)
+        case frames([KeyFrame])
+        case transcript([TranscriptSegment])
+    }
+
     typealias Transcribe = @Sendable (_ video: URL, _ settings: Manifest.Transcription) async throws -> [TranscriptSegment]
 
     static func process(partial dir: URL, transcribe: Transcribe,
-                        progress: @MainActor (Step) -> Void = { _ in }) async throws -> URL {
+                        progress: @MainActor (Event) -> Void = { _ in }) async throws -> URL {
         var manifest = try Manifest.load(from: dir)
         let final = dir.deletingLastPathComponent().appendingPathComponent(manifest.id, isDirectory: true)
         do {
             let clicks: [Click] = try readJSON(dir, "clicks")
             let video = dir.appendingPathComponent("video.mp4")
 
-            await progress(.frames)
+            await progress(.step(.frames))
             let frames = try await KeyFrames.extract(video: video, clicks: clicks, into: dir)
+            await progress(.frames(frames.frames))
 
-            await progress(.transcript)
+            await progress(.step(.transcript))
             let transcript = try await transcribe(video, manifest.transcription)
+            await progress(.transcript(transcript))
 
-            await progress(.package)
+            await progress(.step(.package))
             try writeJSON(frames.frames, dir, "frames")
             try writeJSON(transcript, dir, "transcript")
             let duration = try await AVURLAsset(url: video).load(.duration).seconds
