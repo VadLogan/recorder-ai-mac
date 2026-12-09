@@ -7,3 +7,5 @@ build/
 DerivedData/
 node_modules/
 mcp/node_modules/
+*.png
+docs/
