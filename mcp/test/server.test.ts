@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { type AgentStatus, MAX_FRAMES, agentDir, agentStatus, createServer, pickEvenly } from "../src/server";
+import { type AgentStatus, MAX_FRAMES, agentDir, agentStatus, createServer, header, pickEvenly } from "../src/server";
 
 const FIXTURE = join(import.meta.dir, "../../schema/fixtures/sample-recording");
 const ID = "01JEB5R2X0Q8M4N7T9V3W6Y1ZK";
@@ -54,7 +54,12 @@ test("get_recording without id returns the latest with transcript, clicks and al
   const root = await rootWithFixture();
   const r = await (await connect(root)).callTool({ name: "get_recording", arguments: {} });
   const [head, ...labels] = texts(r);
-  expect(head).toContain("# The sign-up form shows undefined instead of an error");
+  const lines = head.split("\n");
+  expect(lines[0]).toBe("🤖 Recorder · “The sign-up form shows undefined instead of an error”");
+  expect(lines[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en");
+  expect(lines[2]).toBe(`id ${ID}, recorded 2026-12-05T14:12:00Z`);
+  expect(lines.some((l) => l.startsWith("# "))).toBe(false);
+  expect(head).not.toMatch(/tokens/);
   expect(head).toContain("[00:04.0–00:09.5] I type a password that is too short and click Create account.");
   expect(head).toContain("[00:08.9] left at (380, 310)");
   expect(head).toContain("All 4 frames follow.");
@@ -72,6 +77,23 @@ test("get_recording caps frames and says how many were left out", async () => {
   const r = await (await connect(await rootWithFixture(45))).callTool({ name: "get_recording", arguments: { id: ID } });
   expect(images(r)).toHaveLength(MAX_FRAMES);
   expect(texts(r)[0]).toContain(`Showing ${MAX_FRAMES} of 45 frames, evenly spaced; ${45 - MAX_FRAMES} left out.`);
+});
+
+const rec = (o: any = {}) =>
+  ({
+    manifest: { title: "T", durationSec: 83.6, transcription: { language: "uk" }, ...o.manifest },
+    transcript: o.transcript ?? [{}],
+    clicks: o.clicks ?? [{}],
+    frames: o.frames ?? [{}, {}, {}],
+  }) as any;
+
+test("header line 2 variants and a messy title", () => {
+  expect(header(rec(), 3).split("\n")[1]).toBe("1:24 · 3 frames · 1 clicks · voice in uk");
+  expect(header(rec(), 2).split("\n")[1]).toBe("1:24 · 2 of 3 frames · 1 clicks · voice in uk");
+  expect(header(rec({ clicks: [], transcript: [] }), 3).split("\n")[1]).toBe("1:24 · 3 frames · no clicks · no voice");
+  const h = header(rec({ manifest: { title: 'Fix "Save"\r\n  button\nnow' } }), 3);
+  expect(h.split("\n")[0]).toBe('🤖 Recorder · “Fix "Save" button now”');
+  expect(h.split("\n")).toHaveLength(2);
 });
 
 test("get_recording errors are tool errors", async () => {
