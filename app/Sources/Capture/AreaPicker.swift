@@ -286,7 +286,12 @@ struct PickerView: View {
             case .window: windowLayer
             case .screen: EmptyView()
             }
-            captureBar.position(barPosition)
+            // Which app's window is picked (or why none is), just above the bar so it moves with it (B-019).
+            captureBar
+                .overlay(alignment: .top) {
+                    if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
+                }
+                .position(barPosition)
         }
         .frame(width: model.bounds.width, height: model.bounds.height)
         .coordinateSpace(.named("picker"))
@@ -395,27 +400,25 @@ struct PickerView: View {
                     .frame(width: w.rect.width, height: w.rect.height)
                     .offset(x: w.rect.minX, y: w.rect.minY)
                     .allowsHitTesting(false)
-                appLabel(w).position(x: w.rect.midX, y: w.rect.midY).allowsHitTesting(false)
-            } else {
-                Text(PickerModel.noWindowMessage(appName: model.app?.localizedName))
-                    .font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
-                    .position(x: model.bounds.midX, y: model.bounds.midY)
-                    .allowsHitTesting(false)
             }
         }
     }
 
-    /// "[icon] Google Chrome · 1728 × 1084": which app's window will be recorded.
-    private func appLabel(_ w: PickerModel.Picked) -> some View {
-        let app = NSRunningApplication(processIdentifier: w.pid)
-        return HStack(spacing: 8) {
-            if let icon = app?.icon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
-            Text(verbatim: "\(app?.localizedName ?? "App window") · \(Int(w.rect.width)) × \(Int(w.rect.height))").monospacedDigit()
+    /// "[icon] Google Chrome · 1728 × 1084" for the picked window, else the no-window message.
+    private var windowStatus: some View {
+        HStack(spacing: 8) {
+            if let w = model.picked {
+                let app = NSRunningApplication(processIdentifier: w.pid)
+                if let icon = app?.icon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
+                Text(verbatim: "\(app?.localizedName ?? "App window") · \(Int(w.rect.width)) × \(Int(w.rect.height))").monospacedDigit()
+            } else {
+                Text(PickerModel.noWindowMessage(appName: model.app?.localizedName)).multilineTextAlignment(.center)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+        .fixedSize()
+        .allowsHitTesting(false)
     }
 
     private var captureBar: some View {
