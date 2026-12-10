@@ -9,7 +9,7 @@ final class CaptureModeCopyTests: XCTestCase {
 
     func testScreenAndWindowSayWhatTheyRecord() {
         XCTAssertTrue(Manifest.Capture.Mode.screen.summary?.contains("other screens aren't recorded") == true)
-        XCTAssertTrue(Manifest.Capture.Mode.window.summary?.contains("app window you pick") == true)
+        XCTAssertTrue(Manifest.Capture.Mode.window.summary?.contains("Switch apps (⌘-Tab)") == true)
         XCTAssertNil(Manifest.Capture.Mode.area.summary)
     }
 
