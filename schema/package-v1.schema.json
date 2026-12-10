@@ -2,15 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/VadLogan/recorder-ai/schema/package-v1.schema.json",
   "title": "Recorder package v1",
-  "description": "One recording folder: <id>/ with manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4. This schema describes the JSON files as one object keyed by file name without .json. Readers ignore unknown fields. Times are seconds from the start of the recording. Coordinates are points relative to the top-left of the capture area.",
+  "description": "One package folder <id>/ of one of two kinds, set by manifest.kind (missing means recording). A recording has manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4. A guide has manifest.json, guide.json, stills/<n>.jpg, strokes/<n>.json for drawings and optionally progress.json, and no video, clicks, cursor or frames. This schema describes the JSON files as one object keyed by file name without .json; each strokes file is checked against $defs/strokes on its own. Readers ignore unknown fields. Times are seconds from the start. Coordinates are points relative to the top-left of the capture area (recording) or the target (guide).",
   "type": "object",
-  "required": ["manifest", "transcript", "clicks", "cursor", "frames"],
+  "required": ["manifest"],
   "properties": {
-    "manifest": { "$ref": "#/$defs/manifest" },
+    "manifest": { "type": "object", "required": ["schemaVersion"] },
     "transcript": { "type": "array", "items": { "$ref": "#/$defs/segment" } },
     "clicks": { "type": "array", "items": { "$ref": "#/$defs/click" } },
     "cursor": { "type": "array", "items": { "$ref": "#/$defs/cursorSample" } },
-    "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } }
+    "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } },
+    "guide": { "$ref": "#/$defs/guide" },
+    "progress": { "$ref": "#/$defs/progress" }
+  },
+  "if": { "properties": { "manifest": { "required": ["kind"], "properties": { "kind": { "const": "guide" } } } } },
+  "then": {
+    "required": ["guide"],
+    "properties": { "manifest": { "$ref": "#/$defs/guideManifest" }, "transcript": false, "clicks": false, "cursor": false, "frames": false }
+  },
+  "else": {
+    "required": ["transcript", "clicks", "cursor", "frames"],
+    "properties": { "manifest": { "$ref": "#/$defs/manifest" }, "guide": false, "progress": false }
   },
   "$defs": {
     "seconds": { "type": "number", "minimum": 0 },
@@ -22,12 +33,23 @@
         "height": { "type": "integer", "minimum": 1 }
       }
     },
+    "ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "ULID, also the folder name." },
+    "point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 }
+      }
+    },
     "manifest": {
       "type": "object",
+      "description": "Manifest of a recording.",
       "required": ["schemaVersion", "id", "title", "createdAt", "durationSec", "status", "capture", "transcription", "counts", "tokenEstimate"],
       "properties": {
         "schemaVersion": { "const": 1, "description": "Major version. A reader that sees a higher one must ask the user to update." },
-        "id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "ULID, also the folder name." },
+        "kind": { "const": "recording", "description": "Package kind. Missing means recording." },
+        "id": { "$ref": "#/$defs/ulid" },
         "title": { "type": "string", "minLength": 1, "description": "First transcript phrase cut to 60 characters, renamable." },
         "createdAt": { "type": "string", "format": "date-time" },
         "durationSec": { "$ref": "#/$defs/seconds" },
@@ -108,6 +130,113 @@
         "t": { "$ref": "#/$defs/seconds" },
         "reason": { "enum": ["interval", "click", "scene"] }
       }
+    },
+    "guideManifest": {
+      "type": "object",
+      "description": "Manifest of a guide. Read kind first: a guide is never read as a recording.",
+      "required": ["schemaVersion", "kind", "id", "title", "createdAt", "status"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "kind": { "const": "guide" },
+        "id": { "$ref": "#/$defs/ulid" },
+        "title": { "type": "string", "minLength": 1, "description": "The first mark's fix cut to 60 characters, renamable." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "status": { "enum": ["processing", "ready", "failed"] }
+      }
+    },
+    "guide": {
+      "type": "object",
+      "description": "guide.json. Written once when the guide is ready and never rewritten; progress lives in progress.json.",
+      "required": ["target", "marks"],
+      "properties": {
+        "target": {
+          "type": "object",
+          "description": "What was shown. Mark coordinates are points from its top-left.",
+          "required": ["mode", "size", "stillSize"],
+          "properties": {
+            "mode": { "enum": ["window", "area", "screen"] },
+            "app": { "type": "string", "minLength": 1, "description": "Name of the window's app. Required for mode window." },
+            "size": {
+              "type": "object",
+              "description": "Target size in points.",
+              "required": ["width", "height"],
+              "properties": {
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "stillSize": { "$ref": "#/$defs/size", "description": "Pixel size of every still, each showing the whole target (long side at most 1280)." }
+          },
+          "if": { "properties": { "mode": { "const": "window" } } },
+          "then": { "required": ["app"] }
+        },
+        "marks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mark" } }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "required": ["n", "type", "at", "still", "said"],
+      "properties": {
+        "n": { "type": "integer", "minimum": 1, "description": "Mark number: 1, 2, 3... in the order made." },
+        "type": { "enum": ["click", "drawing", "label"] },
+        "at": { "$ref": "#/$defs/seconds" },
+        "point": { "$ref": "#/$defs/point", "description": "Where the click or label is (click, label)." },
+        "bounds": {
+          "type": "object",
+          "description": "Box around the drawing (drawing).",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0 },
+            "y": { "type": "number", "minimum": 0 },
+            "width": { "type": "number", "minimum": 0 },
+            "height": { "type": "number", "minimum": 0 }
+          }
+        },
+        "path": { "type": "string", "pattern": "^strokes/[1-9][0-9]*\\.json$", "description": "The drawing's strokes file, strokes/<n>.json (drawing)." },
+        "element": {
+          "type": "object",
+          "description": "Accessibility element under the mark, when known.",
+          "required": ["role"],
+          "properties": {
+            "role": { "type": "string", "minLength": 1 },
+            "label": { "type": "string" }
+          }
+        },
+        "still": { "type": "string", "pattern": "^stills/[1-9][0-9]*\\.jpg$", "description": "stills/<n>.jpg" },
+        "said": { "type": "string", "description": "Words transcribed while this was the latest mark; may be empty." },
+        "typed": { "type": "string", "description": "Label text (label)." },
+        "fix": { "type": "string", "description": "The desired fix. Missing means typed, else said." }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "drawing" } } }, "then": { "required": ["bounds", "path"] }, "else": { "required": ["point"] } },
+        { "if": { "properties": { "type": { "const": "label" } } }, "then": { "required": ["typed"] } }
+      ]
+    },
+    "progress": {
+      "type": "object",
+      "description": "progress.json: which marks are done. Written whole and atomically by the app (by user) and by mark_guide_done (by claude).",
+      "required": ["marks"],
+      "properties": {
+        "marks": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[1-9][0-9]*$" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["done", "by", "at"],
+            "properties": {
+              "done": { "type": "boolean" },
+              "by": { "enum": ["claude", "user"] },
+              "at": { "type": "string", "format": "date-time" }
+            }
+          }
+        }
+      }
+    },
+    "strokes": {
+      "type": "array",
+      "description": "strokes/<n>.json: the drawing's strokes in the order drawn, each a list of points.",
+      "minItems": 1,
+      "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/point" } }
     }
   }
 }
