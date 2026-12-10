@@ -51,14 +51,14 @@ final class RecordingSession {
         let filter: SCContentFilter
         let area: () -> CGRect?
         if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
-            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound("window") }
+            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
             filter = SCContentFilter(desktopIndependentWindow: window)
             area = { Self.windowFrame(windowID) }
         } else if target.mode == .window, !target.windowIDs.isEmpty {
             // One visible window drawn from several (B-017): just those windows, cropped to their joint frame.
             // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
             let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
-            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound("window") }
+            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
             filter = SCContentFilter(display: display, including: windows)
             area = { globalRect }
         } else {

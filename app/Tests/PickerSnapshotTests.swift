@@ -12,9 +12,23 @@ final class PickerSnapshotTests: XCTestCase {
         let out = URL(fileURLWithPath: dir)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let screen = try XCTUnwrap(NSScreen.main)
-        for mode in [Manifest.Capture.Mode.screen, .window, .area] {
-            let model = PickerModel(screen: screen)
-            model.mode = mode
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        func model(_ mode: Manifest.Capture.Mode) -> PickerModel {
+            let m = PickerModel(screen: screen, focusPID: front == getpid() ? nil : front)
+            m.mode = mode
+            return m
+        }
+        // B-019: App window mode after ⌘-Tab to another app with a window here, and with an app that has none (Dock).
+        let switched = model(.window)
+        let other = NSWorkspace.shared.runningApplications.first {
+            $0.activationPolicy == .regular && $0.processIdentifier != switched.picked?.pid && switched.appWindow(pid: $0.processIdentifier) != nil
+        }
+        if let other { switched.appActivated(pid: other.processIdentifier) }
+        let none = model(.window)
+        if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first { none.appActivated(pid: dock.processIdentifier) }
+        let shots = [Manifest.Capture.Mode.screen, .window, .area].map { ($0.rawValue, model($0)) }
+            + [("window-switched", switched), ("window-none", none)]
+        for (name, model) in shots {
             let view = NSHostingView(rootView: PickerView(model: model, finish: { _ in }))
             view.frame = CGRect(origin: .zero, size: model.bounds.size)
             let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -24,7 +38,7 @@ final class PickerSnapshotTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: rep)
-            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("picker-\(mode.rawValue).png"))
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("picker-\(name).png"))
         }
     }
 }

@@ -8,6 +8,8 @@ struct CaptureTarget {
     var rect: CGRect
     /// Window mode: the picked window, or every window it is drawn from (B-017). Empty otherwise.
     var windowIDs: [CGWindowID] = []
+    /// Window mode: the app the window belongs to, for error messages (B-019).
+    var appName: String?
 }
 
 /// What the capture bar calls each mode (B-018: "Whole screen" read as every monitor, "Window" as this screen).
@@ -24,7 +26,7 @@ extension Manifest.Capture.Mode {
     var summary: String? {
         switch self {
         case .screen: "Records everything on this screen as you move between apps on it. The other screens aren't recorded."
-        case .window: "Records the app window you pick (the focused one to start with), even full screen. Whatever covers it isn't recorded."
+        case .window: "Records the window of the app you're using, even full screen. Switch apps (⌘-Tab) to change it. Whatever covers it isn't recorded."
         case .area: nil
         }
     }
@@ -60,7 +62,14 @@ enum AreaPicker {
     static func pick() async -> CaptureTarget? {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return nil }
-        let model = PickerModel(screen: screen)
+        // The app the user was in, read before we take focus (B-019).
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let model = PickerModel(screen: screen, focusPID: front == getpid() ? nil : front)
+        let center = NSWorkspace.shared.notificationCenter
+        let observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
+            MainActor.assumeIsolated { model.appActivated(pid: pid) }
+        }
 
         return await withCheckedContinuation { continuation in
             let panel = KeyPanel(frame: screen.frame, level: .screenSaver)
@@ -68,6 +77,7 @@ enum AreaPicker {
             let finish: (CaptureTarget?) -> Void = { target in
                 guard !finished else { return }
                 finished = true
+                center.removeObserver(observer)
                 if target != nil { model.save() }
                 panel.orderOut(nil)
                 continuation.resume(returning: target)
@@ -86,13 +96,18 @@ final class PickerModel {
     /// Quartz global origin of this display, for window hit-testing.
     let displayOrigin: CGPoint
     var mode: Manifest.Capture.Mode {
-        didSet { if mode == .window && picked == nil { picked = topWindow() } }
+        didSet { if mode == .window && oldValue != .window { refit() } }
     }
     var rect: CGRect
-    var hover: (ids: [CGWindowID], rect: CGRect)?
-    var picked: (ids: [CGWindowID], rect: CGRect)?
+    var hover: Picked?
+    var picked: Picked?
+    /// The app the user is working in (B-019): App window mode records its window. Nil = whichever window is on top.
+    var focusPID: pid_t?
 
-    init(screen: NSScreen) {
+    typealias Picked = (ids: [CGWindowID], pid: pid_t, rect: CGRect)
+
+    init(screen: NSScreen, focusPID: pid_t? = nil) {
+        self.focusPID = focusPID
         bounds = CGRect(origin: .zero, size: screen.frame.size)
         displayID = screen.displayID
         displayOrigin = CGDisplayBounds(screen.displayID).origin
@@ -103,7 +118,45 @@ final class PickerModel {
         } else {
             rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: bounds)
         }
-        if mode == .window { picked = topWindow() }
+        if mode == .window { refit() }
+    }
+
+    /// Fits the frame to the focused app's frontmost window (B-019).
+    func refit() {
+        picked = focusPID.map { appWindow(pid: $0) } ?? topWindow()
+    }
+
+    /// Another app became active while the picker is open: follow it. Our own activation is ignored.
+    func appActivated(pid: pid_t) {
+        guard pid != getpid() else { return }
+        focusPID = pid
+        guard mode == .window else { return }
+        refit()
+        // ⌘-Tab to an app on another Space: its windows are on screen only once the Space has switched.
+        if picked == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.mode == .window, self.focusPID == pid, self.picked == nil else { return }
+                self.refit()
+            }
+        }
+    }
+
+    /// At Record: the picked window IDs may have gone stale; take the same app's current window if so.
+    func resolvePick() {
+        guard mode == .window, let p = picked else { return }
+        picked = Self.resolve(ids: p.ids, pid: p.pid, Self.windowList(), ownPID: getpid(), display: displayRect)
+            .map { ($0.ids, $0.pid, local($0.frame)) }
+    }
+
+    /// The app the frame is on, else the focused one.
+    var app: NSRunningApplication? {
+        (picked?.pid ?? focusPID).flatMap { NSRunningApplication(processIdentifier: $0) }
+    }
+
+    nonisolated static func noWindowMessage(appName: String?) -> String {
+        let hint = "Switch to the app you want to record (⌘-Tab)"
+        guard let appName else { return hint }
+        return "\(appName) has no window on this screen. \(hint)"
     }
 
     /// The last mode and area are reused next time.
@@ -123,33 +176,61 @@ final class PickerModel {
 
     var target: CaptureTarget? {
         guard let selection else { return nil }
-        return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowIDs: mode == .window ? picked?.ids ?? [] : [])
+        guard mode == .window else { return CaptureTarget(mode: mode, displayID: displayID, rect: selection) }
+        return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowIDs: picked?.ids ?? [],
+                             appName: app?.localizedName)
     }
+
+    private var displayRect: CGRect { CGRect(origin: displayOrigin, size: bounds.size) }
+    private func local(_ global: CGRect) -> CGRect { global.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y) }
 
     /// Frontmost normal window under a display-local point, not ours.
-    func window(at p: CGPoint) -> (ids: [CGWindowID], rect: CGRect)? {
+    func window(at p: CGPoint) -> Picked? {
         let global = CGPoint(x: p.x + displayOrigin.x, y: p.y + displayOrigin.y)
-        return frontmostWindow { $0.contains(global) }
+        return Self.pickWindow(Self.windowList(), ownPID: getpid()) { $0.contains(global) }.map { ($0.ids, $0.pid, local($0.frame)) }
     }
 
-    /// Frontmost visible window on this display, pre-picked in Window mode.
-    func topWindow() -> (ids: [CGWindowID], rect: CGRect)? {
-        let display = CGRect(origin: displayOrigin, size: bounds.size)
-        // ponytail: 100 pt floor skips invisible helper windows some apps keep at layer 0.
-        return frontmostWindow { $0.intersects(display) && $0.width >= 100 && $0.height >= 100 }
+    /// Frontmost visible window on this display, any app: used when the focused app is unknown.
+    func topWindow() -> Picked? {
+        let display = displayRect
+        return Self.pickWindow(Self.windowList(), ownPID: getpid()) { Self.usable($0, on: display) }.map { ($0.ids, $0.pid, local($0.frame)) }
     }
 
-    private func frontmostWindow(where match: (CGRect) -> Bool) -> (ids: [CGWindowID], rect: CGRect)? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard let w = Self.pickWindow(list, ownPID: getpid(), where: match) else { return nil }
-        return (w.ids, w.frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y))
+    func appWindow(pid: pid_t) -> Picked? {
+        Self.appWindow(Self.windowList(), pid: pid, ownPID: getpid(), display: displayRect).map { ($0.ids, $0.pid, local($0.frame)) }
+    }
+
+    nonisolated static func windowList() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    // ponytail: 100 pt floor skips invisible helper windows some apps keep at layer 0.
+    nonisolated static func usable(_ frame: CGRect, on display: CGRect) -> Bool {
+        frame.intersects(display) && frame.width >= 100 && frame.height >= 100
+    }
+
+    /// The frontmost usable window of app `pid` on `display` (Quartz global), merged as in `pickWindow`.
+    nonisolated static func appWindow(_ list: [[String: Any]], pid: pid_t, ownPID: pid_t, display: CGRect) -> (ids: [CGWindowID], pid: pid_t, frame: CGRect)? {
+        let own = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid }
+        return pickWindow(own, ownPID: ownPID) { usable($0, on: display) }
+    }
+
+    /// Keeps the picked windows if all are still listed (with their current joint frame), else the same app's current window.
+    nonisolated static func resolve(ids: [CGWindowID], pid: pid_t, _ list: [[String: Any]], ownPID: pid_t, display: CGRect) -> (ids: [CGWindowID], pid: pid_t, frame: CGRect)? {
+        let frames: [CGRect] = ids.compactMap { id in
+            guard let info = list.first(where: { ($0[kCGWindowNumber as String] as? CGWindowID) == id }),
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: dict)
+        }
+        if !ids.isEmpty, frames.count == ids.count { return (ids, pid, frames.dropFirst().reduce(frames[0]) { $0.union($1) }) }
+        return appWindow(list, pid: pid, ownPID: ownPID, display: display)
     }
 
     /// Normal windows (layer 0, not ours, visible) front to back; the first whose Quartz global frame matches,
     /// joined with the windows its app draws it from. Chrome is a page window with toolbar overlays in front of it,
     /// all with the same left edge and width, so same-app windows lined up like that and touching are one window (B-017).
     // ponytail: same-x-and-width heuristic; two separate windows of one app stacked exactly in a column would merge.
-    nonisolated static func pickWindow(_ list: [[String: Any]], ownPID: pid_t, where match: (CGRect) -> Bool) -> (ids: [CGWindowID], frame: CGRect)? {
+    nonisolated static func pickWindow(_ list: [[String: Any]], ownPID: pid_t, where match: (CGRect) -> Bool) -> (ids: [CGWindowID], pid: pid_t, frame: CGRect)? {
         let normal: [(id: CGWindowID, pid: pid_t, frame: CGRect)] = list.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
@@ -172,7 +253,7 @@ final class PickerModel {
                 grew = true
             }
         }
-        return (ids, frame)
+        return (ids, hit.pid, frame)
     }
 }
 
@@ -302,18 +383,39 @@ struct PickerView: View {
                     if case .active(let p) = phase { model.hover = model.window(at: p) } else { model.hover = nil }
                 }
                 .onTapGesture(coordinateSpace: .local) { p in model.picked = model.window(at: p) }
-            if let w = model.picked ?? model.hover {
+            // Another window under the pointer: clicking it overrides the focused app's pick.
+            if let h = model.hover, h.ids != model.picked?.ids {
+                Rectangle().strokeBorder(.white.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .frame(width: h.rect.width, height: h.rect.height)
+                    .offset(x: h.rect.minX, y: h.rect.minY)
+                    .allowsHitTesting(false)
+            }
+            if let w = model.picked {
                 Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
                     .frame(width: w.rect.width, height: w.rect.height)
                     .offset(x: w.rect.minX, y: w.rect.minY)
                     .allowsHitTesting(false)
-                Text("\(model.picked == nil ? "Click to record this app window" : "This app window") · \(Int(w.rect.width)) × \(Int(w.rect.height))")
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
-                    .position(x: w.rect.midX, y: w.rect.midY)
+                appLabel(w).position(x: w.rect.midX, y: w.rect.midY).allowsHitTesting(false)
+            } else {
+                Text(PickerModel.noWindowMessage(appName: model.app?.localizedName))
+                    .font(.title3).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+                    .position(x: model.bounds.midX, y: model.bounds.midY)
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    /// "[icon] Google Chrome · 1728 × 1084": which app's window will be recorded.
+    private func appLabel(_ w: PickerModel.Picked) -> some View {
+        let app = NSRunningApplication(processIdentifier: w.pid)
+        return HStack(spacing: 8) {
+            if let icon = app?.icon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
+            Text(verbatim: "\(app?.localizedName ?? "App window") · \(Int(w.rect.width)) × \(Int(w.rect.height))").monospacedDigit()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var captureBar: some View {
@@ -341,7 +443,10 @@ struct PickerView: View {
             }
 
             Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
-            Button { finish(model.target) } label: { Label("Record", systemImage: "circle.fill") }
+            Button {
+                model.resolvePick()
+                if let target = model.target { finish(target) }
+            } label: { Label("Record", systemImage: "circle.fill") }
                 .buttonStyle(.borderedProminent).tint(.red)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.target == nil)
