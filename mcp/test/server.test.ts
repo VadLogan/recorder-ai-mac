@@ -39,10 +39,10 @@ test("pickEvenly keeps first and last and spreads the rest", () => {
   expect(new Set(pickEvenly(xs, 20)).size).toBe(20);
 });
 
-test("tools are listed as read-only", async () => {
+test("every tool but mark_guide_done is read-only", async () => {
   const { tools } = await (await connect(await rootWithFixture())).listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(["get_recording", "list_recordings"]);
-  expect(tools.every((t) => t.annotations?.readOnlyHint)).toBe(true);
+  expect(tools.map((t) => t.name).sort()).toEqual(["get_guide", "get_recording", "list_guides", "list_recordings", "mark_guide_done"]);
+  expect(tools.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name)).toEqual(["mark_guide_done"]);
 });
 
 test("list_recordings shows the fixture", async () => {
