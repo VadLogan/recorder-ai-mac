@@ -128,14 +128,15 @@ test("a newer schema version asks to update Recorder", async () => {
 
 test("mark_guide_done writes progress.json, merging with existing entries, and nothing else", async () => {
   const root = await library();
-  const before = await readdir(join(root, GUIDE), { recursive: true });
+  const files = async () => (await readdir(join(root, GUIDE), { recursive: true })).sort(); // recursive order isn't stable
+  const before = await files();
   const r = await call(root, "mark_guide_done", { id: GUIDE, marks: [2] });
   expect(texts(r)[0]).toBe(`Guide ${GUIDE}: mark 2 done. 2 of 2 done.`);
   const p = await progress(root);
   expect(p.marks["1"]).toEqual({ done: true, by: "claude", at: "2026-12-05T15:52:10Z" });
   expect(p.marks["2"]).toMatchObject({ done: true, by: "claude" });
   expect(p.marks["2"].at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
-  expect(await readdir(join(root, GUIDE), { recursive: true })).toEqual(before); // no temp file left, nothing added
+  expect(await files()).toEqual(before); // no temp file left, nothing added
   const g = await readFile(join(root, GUIDE, "guide.json"), "utf8");
   expect(g).toBe(await readFile(join(FIXTURES, "sample-guide/guide.json"), "utf8"));
 });
