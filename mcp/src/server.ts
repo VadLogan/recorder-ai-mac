@@ -23,13 +23,29 @@ const time = (s: number) => {
   return `${String(m).padStart(2, "0")}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
 };
 
+/** Whole seconds as m:ss, for the header. */
+const clock = (s: number) => {
+  const t = Math.round(s);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+};
+
+/** Two plain-text lines that open get_recording: no markdown heading, so Claude Code's preview stays compact (020). */
+export function header(r: Recording, shown: number): string {
+  const m = r.manifest;
+  const total = r.frames.length;
+  const frames = shown < total ? `${shown} of ${total} frames` : `${total} frames`;
+  const clicks = r.clicks.length ? `${r.clicks.length} clicks` : "no clicks";
+  const voice = r.transcript.length ? `voice in ${m.transcription.language}` : "no voice";
+  return [`🤖 Recorder · “${m.title.replace(/\s*[\r\n]+\s*/g, " ").trim()}”`, [clock(m.durationSec), frames, clicks, voice].join(" · ")].join("\n");
+}
+
 function describe(r: Recording, shown: number): string {
   const m = r.manifest;
   const { rect, frameSize, mode } = m.capture;
   const scale = (frameSize.width / rect.width).toFixed(3);
   return [
-    `# ${m.title}`,
-    `id ${m.id}, recorded ${m.createdAt}, ${time(m.durationSec)} long, ~${m.tokenEstimate} tokens`,
+    header(r, shown),
+    `id ${m.id}, recorded ${m.createdAt}`,
     `Capture: ${mode}, ${rect.width}×${rect.height} pt; frames are ${frameSize.width}×${frameSize.height} px (${scale} px per pt).`,
     `Times are seconds from the start. Click coordinates are points from the top-left of the capture area; multiply by ${scale} to place them on a frame.`,
     "",
