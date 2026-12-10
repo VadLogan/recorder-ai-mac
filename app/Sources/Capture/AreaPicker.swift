@@ -6,7 +6,8 @@ struct CaptureTarget {
     var mode: Manifest.Capture.Mode
     var displayID: CGDirectDisplayID
     var rect: CGRect
-    var windowID: CGWindowID?
+    /// Window mode: the picked window, or every window it is drawn from (B-017). Empty otherwise.
+    var windowIDs: [CGWindowID] = []
 }
 
 extension NSScreen {
@@ -68,8 +69,8 @@ final class PickerModel {
         didSet { if mode == .window && picked == nil { picked = topWindow() } }
     }
     var rect: CGRect
-    var hover: (id: CGWindowID, rect: CGRect)?
-    var picked: (id: CGWindowID, rect: CGRect)?
+    var hover: (ids: [CGWindowID], rect: CGRect)?
+    var picked: (ids: [CGWindowID], rect: CGRect)?
 
     init(screen: NSScreen) {
         bounds = CGRect(origin: .zero, size: screen.frame.size)
@@ -102,35 +103,56 @@ final class PickerModel {
 
     var target: CaptureTarget? {
         guard let selection else { return nil }
-        return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowID: mode == .window ? picked?.id : nil)
+        return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowIDs: mode == .window ? picked?.ids ?? [] : [])
     }
 
     /// Frontmost normal window under a display-local point, not ours.
-    func window(at p: CGPoint) -> (id: CGWindowID, rect: CGRect)? {
+    func window(at p: CGPoint) -> (ids: [CGWindowID], rect: CGRect)? {
         let global = CGPoint(x: p.x + displayOrigin.x, y: p.y + displayOrigin.y)
         return frontmostWindow { $0.contains(global) }
     }
 
     /// Frontmost visible window on this display, pre-picked in Window mode.
-    func topWindow() -> (id: CGWindowID, rect: CGRect)? {
+    func topWindow() -> (ids: [CGWindowID], rect: CGRect)? {
         let display = CGRect(origin: displayOrigin, size: bounds.size)
         // ponytail: 100 pt floor skips invisible helper windows some apps keep at layer 0.
         return frontmostWindow { $0.intersects(display) && $0.width >= 100 && $0.height >= 100 }
     }
 
-    /// Normal windows (layer 0, not ours) front to back; first whose Quartz global frame matches.
-    private func frontmostWindow(where match: (CGRect) -> Bool) -> (id: CGWindowID, rect: CGRect)? {
+    private func frontmostWindow(where match: (CGRect) -> Bool) -> (ids: [CGWindowID], rect: CGRect)? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for info in list {
+        guard let w = Self.pickWindow(list, ownPID: getpid(), where: match) else { return nil }
+        return (w.ids, w.frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y))
+    }
+
+    /// Normal windows (layer 0, not ours, visible) front to back; the first whose Quartz global frame matches,
+    /// joined with the windows its app draws it from. Chrome is a page window with toolbar overlays in front of it,
+    /// all with the same left edge and width, so same-app windows lined up like that and touching are one window (B-017).
+    // ponytail: same-x-and-width heuristic; two separate windows of one app stacked exactly in a column would merge.
+    nonisolated static func pickWindow(_ list: [[String: Any]], ownPID: pid_t, where match: (CGRect) -> Bool) -> (ids: [CGWindowID], frame: CGRect)? {
+        let normal: [(id: CGWindowID, pid: pid_t, frame: CGRect)] = list.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  (info[kCGWindowOwnerPID as String] as? pid_t) != getpid(),
-                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let frame = CGRect(dictionaryRepresentation: dict), match(frame),
-                  let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
-            return (id, frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y))
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: dict),
+                  let id = info[kCGWindowNumber as String] as? CGWindowID else { return nil }
+            return (id, pid, frame)
         }
-        return nil
+        guard let hit = normal.first(where: { match($0.frame) }) else { return nil }
+        var ids = [hit.id], frame = hit.frame
+        var grew = true
+        while grew {
+            grew = false
+            for w in normal where !ids.contains(w.id) && w.pid == hit.pid
+                && w.frame.minX == frame.minX && w.frame.width == frame.width
+                && w.frame.minY <= frame.maxY && w.frame.maxY >= frame.minY {
+                ids.append(w.id)
+                frame = frame.union(w.frame)
+                grew = true
+            }
+        }
+        return (ids, frame)
     }
 }
 
