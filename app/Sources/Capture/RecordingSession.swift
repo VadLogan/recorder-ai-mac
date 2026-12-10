@@ -47,7 +47,7 @@ final class RecordingSession {
 
         let filter = try Self.filter(for: target, content: content)
         let area: () -> CGRect?
-        if target.mode == .window, let windowID = target.windowID {
+        if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
             area = { Self.windowFrame(windowID) }
         } else {
             area = { globalRect }
@@ -90,24 +90,31 @@ final class RecordingSession {
 
     /// The window alone in window mode; otherwise the display without the app's own windows (HUD, frame, label, guide marks).
     static func filter(for target: CaptureTarget, content: SCShareableContent) throws -> SCContentFilter {
-        if target.mode == .window, let windowID = target.windowID {
+        if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound("window") }
             return SCContentFilter(desktopIndependentWindow: window)
         }
         guard let display = content.displays.first(where: { $0.displayID == target.displayID }) else {
             throw CaptureError.notFound("display")
         }
+        if target.mode == .window, !target.windowIDs.isEmpty {
+            // One visible window drawn from several (B-017): just those windows, cropped to their joint frame (`configuration`).
+            // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
+            let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
+            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound("window") }
+            return SCContentFilter(display: display, including: windows)
+        }
         let ourApp = content.applications.filter { $0.processID == getpid() }
         return SCContentFilter(display: display, excludingApplications: ourApp, exceptingWindows: [])
     }
 
-    /// Output size (long side ≤ 1280) and, in area mode, the part of the display to capture.
+    /// Output size (long side ≤ 1280) and, in area mode or for a window drawn from several, the part of the display to capture.
     static func configuration(for target: CaptureTarget) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         let frame = TokenEstimator.frameSize(for: target.rect.size)
         config.width = Int(frame.width)
         config.height = Int(frame.height)
-        if target.mode == .area { config.sourceRect = target.rect }
+        if target.mode == .area || target.windowIDs.count > 1 { config.sourceRect = target.rect }
         return config
     }
 

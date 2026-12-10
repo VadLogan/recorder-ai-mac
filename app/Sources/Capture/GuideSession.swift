@@ -118,7 +118,7 @@ final class GuideSession {
         // The still is taken now, while the screen shows what the mark points at. Overlays are excluded by the filter.
         let snap = snap
         return Mark(kind: kind, at: (Date().timeIntervalSince(start) * 10).rounded() / 10, target: target,
-                    app: target.windowID.flatMap(ElementProbe.appName), still: Task { try await snap(target) })
+                    app: target.windowIDs.first.flatMap(ElementProbe.appName), still: Task { try await snap(target) })
     }
 
     private func append(_ mark: Mark) -> Mark {

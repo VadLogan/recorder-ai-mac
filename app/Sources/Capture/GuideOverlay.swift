@@ -53,7 +53,7 @@ struct GuideMarksLayer: View {
 
     private var targetTitle: String {
         switch model.mode {
-        case .window: "Window · \(model.picked.flatMap { ElementProbe.appName($0.id) } ?? "")"
+        case .window: "Window · \(model.picked?.ids.first.flatMap(ElementProbe.appName) ?? "")"
         case .area: "Area · \(Int(target.width)) × \(Int(target.height))"
         case .screen: "Screen"
         }

@@ -4,8 +4,8 @@ import XCTest
 /// Spec 015: mark model, token estimate, coordinates, and the package it writes.
 @MainActor
 final class GuideSessionTests: XCTestCase {
-    let window = CaptureTarget(mode: .window, displayID: 1, rect: CGRect(x: 100, y: 50, width: 760, height: 560), windowID: nil)
-    let area = CaptureTarget(mode: .area, displayID: 1, rect: CGRect(x: 300, y: 200, width: 400, height: 300), windowID: nil)
+    let window = CaptureTarget(mode: .window, displayID: 1, rect: CGRect(x: 100, y: 50, width: 760, height: 560))
+    let area = CaptureTarget(mode: .area, displayID: 1, rect: CGRect(x: 300, y: 200, width: 400, height: 300))
 
     /// A blank still the size the real capture would make.
     func session(probe: @escaping GuideSession.Probe = { _ in nil }) -> GuideSession {
@@ -72,6 +72,15 @@ final class GuideSessionTests: XCTestCase {
         XCTAssertEqual(m.element, .init(role: "button", label: "Create account"))
         let origin = CGDisplayBounds(1).origin
         XCTAssertEqual(asked, CGPoint(x: 480 + origin.x, y: 360 + origin.y))
+    }
+
+    /// B-017: a window drawn from several (Chrome) is captured cropped to their joint frame, for stills as for video.
+    func testWindowFromSeveralWindowsIsCropped() {
+        var chrome = window
+        chrome.windowIDs = [11, 12]
+        XCTAssertEqual(RecordingSession.configuration(for: chrome).sourceRect, chrome.rect)
+        chrome.windowIDs = [11]
+        XCTAssertEqual(RecordingSession.configuration(for: chrome).sourceRect.isEmpty, true, "one window: captured on its own, no crop")
     }
 
     func testNoMarksSavesNothing() async throws {
