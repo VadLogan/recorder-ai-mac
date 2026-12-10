@@ -45,7 +45,19 @@ export type Recording = {
   frames: z.infer<typeof Frame>[];
 };
 
-export class NewerVersionError extends Error {}
+/** A failure we can explain: `reason` and `todo` become the two lines of the tool's error (020). */
+export class RecordingError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly todo: string,
+  ) {
+    super(`${reason}. ${todo}`);
+  }
+}
+
+export class NewerVersionError extends RecordingError {}
+
+export const damaged = (file: string) => new RecordingError(`the package is damaged (${file})`, "Record it again, or pick another.");
 
 export function recordingsDir(): string {
   return process.env.RECORDER_DIR ?? join(homedir(), "Library/Application Support/Recorder/recordings");
@@ -65,7 +77,8 @@ async function readManifest<K extends Kind>(dir: string, kind: K): Promise<Manif
   const raw = (await readJSON(dir, "manifest")) as { schemaVersion?: unknown; kind?: unknown };
   if (typeof raw?.schemaVersion === "number" && raw.schemaVersion > SCHEMA_VERSION) {
     throw new NewerVersionError(
-      `Package in ${dir} uses package format v${raw.schemaVersion}; this server reads v${SCHEMA_VERSION}. Update Recorder.`,
+      `it uses package format v${raw.schemaVersion}, this server reads v${SCHEMA_VERSION}`,
+      "Update Recorder.",
     );
   }
   if ((raw?.kind ?? "recording") !== kind) throw new WrongKindError(`${dir} is not a ${kind}`);
@@ -91,16 +104,18 @@ async function list<K extends Kind>(root: string, kind: K) {
   return manifests.sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs sort by time
 }
 
-/** The ready manifest of `id`. `id` is checked against the ULID pattern, so it can't escape `root`. */
+/** The ready manifest of `id`. `id` is checked against the ULID pattern, so it can't escape `root`. Errors are 020's two-line reasons. */
 async function loadManifest<K extends Kind>(id: string, root: string, kind: K) {
-  if (!ULID.test(id)) throw new Error(`Not a ${kind} id: ${id}`);
+  const useList = `Use an id from list_${kind}s.`;
+  if (!ULID.test(id)) throw new RecordingError(`“${id}” isn't a ${kind} id`, useList);
   const dir = join(root, id);
   const manifest = await readManifest(dir, kind).catch((e) => {
-    if (e.code === "ENOENT") throw new Error(`No ${kind} with id ${id}`);
-    if (e instanceof WrongKindError) throw new Error(`${id} is a ${kind === "guide" ? "recording" : "guide"}, not a ${kind}`);
-    throw e;
+    if (e.code === "ENOENT") throw new RecordingError(`no ${kind} with id ${id}`, useList);
+    if (e instanceof WrongKindError) throw new RecordingError(`${id} is a ${kind === "guide" ? "recording" : "guide"}, not a ${kind}`, useList);
+    throw e instanceof RecordingError ? e : damaged("manifest.json");
   });
-  if (manifest.status !== "ready") throw new Error(`${kind === "guide" ? "Guide" : "Recording"} ${id} is ${manifest.status}, not ready`);
+  if (manifest.status !== "ready")
+    throw new RecordingError(`it is still ${manifest.status}`, "Wait for Recorder to finish, or pick another.");
   return { dir, manifest };
 }
 
@@ -112,11 +127,15 @@ export async function listRecordings(root = recordingsDir()): Promise<Manifest[]
 /** Loads one ready recording. */
 export async function loadRecording(id: string, root = recordingsDir()): Promise<Recording> {
   const { dir, manifest } = await loadManifest(id, root, "recording");
+  const part = <T>(name: string, item: z.ZodType<T>) =>
+    readJSON(dir, name)
+      .then((v) => z.array(item).parse(v))
+      .catch(() => Promise.reject(damaged(`${name}.json`)));
   const [transcript, clicks, cursor, frames] = await Promise.all([
-    readJSON(dir, "transcript").then((v) => z.array(Segment).parse(v)),
-    readJSON(dir, "clicks").then((v) => z.array(Click).parse(v)),
-    readJSON(dir, "cursor").then((v) => z.array(CursorSample).parse(v)),
-    readJSON(dir, "frames").then((v) => z.array(Frame).parse(v)),
+    part("transcript", Segment),
+    part("clicks", Click),
+    part("cursor", CursorSample),
+    part("frames", Frame),
   ]);
   return { dir, manifest, transcript, clicks, cursor, frames };
 }

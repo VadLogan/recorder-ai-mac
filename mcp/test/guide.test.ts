@@ -105,9 +105,9 @@ test("get_guide errors are tool errors", async () => {
   const root = await library();
   const bad = await call(root, "get_guide", { id: "../x" });
   expect(bad.isError).toBe(true);
-  expect(texts(bad)[0]).toContain("Not a guide id");
+  expect(texts(bad)[0]).toContain("isn't a guide id");
   const unknown = await call(root, "get_guide", { id: NEWER_GUIDE });
-  expect(texts(unknown)[0]).toContain("No guide with id");
+  expect(texts(unknown)[0]).toContain("no guide with id");
   const mark = await call(root, "get_guide", { marks: [2, 5] });
   expect(mark.isError).toBe(true);
   expect(texts(mark)[0]).toContain("has no mark 5");
@@ -155,9 +155,9 @@ test("mark_guide_done refuses recordings, partial and unfinished packages, bad i
   const root = await library({ "01M93Q3JZY3Z971N6JFJS90DC8": { status: "processing" } });
   const cases: [Record<string, unknown>, string][] = [
     [{ id: REC, marks: [1] }, "is a recording, not a guide"],
-    [{ id: ".01M93Q3JZY3Z971N6JFJS90DC7.partial", marks: [1] }, "Not a guide id"],
-    [{ id: "01M93Q3JZY3Z971N6JFJS90DC8", marks: [1] }, "not ready"],
-    [{ id: "../../etc", marks: [1] }, "Not a guide id"],
+    [{ id: ".01M93Q3JZY3Z971N6JFJS90DC7.partial", marks: [1] }, "isn't a guide id"],
+    [{ id: "01M93Q3JZY3Z971N6JFJS90DC8", marks: [1] }, "it is still processing"],
+    [{ id: "../../etc", marks: [1] }, "isn't a guide id"],
     [{ id: GUIDE, marks: [3] }, "has no mark 3"],
   ];
   for (const [args, message] of cases) {

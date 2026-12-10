@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { type AgentStatus, MAX_FRAMES, agentDir, agentStatus, createServer, pickEvenly } from "../src/server";
+import { type AgentStatus, MAX_FRAMES, agentDir, agentStatus, createServer, header, pickEvenly } from "../src/server";
 
 const FIXTURE = join(import.meta.dir, "../../schema/fixtures/sample-recording");
 const ID = "01JEB5R2X0Q8M4N7T9V3W6Y1ZK";
@@ -54,7 +54,12 @@ test("get_recording without id returns the latest with transcript, clicks and al
   const root = await rootWithFixture();
   const r = await (await connect(root)).callTool({ name: "get_recording", arguments: {} });
   const [head, ...labels] = texts(r);
-  expect(head).toContain("# The sign-up form shows undefined instead of an error");
+  const lines = head.split("\n");
+  expect(lines[0]).toBe("🤖 Recorder · “The sign-up form shows undefined instead of an error”");
+  expect(lines[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en");
+  expect(lines[2]).toBe(`id ${ID}, recorded 2026-12-05T14:12:00Z`);
+  expect(lines.some((l: string) => l.startsWith("# "))).toBe(false);
+  expect(head).not.toMatch(/tokens/);
   expect(head).toContain("[00:04.0–00:09.5] I type a password that is too short and click Create account.");
   expect(head).toContain("[00:08.9] left at (380, 310)");
   expect(head).toContain("All 4 frames follow.");
@@ -74,13 +79,82 @@ test("get_recording caps frames and says how many were left out", async () => {
   expect(texts(r)[0]).toContain(`Showing ${MAX_FRAMES} of 45 frames, evenly spaced; ${45 - MAX_FRAMES} left out.`);
 });
 
-test("get_recording errors are tool errors", async () => {
-  const client = await connect(await mkdtemp(join(tmpdir(), "recorder-")));
-  const none = await client.callTool({ name: "get_recording", arguments: {} });
-  expect(none.isError).toBe(true);
-  const bad = await client.callTool({ name: "get_recording", arguments: { id: "../x" } });
-  expect(bad.isError).toBe(true);
-  expect(texts(bad)[0]).toContain("Not a recording id");
+const rec = (o: any = {}) =>
+  ({
+    manifest: { title: "T", durationSec: 83.6, transcription: { language: "uk" }, ...o.manifest },
+    transcript: o.transcript ?? [{}],
+    clicks: o.clicks ?? [{}],
+    frames: o.frames ?? [{}, {}, {}],
+  }) as any;
+
+test("header line 2 variants and a messy title", () => {
+  expect(header(rec(), 3).split("\n")[1]).toBe("1:24 · 3 frames · 1 clicks · voice in uk");
+  expect(header(rec(), 2).split("\n")[1]).toBe("1:24 · 2 of 3 frames · 1 clicks · voice in uk");
+  expect(header(rec({ clicks: [], transcript: [] }), 3).split("\n")[1]).toBe("1:24 · 3 frames · no clicks · no voice");
+  const h = header(rec({ manifest: { title: 'Fix "Save"\r\n  button\nnow' } }), 3);
+  expect(h.split("\n")[0]).toBe('🤖 Recorder · “Fix "Save" button now”');
+  expect(h.split("\n")).toHaveLength(2);
+});
+
+// Errors (020): isError and exactly two lines, `🤖 Recorder · couldn't load the recording: <reason>` / `<what to do>`.
+async function errorOf(root: string, id?: string) {
+  const r = await (await connect(root)).callTool({ name: "get_recording", arguments: id ? { id } : {} });
+  expect(r.isError).toBe(true);
+  expect(r.content as unknown[]).toHaveLength(1);
+  return texts(r)[0]!.split("\n");
+}
+const E = "🤖 Recorder · couldn't load the recording: ";
+const manifestPath = (root: string) => join(root, ID, "manifest.json");
+const editManifest = async (root: string, patch: object) =>
+  writeFile(manifestPath(root), JSON.stringify({ ...JSON.parse(await readFile(manifestPath(root), "utf8")), ...patch }));
+
+test("error: library empty", async () => {
+  const lines = await errorOf(await mkdtemp(join(tmpdir(), "recorder-")));
+  expect(lines).toEqual([`${E}no recordings yet`, "Record one with Recorder."]);
+  expect(lines.join("\n")).toMatch(/no recordings yet/i);
+});
+
+test("error: not a recording id", async () => {
+  expect(await errorOf(await rootWithFixture(), "../x")).toEqual([`${E}“../x” isn't a recording id`, "Use an id from list_recordings."]);
+});
+
+test("error: no such id", async () => {
+  const other = "01JEB5R2X0Q8M4N7T9V3W6Y1ZZ";
+  expect(await errorOf(await rootWithFixture(), other)).toEqual([`${E}no recording with id ${other}`, "Use an id from list_recordings."]);
+});
+
+test("error: not ready", async () => {
+  const root = await rootWithFixture();
+  await editManifest(root, { status: "processing" });
+  expect(await errorOf(root, ID)).toEqual([`${E}it is still processing`, "Wait for Recorder to finish, or pick another."]);
+});
+
+test("error: newer package format", async () => {
+  const root = await rootWithFixture();
+  await editManifest(root, { schemaVersion: 2 });
+  expect(await errorOf(root)).toEqual([`${E}it uses package format v2, this server reads v1`, "Update Recorder."]);
+});
+
+test("error: damaged package (bad JSON, schema mismatch, missing frame file)", async () => {
+  const todo = "Record it again, or pick another.";
+  let root = await rootWithFixture();
+  await writeFile(manifestPath(root), "{ not json");
+  expect(await errorOf(root, ID)).toEqual([`${E}the package is damaged (manifest.json)`, todo]);
+  root = await rootWithFixture();
+  await writeFile(join(root, ID, "clicks.json"), JSON.stringify([{ t: -1 }]));
+  expect(await errorOf(root)).toEqual([`${E}the package is damaged (clicks.json)`, todo]);
+  root = await rootWithFixture();
+  await rm(join(root, ID, "frames/0002.jpg"));
+  expect(await errorOf(root)).toEqual([`${E}the package is damaged (frames/0002.jpg)`, todo]);
+});
+
+test("error: anything else thrown", async () => {
+  const root = join(await mkdtemp(join(tmpdir(), "recorder-")), "file");
+  await writeFile(root, ""); // readdir on a file: ENOTDIR
+  const lines = await errorOf(root);
+  expect(lines[0]).toBe(`${E}unexpected error`);
+  expect(lines[1]).toContain("ENOTDIR");
+  expect(lines).toHaveLength(2);
 });
 
 // Agent status side channel (010). Recordings live in <tmp>/recordings, status in <tmp>/agent.
