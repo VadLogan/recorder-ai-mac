@@ -16,6 +16,8 @@ enum AreaGeometry {
     // ponytail: 320×200 is the plan's assumed minimum; tune during the eval.
     static let minSize = CGSize(width: 320, height: 200)
     static let defaultSize = CGSize(width: 800, height: 500)
+    /// Gap between the picked app window and the bar or HUD (B-021).
+    static let windowBarGap: CGFloat = 12
 
     static func centred(_ size: CGSize, in bounds: CGRect) -> CGRect {
         CGRect(x: (bounds.midX - size.width / 2).rounded(), y: (bounds.midY - size.height / 2).rounded(),

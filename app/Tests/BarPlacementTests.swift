@@ -29,4 +29,36 @@ final class BarPlacementTests: XCTestCase {
         XCTAssertEqual(center(CGRect(x: 0, y: 100, width: 320, height: 200)).x, 350)
         XCTAssertEqual(center(CGRect(x: 1192, y: 100, width: 320, height: 200)).x, 1162)
     }
+
+    // B-021: App window mode hugs the picked window with a 12 pt gap, inside the full screen frame.
+    func windowCenter(_ window: CGRect, in bounds: CGRect) -> CGPoint {
+        AreaGeometry.barCenter(size: bar, around: window, within: bounds, gap: AreaGeometry.windowBarGap)
+    }
+
+    func testWindowBarIs12BelowTheWindow() {
+        XCTAssertEqual(windowCenter(CGRect(x: 200, y: 100, width: 900, height: 600), in: screen), CGPoint(x: 650, y: 700 + 12 + 28))
+    }
+
+    func testWindowBarIs12AboveWhenNoRoomBelow() {
+        XCTAssertEqual(windowCenter(CGRect(x: 200, y: 300, width: 900, height: 650), in: screen), CGPoint(x: 650, y: 300 - 12 - 28))
+    }
+
+    func testWindowBarIsInsideWhenNeitherFits() {
+        XCTAssertEqual(windowCenter(CGRect(x: 0, y: 33, width: 1512, height: 930), in: screen), CGPoint(x: 756, y: 963 - 12 - 28))
+    }
+
+    /// Telegram filling the visible frame of a 1728 × 1117 screen: the bar goes over the Dock, under the window.
+    func testWindowAboveTheDockGetsTheBarBelowItOverTheDock() {
+        let full = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        XCTAssertEqual(windowCenter(CGRect(x: 8, y: 33, width: 1712, height: 1006), in: full), CGPoint(x: 864, y: 1039 + 12 + 28))
+    }
+
+    /// The HUD hugs the area or the recorded window; This screen has nothing to hug.
+    func testHUDAnchorIsTheAreaOrWindowNotTheScreen() {
+        let rect = CGRect(x: 10, y: 20, width: 400, height: 300)
+        XCTAssertEqual(CaptureTarget(mode: .area, displayID: 1, rect: rect).barAnchor, rect)
+        XCTAssertEqual(CaptureTarget(mode: .window, displayID: 1, rect: rect, windowIDs: [7]).barAnchor, rect)
+        XCTAssertNil(CaptureTarget(mode: .screen, displayID: 1, rect: rect).barAnchor)
+        XCTAssertNil(CaptureTarget(mode: .window, displayID: 1, rect: .zero).barAnchor)
+    }
 }
