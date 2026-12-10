@@ -50,10 +50,17 @@ final class RecordingSession {
 
         let filter: SCContentFilter
         let area: () -> CGRect?
-        if target.mode == .window, let windowID = target.windowID {
+        if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound("window") }
             filter = SCContentFilter(desktopIndependentWindow: window)
             area = { Self.windowFrame(windowID) }
+        } else if target.mode == .window, !target.windowIDs.isEmpty {
+            // One visible window drawn from several (B-017): just those windows, cropped to their joint frame.
+            // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
+            let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
+            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound("window") }
+            filter = SCContentFilter(display: display, including: windows)
+            area = { globalRect }
         } else {
             // The app's own windows (HUD, frame, label) never appear in the video.
             let ourApp = content.applications.filter { $0.processID == getpid() }
@@ -65,7 +72,7 @@ final class RecordingSession {
         let frame = TokenEstimator.frameSize(for: target.rect.size)
         config.width = Int(frame.width)
         config.height = Int(frame.height)
-        if target.mode == .area { config.sourceRect = target.rect }
+        if target.mode == .area || target.windowIDs.count > 1 { config.sourceRect = target.rect }
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.captureMicrophone = true
