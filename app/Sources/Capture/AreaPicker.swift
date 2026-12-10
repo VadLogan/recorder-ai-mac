@@ -10,6 +10,26 @@ struct CaptureTarget {
     var windowIDs: [CGWindowID] = []
 }
 
+/// What the capture bar calls each mode (B-018: "Whole screen" read as every monitor, "Window" as this screen).
+extension Manifest.Capture.Mode {
+    var title: String {
+        switch self {
+        case .screen: "This screen"
+        case .window: "App window"
+        case .area: "Area"
+        }
+    }
+
+    /// Shown in the capture bar; Area needs none, its W × H fields say it.
+    var summary: String? {
+        switch self {
+        case .screen: "Records everything on this screen as you move between apps on it. The other screens aren't recorded."
+        case .window: "Records the app window you pick (the focused one to start with), even full screen. Whatever covers it isn't recorded."
+        case .area: nil
+        }
+    }
+}
+
 extension NSScreen {
     var displayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
@@ -156,7 +176,7 @@ final class PickerModel {
     }
 }
 
-private struct PickerView: View {
+struct PickerView: View {
     @Bindable var model: PickerModel
     let finish: (CaptureTarget?) -> Void
     @State private var dragStart: CGRect?
@@ -287,8 +307,7 @@ private struct PickerView: View {
                     .frame(width: w.rect.width, height: w.rect.height)
                     .offset(x: w.rect.minX, y: w.rect.minY)
                     .allowsHitTesting(false)
-                Text(model.picked == nil ? "Click to record this window · \(Int(w.rect.width)) × \(Int(w.rect.height))"
-                                         : "This window · \(Int(w.rect.width)) × \(Int(w.rect.height)). Windows on top of it are not captured.")
+                Text("\(model.picked == nil ? "Click to record this app window" : "This app window") · \(Int(w.rect.width)) × \(Int(w.rect.height))")
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                     .position(x: w.rect.midX, y: w.rect.midY)
@@ -301,9 +320,7 @@ private struct PickerView: View {
         let size = model.selection?.size ?? model.bounds.size
         return HStack(spacing: 14) {
             Picker("What to record", selection: $model.mode) {
-                Text("Whole screen").tag(Manifest.Capture.Mode.screen)
-                Text("Window").tag(Manifest.Capture.Mode.window)
-                Text("Area").tag(Manifest.Capture.Mode.area)
+                ForEach([Manifest.Capture.Mode.screen, .window, .area], id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
 
@@ -312,13 +329,14 @@ private struct PickerView: View {
                     sizeField("W", \.width)
                     sizeField("H", \.height)
                 }
-            } else if model.mode == .window && model.picked == nil {
-                Text("Hover a window, then click it").foregroundStyle(.secondary)
+            } else if let summary = model.mode.summary {
+                Text(summary).font(.callout).foregroundStyle(.secondary)
+                    .frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: size))) tokens / min").fontWeight(.semibold).monospacedDigit()
-                Text("whole screen ≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: model.bounds.size)))")
+                Text("this screen ≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: model.bounds.size)))")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
