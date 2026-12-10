@@ -26,8 +26,12 @@ final class PickerSnapshotTests: XCTestCase {
         if let other { switched.appActivated(pid: other.processIdentifier) }
         let none = model(.window)
         if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first { none.appActivated(pid: dock.processIdentifier) }
+        // B-020: the bar hugs the area, below it mid-screen and above it at the bottom.
+        let mid = model(.area), bottom = model(.area)
+        mid.rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: mid.bounds)
+        bottom.rect = AreaGeometry.move(mid.rect, by: CGSize(width: 0, height: 10_000), within: bottom.bounds)
         let shots = [Manifest.Capture.Mode.screen, .window, .area].map { ($0.rawValue, model($0)) }
-            + [("window-switched", switched), ("window-none", none)]
+            + [("window-switched", switched), ("window-none", none), ("area-mid", mid), ("area-bottom", bottom)]
         for (name, model) in shots {
             let view = NSHostingView(rootView: PickerView(model: model, finish: { _ in }))
             view.frame = CGRect(origin: .zero, size: model.bounds.size)

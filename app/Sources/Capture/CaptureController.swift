@@ -123,7 +123,14 @@ final class CaptureController {
         let host = NSHostingView(rootView: HUDView(session: session, stop: { [weak self] in self?.stop() }))
         hud.contentView = host
         let size = host.fittingSize
-        hud.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + 36, width: size.width, height: size.height), display: true)
+        let f = screen.frame
+        var origin = CGPoint(x: f.midX - size.width / 2, y: f.minY + 36)
+        if session.target.mode == .area {
+            // B-020: next to the area. Placed display-local (top-left), then flipped to Cocoa (bottom-left, global).
+            let c = AreaGeometry.barCenter(size: size, around: session.target.rect, within: CGRect(origin: .zero, size: f.size))
+            origin = CGPoint(x: f.minX + c.x - size.width / 2, y: f.maxY - c.y - size.height / 2)
+        }
+        hud.setFrame(NSRect(origin: origin, size: size), display: true)
         hud.orderFrontRegardless()
         panels.append(hud)
     }

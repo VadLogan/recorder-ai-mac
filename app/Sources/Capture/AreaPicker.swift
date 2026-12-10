@@ -265,10 +265,13 @@ struct PickerView: View {
     @State private var barCenter: CGPoint?
     @State private var barDragStart: CGPoint?
     @AppStorage("captureBarCenter") private var savedBar = ""
+    @State private var barSize: CGSize = .zero
 
+    /// Area mode: the bar hugs the area and can't be dragged (B-020). Other modes: dragged or saved spot.
     private var barPosition: CGPoint {
-        barCenter ?? (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
-                                       : clampBar(NSPointFromString(savedBar)))
+        if model.mode == .area { return AreaGeometry.barCenter(size: barSize, around: model.rect, within: model.bounds) }
+        return barCenter ?? (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
+                                              : clampBar(NSPointFromString(savedBar)))
     }
 
     /// Keeps the centre on this screen (a saved spot may come from a bigger one).
@@ -288,6 +291,7 @@ struct PickerView: View {
             }
             // Which app's window is picked (or why none is), just above the bar so it moves with it (B-019).
             captureBar
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
                 .overlay(alignment: .top) {
                     if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
                 }
@@ -459,7 +463,7 @@ struct PickerView: View {
         // Light bar on the dark dim: the dark one vanished against a dark Dock.
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.965).opacity(0.97))
             .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
-            .pointerStyle(barDragStart == nil ? .grabIdle : .grabActive)
+            .pointerStyle(model.mode == .area ? nil : barDragStart == nil ? .grabIdle : .grabActive)
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
                 .onChanged { v in
                     let start = barDragStart ?? barPosition
@@ -469,7 +473,7 @@ struct PickerView: View {
                 .onEnded { _ in
                     barDragStart = nil
                     if let barCenter { savedBar = NSStringFromPoint(barCenter) }
-                }))
+                }, including: model.mode == .area ? .subviews : .all))
         .environment(\.colorScheme, .light)
         .fixedSize()
     }
