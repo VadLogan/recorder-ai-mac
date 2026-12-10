@@ -13,6 +13,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         post("Claude read your recording", "“\(title)” — transcript and \(read.frames) key frames.")
     }
 
+    /// Spec 015: plain text, 013's style.
+    func guideSaved() {
+        post("Guide saved", "In Claude Code: /recorder:guide last")
+    }
+
     private func post(_ title: String, _ body: String) {
         let content = UNMutableNotificationContent()
         content.title = title

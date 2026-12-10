@@ -11,6 +11,9 @@ final class CaptureController {
     @ObservationIgnored private let installer: ModelInstaller
     @ObservationIgnored private let agent: AgentMonitor
     @ObservationIgnored private var panels: [NSPanel] = []
+    /// The open capture bar; it ends a guide on ⌃⌥R.
+    @ObservationIgnored private var picker: PickerModel?
+    @ObservationIgnored private let notifier = AgentNotifier()
     /// The after-recording window (013): one, reused for each Stop.
     @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
     /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
@@ -23,12 +26,12 @@ final class CaptureController {
         HotKey.register { [weak self] in self?.toggle() }
     }
 
-    /// Global hot key: start from idle, stop while recording, ignore while picking.
+    /// Global hot key: start from idle, stop while recording; while the bar is open, Done when guiding.
     func toggle() {
         switch state {
         case .idle: start()
         case .recording: stop()
-        case .picking: break
+        case .picking: picker?.hotKey()
         }
     }
 
@@ -45,10 +48,15 @@ final class CaptureController {
         state = .picking
         // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
         let wasShowing = afterRecording?.hideForRecording() ?? false
+        guard let model = AreaPicker.model() else { state = .idle; return }
+        picker = model
         Task {
-            guard let target = await AreaPicker.pick() else {
+            let outcome = await AreaPicker.pick(model)
+            picker = nil
+            guard case .record(let target) = outcome else {
                 state = .idle
                 if wasShowing { afterRecording?.makeKeyAndOrderFront(nil) }
+                if case .guide(let guide) = outcome { await save(guide) }
                 return
             }
             do {
@@ -59,6 +67,16 @@ final class CaptureController {
                 state = .idle
                 Self.alert("Couldn't start recording", error)
             }
+        }
+    }
+
+    /// Spec 015: Done saves the guide at once. Review and the Ready window come in 017.
+    private func save(_ guide: GuideSession) async {
+        do {
+            guard try await guide.save(root: library.root) != nil else { return }
+            notifier.guideSaved()
+        } catch {
+            Self.alert("Couldn't save the guide", error)
         }
     }
 
