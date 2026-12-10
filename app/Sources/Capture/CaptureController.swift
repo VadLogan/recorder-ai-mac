@@ -125,9 +125,11 @@ final class CaptureController {
         let size = host.fittingSize
         let f = screen.frame
         var origin = CGPoint(x: f.midX - size.width / 2, y: f.minY + 36)
-        if session.target.mode == .area {
-            // B-020: next to the area. Placed display-local (top-left), then flipped to Cocoa (bottom-left, global).
-            let c = AreaGeometry.barCenter(size: size, around: session.target.rect, within: CGRect(origin: .zero, size: f.size))
+        if let anchor = session.target.barAnchor {
+            // Next to the area (B-020) or the recorded window as it was at start (B-021), within the full screen frame.
+            // Placed display-local (top-left), then flipped to Cocoa (bottom-left, global).
+            let gap: CGFloat = session.target.mode == .window ? AreaGeometry.windowBarGap : 14
+            let c = AreaGeometry.barCenter(size: size, around: anchor, within: CGRect(origin: .zero, size: f.size), gap: gap)
             origin = CGPoint(x: f.minX + c.x - size.width / 2, y: f.maxY - c.y - size.height / 2)
         }
         hud.setFrame(NSRect(origin: origin, size: size), display: true)

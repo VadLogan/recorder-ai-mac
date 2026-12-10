@@ -10,6 +10,11 @@ struct CaptureTarget {
     var windowIDs: [CGWindowID] = []
     /// Window mode: the app the window belongs to, for error messages (B-019).
     var appName: String?
+
+    /// What the recording HUD sits next to: the area or the recorded window (B-020, B-021). Nil = This screen, or no window.
+    var barAnchor: CGRect? {
+        mode == .screen || rect.isEmpty ? nil : rect
+    }
 }
 
 /// What the capture bar calls each mode (B-018: "Whole screen" read as every monitor, "Window" as this screen).
@@ -267,10 +272,15 @@ struct PickerView: View {
     @AppStorage("captureBarCenter") private var savedBar = ""
     @State private var barSize: CGSize = .zero
 
-    /// Area mode: the bar hugs the area and can't be dragged (B-020). Other modes: dragged or saved spot.
+    /// Area mode: the bar hugs the area and can't be dragged (B-020). App window: it hugs the picked window until
+    /// dragged, and the drag isn't saved (B-021). This screen, or no window: dragged or saved spot.
     private var barPosition: CGPoint {
         if model.mode == .area { return AreaGeometry.barCenter(size: barSize, around: model.rect, within: model.bounds) }
-        return barCenter ?? (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
+        if let barCenter { return barCenter }
+        if model.mode == .window, let w = model.picked?.rect {
+            return AreaGeometry.barCenter(size: barSize, around: w, within: model.bounds, gap: AreaGeometry.windowBarGap)
+        }
+        return (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
                                               : clampBar(NSPointFromString(savedBar)))
     }
 
@@ -298,6 +308,10 @@ struct PickerView: View {
                 .position(barPosition)
         }
         .frame(width: model.bounds.width, height: model.bounds.height)
+        // A drag lasts until the picked window or the mode changes (B-021).
+        .onChange(of: model.picked?.ids) { barCenter = nil }
+        .onChange(of: model.picked?.rect) { barCenter = nil }
+        .onChange(of: model.mode) { barCenter = nil }
         .coordinateSpace(.named("picker"))
         .environment(\.colorScheme, .dark)
     }
@@ -472,7 +486,7 @@ struct PickerView: View {
                 }
                 .onEnded { _ in
                     barDragStart = nil
-                    if let barCenter { savedBar = NSStringFromPoint(barCenter) }
+                    if model.mode == .screen, let barCenter { savedBar = NSStringFromPoint(barCenter) }
                 }, including: model.mode == .area ? .subviews : .all))
         .environment(\.colorScheme, .light)
         .fixedSize()
