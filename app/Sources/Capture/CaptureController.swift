@@ -162,7 +162,8 @@ private struct HUDView: View {
 
     var body: some View {
         HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
-                   tokens: session.tokens, clicks: session.input.clicks.count, stop: stop)
+                   tokens: session.tokens, clicks: session.input.clicks.count,
+                   movable: session.target.mode != .area, stop: stop)
     }
 }
 
@@ -174,6 +175,8 @@ struct HUDContent: View {
     let tokens: Double
     let clicks: Int
     var animated = true
+    /// B-021: dragged by its background in This screen / App window; Area keeps it next to the area (B-020).
+    var movable = false
     let stop: () -> Void
 
     var body: some View {
@@ -201,7 +204,8 @@ struct HUDContent: View {
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Color(white: 0.11).opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11).opacity(0.95))
+            .gesture(WindowDragGesture(), including: movable ? .all : .subviews))
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
     }
