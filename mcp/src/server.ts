@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { type Recording, lastRecording, listRecordings, loadRecording, recordingsDir } from "./package";
+import { type Recording, RecordingError, damaged, lastRecording, listRecordings, loadRecording, recordingsDir } from "./package";
 
 // ponytail: fixed cap, tune during the eval (plan, Decisions); add a tool argument if agents need more.
 export const MAX_FRAMES = 20;
@@ -23,6 +23,8 @@ const time = (s: number) => {
   return `${String(m).padStart(2, "0")}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
 };
 
+const oneLine = (s: string) => s.replace(/\s*[\r\n]+\s*/g, " ").trim();
+
 /** Whole seconds as m:ss, for the header. */
 const clock = (s: number) => {
   const t = Math.round(s);
@@ -36,7 +38,7 @@ export function header(r: Recording, shown: number): string {
   const frames = shown < total ? `${shown} of ${total} frames` : `${total} frames`;
   const clicks = r.clicks.length ? `${r.clicks.length} clicks` : "no clicks";
   const voice = r.transcript.length ? `voice in ${m.transcription.language}` : "no voice";
-  return [`🤖 Recorder · “${m.title.replace(/\s*[\r\n]+\s*/g, " ").trim()}”`, [clock(m.durationSec), frames, clicks, voice].join(" · ")].join("\n");
+  return [`🤖 Recorder · “${oneLine(m.title)}”`, [clock(m.durationSec), frames, clicks, voice].join(" · ")].join("\n");
 }
 
 function describe(r: Recording, shown: number): string {
@@ -133,28 +135,39 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ id }) => {
-      const r = id ? await loadRecording(id, root) : await lastRecording(root);
-      if (!r) return { content: [{ type: "text", text: "No recordings yet. Record one with Recorder." }], isError: true };
-      const frames = pickEvenly(r.frames, MAX_FRAMES);
-      await status.write({ reading: r.manifest.id });
-      let images: Buffer[];
       try {
-        images = await Promise.all(frames.map((f) => readFile(join(r.dir, f.file))));
-        await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
-      } finally {
-        await status.write({ reading: null });
+        return await getRecording(id);
+      } catch (e) {
+        const [reason, todo] =
+          e instanceof RecordingError ? [e.reason, e.todo] : ["unexpected error", String((e as Error)?.message ?? e)];
+        const text = `🤖 Recorder · couldn't load the recording: ${oneLine(reason)}\n${oneLine(todo)}`;
+        return { content: [{ type: "text" as const, text }], isError: true };
       }
-      return {
-        content: [
-          { type: "text", text: describe(r, frames.length) },
-          ...frames.flatMap((f, i) => [
-            { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
-            { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
-          ]),
-        ],
-      };
     },
   );
+
+  async function getRecording(id: string | undefined) {
+    const r = id ? await loadRecording(id, root) : await lastRecording(root);
+    if (!r) throw new RecordingError("no recordings yet", "Record one with Recorder.");
+    const frames = pickEvenly(r.frames, MAX_FRAMES);
+    await status.write({ reading: r.manifest.id });
+    let images: Buffer[];
+    try {
+      images = await Promise.all(frames.map((f) => readFile(join(r.dir, f.file)).catch(() => Promise.reject(damaged(f.file)))));
+      await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
+    } finally {
+      await status.write({ reading: null });
+    }
+    return {
+      content: [
+        { type: "text" as const, text: describe(r, frames.length) },
+        ...frames.flatMap((f, i) => [
+          { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
+          { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
+        ]),
+      ],
+    };
+  }
 
   return server;
 }
