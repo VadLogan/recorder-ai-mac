@@ -44,7 +44,19 @@ export type Recording = {
   frames: z.infer<typeof Frame>[];
 };
 
-export class NewerVersionError extends Error {}
+/** A failure we can explain: `reason` and `todo` become the two lines of the tool's error (020). */
+export class RecordingError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly todo: string,
+  ) {
+    super(`${reason}. ${todo}`);
+  }
+}
+
+export class NewerVersionError extends RecordingError {}
+
+export const damaged = (file: string) => new RecordingError(`the package is damaged (${file})`, "Record it again, or pick another.");
 
 export function recordingsDir(): string {
   return process.env.RECORDER_DIR ?? join(homedir(), "Library/Application Support/Recorder/recordings");
@@ -58,7 +70,8 @@ async function readManifest(dir: string): Promise<Manifest> {
   const raw = (await readJSON(dir, "manifest")) as { schemaVersion?: unknown };
   if (typeof raw?.schemaVersion === "number" && raw.schemaVersion > SCHEMA_VERSION) {
     throw new NewerVersionError(
-      `Recording in ${dir} uses package format v${raw.schemaVersion}; this server reads v${SCHEMA_VERSION}. Update Recorder.`,
+      `it uses package format v${raw.schemaVersion}, this server reads v${SCHEMA_VERSION}`,
+      "Update Recorder.",
     );
   }
   return Manifest.parse(raw);
@@ -85,18 +98,24 @@ export async function listRecordings(root = recordingsDir()): Promise<Manifest[]
 
 /** Loads one ready recording. `id` is checked against the ULID pattern, so it can't escape `root`. */
 export async function loadRecording(id: string, root = recordingsDir()): Promise<Recording> {
-  if (!ULID.test(id)) throw new Error(`Not a recording id: ${id}`);
+  const useList = "Use an id from list_recordings.";
+  if (!ULID.test(id)) throw new RecordingError(`“${id}” isn't a recording id`, useList);
   const dir = join(root, id);
   const manifest = await readManifest(dir).catch((e) => {
-    if (e.code === "ENOENT") throw new Error(`No recording with id ${id}`);
-    throw e;
+    if (e.code === "ENOENT") throw new RecordingError(`no recording with id ${id}`, useList);
+    throw e instanceof RecordingError ? e : damaged("manifest.json");
   });
-  if (manifest.status !== "ready") throw new Error(`Recording ${id} is ${manifest.status}, not ready`);
+  if (manifest.status !== "ready")
+    throw new RecordingError(`it is still ${manifest.status}`, "Wait for Recorder to finish, or pick another.");
+  const part = <T>(name: string, item: z.ZodType<T>) =>
+    readJSON(dir, name)
+      .then((v) => z.array(item).parse(v))
+      .catch(() => Promise.reject(damaged(`${name}.json`)));
   const [transcript, clicks, cursor, frames] = await Promise.all([
-    readJSON(dir, "transcript").then((v) => z.array(Segment).parse(v)),
-    readJSON(dir, "clicks").then((v) => z.array(Click).parse(v)),
-    readJSON(dir, "cursor").then((v) => z.array(CursorSample).parse(v)),
-    readJSON(dir, "frames").then((v) => z.array(Frame).parse(v)),
+    part("transcript", Segment),
+    part("clicks", Click),
+    part("cursor", CursorSample),
+    part("frames", Frame),
   ]);
   return { dir, manifest, transcript, clicks, cursor, frames };
 }

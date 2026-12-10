@@ -66,9 +66,9 @@ test("newer schemaVersion asks to update", async () => {
 test("load rejects bad ids, unknown ids and unfinished recordings", async () => {
   const root = await tempRoot();
   await addPackage(root, FIXTURE_ID, { status: "processing" });
-  await expect(loadRecording("../../etc", root)).rejects.toThrow(/Not a recording id/);
-  await expect(loadRecording("01M93Q3JZY3Z971N6JFJS90DC6", root)).rejects.toThrow(/No recording/);
-  await expect(loadRecording(FIXTURE_ID, root)).rejects.toThrow(/not ready/);
+  await expect(loadRecording("../../etc", root)).rejects.toThrow(/isn.t a recording id/);
+  await expect(loadRecording("01M93Q3JZY3Z971N6JFJS90DC6", root)).rejects.toThrow(/no recording with id/);
+  await expect(loadRecording(FIXTURE_ID, root)).rejects.toThrow(/still processing/);
 });
 
 // Real packages written by the app on this Mac. Skipped where there are none (CI).
