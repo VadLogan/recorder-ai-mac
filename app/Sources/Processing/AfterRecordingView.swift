@@ -52,7 +52,6 @@ final class AfterRecordingWindow: NSWindow {
                 recordNext: recordNext, showRecordings: showRecordings,
                 close: { [weak self] in self?.close() }
             )
-            .environment(\.toggleFullScreen, { [weak self] in self?.toggleFullScreen(nil) })
             .id(ObjectIdentifier(job)))
         }
         if !isVisible { center() }
@@ -353,7 +352,6 @@ struct PlayerControls: View {
     let clicks: [Click]
     /// The window layout: the play button sits in the video, so the bar starts with the time.
     var compact = false
-    @Environment(\.toggleFullScreen) private var toggleFullScreen
 
     var body: some View {
         HStack(spacing: 12) {
@@ -373,8 +371,8 @@ struct PlayerControls: View {
                           track: AnyShapeStyle(Palette.track), fill: Palette.cream, marker: Palette.yellow,
                           height: 4, markerHeight: 10)
             Text(formatDuration(duration)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary)
-            if compact, let toggleFullScreen {
-                Button(action: toggleFullScreen) {
+            if compact {
+                Button { toggleKeyWindowFullScreen() } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 32, height: 32)
@@ -389,9 +387,10 @@ struct PlayerControls: View {
     }
 }
 
-extension EnvironmentValues {
-    /// Set by the window: toggles macOS full screen.
-    @Entry var toggleFullScreen: (() -> Void)?
+/// Toggles macOS full screen on the window the click or shortcut came from: it is always the key window.
+/// Not a closure in the environment: SwiftUI can't compare closures, so every reader would redraw on each update.
+@MainActor func toggleKeyWindowFullScreen() {
+    NSApp.keyWindow?.toggleFullScreen(nil)
 }
 
 // MARK: Full screen
@@ -401,7 +400,6 @@ extension EnvironmentValues {
 struct FullScreenVideo: View {
     let job: ProcessingJob
     let player: PlayerModel
-    @Environment(\.toggleFullScreen) private var toggleFullScreen
     @State private var lastMove = Date()
     @State private var controlsShown = true
 
@@ -412,7 +410,7 @@ struct FullScreenVideo: View {
                 Text("Recording · \(job.manifest.map { RecordingRow.date($0.createdAt) } ?? "")")
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.text)
                 Spacer()
-                Button { toggleFullScreen?() } label: {
+                Button { toggleKeyWindowFullScreen() } label: {
                     Label("Exit full screen · Esc", systemImage: "arrow.down.right.and.arrow.up.left")
                         .font(.system(size: 13, weight: .semibold))
                         .padding(.horizontal, 14).frame(height: 40)

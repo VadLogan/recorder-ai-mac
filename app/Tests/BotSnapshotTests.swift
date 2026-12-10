@@ -6,7 +6,7 @@ import XCTest
 ///   TEST_RUNNER_RECORDER_SNAPSHOTS=/tmp/shots xcodebuild test … -only-testing:RecorderTests/BotSnapshotTests
 @MainActor
 final class BotSnapshotTests: XCTestCase {
-    var out: URL!
+    nonisolated(unsafe) var out: URL! // set in the nonisolated setUp, read by the tests after it
 
     override func setUpWithError() throws {
         guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
