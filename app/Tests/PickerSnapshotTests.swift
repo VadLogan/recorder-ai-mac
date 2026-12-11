@@ -30,24 +30,34 @@ final class PickerSnapshotTests: XCTestCase {
         let mid = model(.area), bottom = model(.area)
         mid.rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: mid.bounds)
         bottom.rect = AreaGeometry.move(mid.rect, by: CGSize(width: 0, height: 10_000), within: bottom.bounds)
-        // 015: the guide toolbar sits where the capture bar does (B-020, B-021), with a Point, a Draw and a Label.
-        func guiding(_ mode: Manifest.Capture.Mode) -> PickerModel {
+        // 015: the guide toolbar sits where the capture bar does (B-020, B-021). 025: a Point, a Draw and the latest
+        // mark's input; mark 1 finished with no note.
+        func guiding(_ mode: Manifest.Capture.Mode, typed: String = "This should be green") -> PickerModel {
             let m = model(mode)
             if mode == .area { m.rect = mid.rect }
-            m.guide = GuideSession(snap: { _ in throw CancellationError() }, probe: { _ in nil })
+            m.guide = GuideSession(snap: { _ in throw CancellationError() }, probe: { _ in nil }, mic: FakeMic())
             if let target = m.target, let guide = m.guide {
                 let r = target.rect
                 guide.addPoint(CGPoint(x: r.minX + 80, y: r.minY + 90), target: target)
-                guide.addDrawing([CGPoint(x: r.midX - 60, y: r.midY), CGPoint(x: r.midX, y: r.midY - 40), CGPoint(x: r.midX + 60, y: r.midY)], target: target)
-                let label = guide.addLabel(CGPoint(x: r.minX + 120, y: r.maxY - 80), target: target)
-                guide.setText("This should be green", of: label.id)
+                let d = guide.addDrawing([CGPoint(x: r.midX - 60, y: r.midY), CGPoint(x: r.midX, y: r.midY - 40), CGPoint(x: r.midX + 60, y: r.midY)],
+                                         target: target)
+                guide.stop()
+                if let d { guide.type("Bigger", of: d.id) }
+                let c = guide.addPoint(CGPoint(x: r.minX + 120, y: r.maxY - 80), target: target)
+                guide.type(typed, of: c.id)
             }
+            return m
+        }
+        func noNote() -> PickerModel {
+            let m = guiding(.area)
+            m.guide?.stop()
+            m.card = m.guide?.marks.first?.id
             return m
         }
         let shots = [Manifest.Capture.Mode.screen, .window, .area].map { ($0.rawValue, model($0)) }
             + [("window-switched", switched), ("window-none", none), ("area-mid", mid), ("area-bottom", bottom)]
             + [("guide-window", guiding(.window)), ("guide-area", guiding(.area)), ("guide-screen", guiding(.screen))]
-            + [("guide-review", { let m = guiding(.area); m.done(); return m }()),
+            + [("guide-input-listening", guiding(.area, typed: "")), ("guide-no-note", noNote()),
                ("guide-leave", { let m = guiding(.area); m.leave(.video); return m }())]
         for (name, model) in shots {
             let view = NSHostingView(rootView: PickerView(model: model))

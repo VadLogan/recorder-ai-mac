@@ -9,6 +9,7 @@ private let log = Logger(subsystem: "io.github.vadlogan.recorder", category: "gu
 /// One guide (spec 015): marks on a target, one still each, no video. `save` writes a guide package (contract, 014).
 /// The target can change between marks, so every mark keeps the target it was made on.
 /// Spec 016: only the latest mark listens; its audio is transcribed into `said` once it is finished.
+/// Spec 025: the latest mark has an input (typed words, mic); a finished mark with no words has no note and is left out.
 @Observable @MainActor
 final class GuideSession {
     typealias Snap = @MainActor (CaptureTarget) async throws -> CGImage
@@ -27,19 +28,20 @@ final class GuideSession {
         var point: CGPoint?
         var strokes: [[CGPoint]] = []
         var element: Guide.Mark.Element?
+        /// Words typed into the mark's input; they win over `said`.
         var typed: String?
         /// The words said, once transcribed. Nil while the mark listens or waits for its transcript.
         var said: String?
-        /// Words retyped with Edit; they win over `typed` and `said`.
-        var retyped: String?
-        /// How many times the mark has listened (Edit makes it listen again).
+        /// How many times the mark has listened (Add a note, Speak make it listen again).
         var takes = 0
         let still: Task<CGImage, Error>
 
-        /// Contract `fix`: the retyped words, else `typed`, else `said`.
+        /// Contract `fix`: `typed`, else `said`, trimmed.
         var fix: String {
-            [retyped, typed, said].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            [typed, said].lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         }
+
+        var hasNote: Bool { !fix.isEmpty }
 
         /// Box around the strokes, in target points.
         var bounds: CGRect? {
@@ -55,13 +57,18 @@ final class GuideSession {
             return CGPoint(x: p.x + target.rect.minX, y: p.y + target.rect.minY)
         }
 
+        /// The mark as drawn on its still (025).
+        func stillMark(_ n: Int) -> StillMark {
+            StillMark(n: n, kind: kind, point: point, strokes: strokes, size: target.rect.size)
+        }
+
         /// "Mark 2, drawing" (spec 015 accessibility).
         func accessibilityLabel(_ n: Int) -> String {
             "Mark \(n), \(kind == .click ? "point" : kind.rawValue)"
         }
 
         var tokens: Double {
-            TokenEstimator.frameTokens(target.rect.size) + Double([typed, said, retyped].compactMap { $0 }.joined().count) / 4
+            TokenEstimator.frameTokens(target.rect.size) + Double([typed, said].compactMap { $0 }.joined().count) / 4
         }
     }
 
@@ -69,6 +76,8 @@ final class GuideSession {
     private(set) var marks: [Mark] = []
     /// The mark the microphone listens to; nil = not listening (no mark yet, or after Stop).
     private(set) var listening: UUID?
+    /// The mark whose input is open (025): the latest one until it is finished. Listening only while it is open.
+    private(set) var input: UUID?
     /// The mark Stop just finished, for the next-still notification. Cleared by the next mark.
     private(set) var notice: UUID?
     /// 011's voice check on the listening mark's take.
@@ -96,6 +105,12 @@ final class GuideSession {
 
     func number(of id: UUID) -> Int? { marks.firstIndex { $0.id == id }.map { $0 + 1 } }
 
+    /// Finished, transcribed, and nothing said or typed (025): Claude would skip it.
+    func noNote(_ mark: Mark) -> Bool { input != mark.id && mark.said != nil && !mark.hasNote }
+
+    /// After Done's transcripts: marks without a note are left out of the guide.
+    func dropNoNotes() { marks.removeAll { !$0.hasNote } }
+
     /// Display-local point → points from the target's top-left, kept inside the target.
     nonisolated static func targetPoint(_ p: CGPoint, in target: CaptureTarget) -> CGPoint {
         let r = target.rect
@@ -122,30 +137,16 @@ final class GuideSession {
         return append(mark)
     }
 
-    /// A label starts with empty text; `setText` fills it when ↵ places it, `remove` drops it on Esc.
-    @discardableResult
-    func addLabel(_ p: CGPoint, target: CaptureTarget) -> Mark {
-        var mark = make(.label, target)
-        mark.point = Self.targetPoint(p, in: target)
-        mark.typed = ""
-        return append(mark)
-    }
-
-    func setText(_ text: String, of id: UUID) {
+    /// Typing into the mark's input. Listening goes on; typed words win over speech.
+    func type(_ text: String, of id: UUID) {
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
         marks[i].typed = text
     }
 
-    /// Edit, retyped: a label's text, or the words of any other mark. Typing wins, so a take still listening is dropped.
-    func retype(_ text: String, of id: UUID) {
-        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
-        if marks[i].kind == .label { marks[i].typed = text } else { marks[i].retyped = text }
-        if listening == id { endTake(transcribe: false) }
-    }
-
-    /// Delete (the card), ⌘Z, Esc on a new label. Listening stops if it was this mark.
+    /// Delete (the card), ⌘Z. Listening stops and the input closes if it was this mark.
     func remove(_ id: UUID) {
         if listening == id { endTake(transcribe: false) }
+        if input == id { input = nil }
         if notice == id { notice = nil }
         marks.first { $0.id == id }?.still.cancel()
         marks.removeAll { $0.id == id }
@@ -153,17 +154,20 @@ final class GuideSession {
 
     // MARK: Listening (spec 016)
 
-    /// The mark listens: a new mark, or Edit's "say it again". The mark listening before is finished.
+    /// The mark's input opens and it listens: a new mark, Add a note, or Speak. The mark open before is finished.
     func listen(to id: UUID) {
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
         endTake(transcribe: true)
         notice = nil
+        input = id
         let url = FileManager.default.temporaryDirectory.appending(path: "guide-\(UUID().uuidString).caf")
         do {
             try mic.start(url)
             take = url
         } catch {
+            // The input stays open, not listening: its mic offers Speak to try again.
             log.error("Microphone didn't start: \(error.localizedDescription, privacy: .public)")
+            return
         }
         marks[i].takes += 1
         listening = id
@@ -176,10 +180,12 @@ final class GuideSession {
         }
     }
 
-    /// Stop on the listening bot, or Esc: the mark is finished and nothing listens until the next mark.
+    /// Stop on the mic, ↵ or Esc in the input: the mark is finished, its input closes, nothing listens until the next mark.
     func stop() {
-        guard let id = listening else { return }
+        guard let id = input ?? listening else { return }
         endTake(transcribe: true)
+        input = nil
+        if let i = marks.firstIndex(where: { $0.id == id }), marks[i].said == nil, marks[i].takes == 0 { marks[i].said = "" }
         notice = id
     }
 
@@ -188,6 +194,7 @@ final class GuideSession {
     /// Back to Video, or the guide cancelled: the mic goes off and nothing more is transcribed.
     func discard() {
         endTake(transcribe: false)
+        input = nil
         queue?.cancel()
     }
 
@@ -200,11 +207,11 @@ final class GuideSession {
         voice = []
         guard let url = take else { return }
         take = nil
-        guard transcribe, let mark = marks.first(where: { $0.id == id }) else {
+        guard transcribe, marks.contains(where: { $0.id == id }) else {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        let again = mark.takes > 1, previous = queue, run = self.transcribe
+        let previous = queue, run = self.transcribe
         queue = Task {
             await previous?.value
             var text = ""
@@ -214,20 +221,20 @@ final class GuideSession {
                 }
             }
             try? FileManager.default.removeItem(at: url)
-            self.setSaid(text, of: id, again: again)
+            self.setSaid(text, of: id)
         }
     }
 
-    /// Said again (Edit) and heard: the new words replace the old ones and any retyped words. Silence keeps the old ones.
-    private func setSaid(_ text: String, of id: UUID, again: Bool) {
+    /// Said again (Add a note, Speak) and heard: the new words replace the old ones. Silence keeps the old ones.
+    private func setSaid(_ text: String, of id: UUID) {
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
         if !text.isEmpty || marks[i].said == nil { marks[i].said = text }
-        if again, !text.isEmpty { marks[i].retyped = nil }
     }
 
-    /// Done waits for this: every finished mark's words.
+    /// Done waits for this: the open mark is finished, then every finished mark's words.
     func transcripts() async {
-        endTake(transcribe: true)
+        if input != nil || listening != nil { stop() }
+        notice = nil
         await queue?.value
     }
 
@@ -252,8 +259,8 @@ final class GuideSession {
     /// The Ready window's steps (spec 017), in the order `save` runs them.
     enum Step: Int { case stills, transcript, matching, package }
 
-    /// Writes the guide into `<root>/.<id>.partial/` and renames it to `<id>` (001 rules). Nil when there are no marks.
-    /// `progress` gets each step as it starts.
+    /// Writes the guide into `<root>/.<id>.partial/` and renames it to `<id>` (001 rules). Marks without a note are left
+    /// out (025); nil when none is left. `progress` gets each step as it starts.
     func save(root: URL, progress: (Step) -> Void = { _ in }) async throws -> URL? {
         guard !marks.isEmpty else { await transcripts(); return nil }
         let id = ULID.make(date: start)
@@ -262,19 +269,21 @@ final class GuideSession {
         let final = root.appendingPathComponent(id, isDirectory: true)
         do {
             progress(.stills)
-            try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
-            for (i, m) in marks.enumerated() {
-                try Self.writeJPEG(try await m.still.value, to: dir.appendingPathComponent("stills/\(i + 1).jpg"))
-            }
+            var stills: [UUID: CGImage] = [:]
+            for m in marks { stills[m.id] = try await m.still.value }
             progress(.transcript)
             await transcripts()
             progress(.matching)
-            guard let last = marks.last else { throw CaptureError.notFound("marks") }
+            let kept = marks.filter(\.hasNote)
+            guard let last = kept.last else { return nil }
+            try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
             var out: [Guide.Mark] = []
-            for (i, m) in marks.enumerated() {
+            for (i, m) in kept.enumerated() {
                 let n = i + 1
+                if let still = stills[m.id] { try Self.writeJPEG(still, to: dir.appendingPathComponent("stills/\(n).jpg")) }
+                let typed = m.typed?.trimmingCharacters(in: .whitespacesAndNewlines)
                 var mark = Guide.Mark(n: n, type: m.kind, at: m.at, element: m.element, still: "stills/\(n).jpg", said: m.said ?? "",
-                                      typed: m.typed, fix: m.fix.isEmpty ? nil : m.fix)
+                                      typed: typed?.isEmpty == false ? typed : nil, fix: m.fix)
                 mark.point = m.point.map { Guide.Point(x: $0.x, y: $0.y) }
                 if let b = m.bounds {
                     mark.bounds = .init(x: b.minX, y: b.minY, width: b.width, height: b.height)
