@@ -56,7 +56,7 @@ struct RecordingPackage: Equatable, Sendable {
     var cursor: [CursorSample]
     var frames: [KeyFrame]
 
-    enum LoadError: Error, Equatable { case newerSchema(Int) }
+    enum LoadError: Error, Equatable { case newerSchema(Int), notA(PackageKind) }
 
     static func load(from dir: URL) throws -> RecordingPackage {
         try RecordingPackage(manifest: Manifest.load(from: dir), transcript: readJSON(dir, "transcript"),
@@ -64,15 +64,104 @@ struct RecordingPackage: Equatable, Sendable {
     }
 }
 
+/// `manifest.kind`. Missing means recording, so packages written before guides existed read as before.
+enum PackageKind: String, Codable, Sendable { case recording, guide }
+
+private struct ManifestHeader: Decodable { var schemaVersion: Int; var kind: PackageKind? }
+
+/// Reads `manifest.json` as `T` after checking the version and kind first: a newer major may have
+/// changed any field, and a guide is never parsed as a recording (or the other way round).
+private func loadManifest<T: Decodable>(_ dir: URL, kind: PackageKind) throws -> T {
+    let header: ManifestHeader = try readJSON(dir, "manifest")
+    guard header.schemaVersion <= Manifest.currentSchemaVersion else {
+        throw RecordingPackage.LoadError.newerSchema(header.schemaVersion)
+    }
+    guard (header.kind ?? .recording) == kind else { throw RecordingPackage.LoadError.notA(kind) }
+    return try readJSON(dir, "manifest")
+}
+
 extension Manifest {
-    static func load(from dir: URL) throws -> Manifest {
-        // Check the version before decoding the rest: a newer major may have changed any field.
-        struct Version: Decodable { var schemaVersion: Int }
-        let version: Version = try readJSON(dir, "manifest")
-        guard version.schemaVersion <= currentSchemaVersion else {
-            throw RecordingPackage.LoadError.newerSchema(version.schemaVersion)
-        }
-        return try readJSON(dir, "manifest")
+    /// A recording's manifest. Throws `.notA(.recording)` for a guide.
+    static func load(from dir: URL) throws -> Manifest { try loadManifest(dir, kind: .recording) }
+}
+
+/// Manifest of a guide package (`kind: "guide"`): no video, one still per mark.
+struct GuideManifest: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var kind: PackageKind
+    var id: String
+    var title: String
+    var createdAt: Date
+    var status: Manifest.Status
+
+    /// Throws `.notA(.guide)` for a recording.
+    static func load(from dir: URL) throws -> GuideManifest { try loadManifest(dir, kind: .guide) }
+}
+
+/// `guide.json`: written once when the guide is ready, never rewritten. Coordinates are points from the target's top-left.
+struct Guide: Codable, Equatable, Sendable {
+    struct Target: Codable, Equatable, Sendable {
+        struct Size: Codable, Equatable, Sendable { var width, height: Double }
+        var mode: Manifest.Capture.Mode
+        var app: String?
+        var size: Size
+        var stillSize: Manifest.Capture.Size
+    }
+
+    struct Point: Codable, Equatable, Sendable { var x, y: Double }
+
+    struct Mark: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, Sendable { case click, drawing, label }
+        struct Bounds: Codable, Equatable, Sendable { var x, y, width, height: Double }
+        struct Element: Codable, Equatable, Sendable { var role: String; var label: String? }
+        var n: Int
+        var type: Kind
+        var at: Double
+        var point: Point?
+        var bounds: Bounds?
+        var path: String?
+        var element: Element?
+        var still: String
+        var said: String
+        var typed: String?
+        var fix: String?
+
+        /// The desired fix: `fix`, else the label text, else the words said.
+        var desiredFix: String { fix ?? typed ?? said }
+    }
+
+    var target: Target
+    var marks: [Mark]
+}
+
+/// `progress.json`: which marks are done. Changes at any time (app and MCP both write it), so read it fresh.
+struct GuideProgress: Codable, Equatable, Sendable {
+    struct Entry: Codable, Equatable, Sendable {
+        enum By: String, Codable, Sendable { case claude, user }
+        var done: Bool
+        var by: By
+        var at: Date
+    }
+
+    /// Keyed by mark number as a string ("1", "2"...).
+    var marks: [String: Entry]
+
+    /// Missing file means nothing is done yet.
+    static func load(from dir: URL) throws -> GuideProgress {
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("progress.json").path) else { return .init(marks: [:]) }
+        return try readJSON(dir, "progress")
+    }
+
+    func isDone(_ n: Int) -> Bool { marks[String(n)]?.done ?? false }
+}
+
+struct GuidePackage: Equatable, Sendable {
+    var manifest: GuideManifest
+    var guide: Guide
+    var progress: GuideProgress
+
+    static func load(from dir: URL) throws -> GuidePackage {
+        try GuidePackage(manifest: GuideManifest.load(from: dir), guide: readJSON(dir, "guide"), progress: GuideProgress.load(from: dir))
     }
 }
 
