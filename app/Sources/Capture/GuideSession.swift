@@ -8,10 +8,13 @@ private let log = Logger(subsystem: "io.github.vadlogan.recorder", category: "gu
 
 /// One guide (spec 015): marks on a target, one still each, no video. `save` writes a guide package (contract, 014).
 /// The target can change between marks, so every mark keeps the target it was made on.
+/// Spec 016: only the latest mark listens; its audio is transcribed into `said` once it is finished.
 @Observable @MainActor
 final class GuideSession {
     typealias Snap = @MainActor (CaptureTarget) async throws -> CGImage
     typealias Probe = @MainActor (_ global: CGPoint) -> Guide.Mark.Element?
+    /// One take's audio file → its words.
+    typealias Transcribe = @Sendable (URL) async throws -> String
 
     struct Mark: Identifiable {
         let id = UUID()
@@ -25,7 +28,18 @@ final class GuideSession {
         var strokes: [[CGPoint]] = []
         var element: Guide.Mark.Element?
         var typed: String?
+        /// The words said, once transcribed. Nil while the mark listens or waits for its transcript.
+        var said: String?
+        /// Words retyped with Edit; they win over `typed` and `said`.
+        var retyped: String?
+        /// How many times the mark has listened (Edit makes it listen again).
+        var takes = 0
         let still: Task<CGImage, Error>
+
+        /// Contract `fix`: the retyped words, else `typed`, else `said`.
+        var fix: String {
+            [retyped, typed, said].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+        }
 
         /// Box around the strokes, in target points.
         var bounds: CGRect? {
@@ -46,17 +60,35 @@ final class GuideSession {
             "Mark \(n), \(kind == .click ? "point" : kind.rawValue)"
         }
 
-        var tokens: Double { TokenEstimator.frameTokens(target.rect.size) + Double(typed?.count ?? 0) / 4 }
+        var tokens: Double {
+            TokenEstimator.frameTokens(target.rect.size) + Double([typed, said, retyped].compactMap { $0 }.joined().count) / 4
+        }
     }
 
     let start = Date()
     private(set) var marks: [Mark] = []
+    /// The mark the microphone listens to; nil = not listening (no mark yet, or after Stop).
+    private(set) var listening: UUID?
+    /// The mark Stop just finished, for the next-still notification. Cleared by the next mark.
+    private(set) var notice: UUID?
+    /// 011's voice check on the listening mark's take.
+    private(set) var voice: Set<VoiceProblem> = []
     @ObservationIgnored private let snap: Snap
     @ObservationIgnored private let probe: Probe
+    @ObservationIgnored private let mic: GuideMic
+    @ObservationIgnored private let transcribe: Transcribe
+    /// The listening take's audio file; nil when the mic couldn't start.
+    @ObservationIgnored private var take: URL?
+    @ObservationIgnored private var ticker: Timer?
+    /// The last transcription in line; they run one at a time, in order.
+    @ObservationIgnored private var queue: Task<Void, Never>?
 
-    init(snap: @escaping Snap = Stills.capture, probe: @escaping Probe = ElementProbe.element) {
+    init(snap: @escaping Snap = Stills.capture, probe: @escaping Probe = ElementProbe.element,
+         mic: GuideMic = MicRecorder(), transcribe: @escaping Transcribe = { _ in "" }) {
         self.snap = snap
         self.probe = probe
+        self.mic = mic
+        self.transcribe = transcribe
     }
 
     /// Spec 015: each still's width × height ÷ 750 plus text ÷ 4 (as in 006). Goes down on undo.
@@ -104,9 +136,99 @@ final class GuideSession {
         marks[i].typed = text
     }
 
+    /// Edit, retyped: a label's text, or the words of any other mark. Typing wins, so a take still listening is dropped.
+    func retype(_ text: String, of id: UUID) {
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        if marks[i].kind == .label { marks[i].typed = text } else { marks[i].retyped = text }
+        if listening == id { endTake(transcribe: false) }
+    }
+
+    /// Delete (the card), ⌘Z, Esc on a new label. Listening stops if it was this mark.
     func remove(_ id: UUID) {
+        if listening == id { endTake(transcribe: false) }
+        if notice == id { notice = nil }
         marks.first { $0.id == id }?.still.cancel()
         marks.removeAll { $0.id == id }
+    }
+
+    // MARK: Listening (spec 016)
+
+    /// The mark listens: a new mark, or Edit's "say it again". The mark listening before is finished.
+    func listen(to id: UUID) {
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        endTake(transcribe: true)
+        notice = nil
+        let url = FileManager.default.temporaryDirectory.appending(path: "guide-\(UUID().uuidString).caf")
+        do {
+            try mic.start(url)
+            take = url
+        } catch {
+            log.error("Microphone didn't start: \(error.localizedDescription, privacy: .public)")
+        }
+        marks[i].takes += 1
+        listening = id
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let voice = self.mic.voice
+                if voice != self.voice { self.voice = voice }
+            }
+        }
+    }
+
+    /// Stop on the listening bot, or Esc: the mark is finished and nothing listens until the next mark.
+    func stop() {
+        guard let id = listening else { return }
+        endTake(transcribe: true)
+        notice = id
+    }
+
+    func clearNotice(_ id: UUID) { if notice == id { notice = nil } }
+
+    /// Back to Video, or the guide cancelled: the mic goes off and nothing more is transcribed.
+    func discard() {
+        endTake(transcribe: false)
+        queue?.cancel()
+    }
+
+    private func endTake(transcribe: Bool) {
+        guard let id = listening else { return }
+        mic.stop()
+        ticker?.invalidate()
+        ticker = nil
+        listening = nil
+        voice = []
+        guard let url = take else { return }
+        take = nil
+        guard transcribe, let mark = marks.first(where: { $0.id == id }) else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let again = mark.takes > 1, previous = queue, run = self.transcribe
+        queue = Task {
+            await previous?.value
+            var text = ""
+            if !Task.isCancelled {
+                do { text = try await run(url).trimmingCharacters(in: .whitespacesAndNewlines) } catch {
+                    log.error("Transcription of a mark failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            try? FileManager.default.removeItem(at: url)
+            self.setSaid(text, of: id, again: again)
+        }
+    }
+
+    /// Said again (Edit) and heard: the new words replace the old ones and any retyped words. Silence keeps the old ones.
+    private func setSaid(_ text: String, of id: UUID, again: Bool) {
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        if !text.isEmpty || marks[i].said == nil { marks[i].said = text }
+        if again, !text.isEmpty { marks[i].retyped = nil }
+    }
+
+    /// Done waits for this: every finished mark's words.
+    func transcripts() async {
+        endTake(transcribe: true)
+        await queue?.value
     }
 
     /// ⌘Z: the last mark goes; later marks are numbered on from the ones left.
@@ -123,11 +245,13 @@ final class GuideSession {
 
     private func append(_ mark: Mark) -> Mark {
         marks.append(mark)
-        return mark
+        listen(to: mark.id)
+        return marks[marks.count - 1]
     }
 
     /// Writes the guide into `<root>/.<id>.partial/` and renames it to `<id>` (001 rules). Nil when there are no marks.
     func save(root: URL) async throws -> URL? {
+        await transcripts()
         guard let last = marks.last else { return nil }
         let id = ULID.make(date: start)
         let fm = FileManager.default
@@ -139,7 +263,8 @@ final class GuideSession {
             for (i, m) in marks.enumerated() {
                 let n = i + 1
                 try Self.writeJPEG(try await m.still.value, to: dir.appendingPathComponent("stills/\(n).jpg"))
-                var mark = Guide.Mark(n: n, type: m.kind, at: m.at, element: m.element, still: "stills/\(n).jpg", said: "", typed: m.typed)
+                var mark = Guide.Mark(n: n, type: m.kind, at: m.at, element: m.element, still: "stills/\(n).jpg", said: m.said ?? "",
+                                      typed: m.typed, fix: m.fix.isEmpty ? nil : m.fix)
                 mark.point = m.point.map { Guide.Point(x: $0.x, y: $0.y) }
                 if let b = m.bounds {
                     mark.bounds = .init(x: b.minX, y: b.minY, width: b.width, height: b.height)
@@ -157,7 +282,7 @@ final class GuideSession {
                                             stillSize: .init(width: Int(still.width), height: Int(still.height))),
                               marks: out)
             try PackageWriter.writeJSON(guide, dir, "guide")
-            // First mark with words (in 015 only labels have any; 016 adds speech).
+            // First mark with words.
             let words = out.lazy.map(\.desiredFix).first { !$0.isEmpty } ?? ""
             let title = PackageWriter.title(words, fallback: "Guide, \(start.formatted(date: .abbreviated, time: .shortened))")
             let manifest = GuideManifest(schemaVersion: Manifest.currentSchemaVersion, kind: .guide, id: id, title: title,

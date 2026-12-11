@@ -8,7 +8,10 @@ final class GuideSessionTests: XCTestCase {
     let area = CaptureTarget(mode: .area, displayID: 1, rect: CGRect(x: 300, y: 200, width: 400, height: 300))
 
     /// A blank still the size the real capture would make.
-    func session(probe: @escaping GuideSession.Probe = { _ in nil }) -> GuideSession {
+    let mic = FakeMic()
+
+    func session(probe: @escaping GuideSession.Probe = { _ in nil },
+                 transcribe: @escaping GuideSession.Transcribe = { _ in "" }) -> GuideSession {
         GuideSession(snap: { target in
             let size = TokenEstimator.frameSize(for: target.rect.size)
             let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -16,7 +19,7 @@ final class GuideSessionTests: XCTestCase {
             ctx.setFillColor(gray: 0.9, alpha: 1)
             ctx.fill(CGRect(origin: .zero, size: size))
             return ctx.makeImage()!
-        }, probe: probe)
+        }, probe: probe, mic: mic, transcribe: transcribe)
     }
 
     func testAddUndoAndNumbering() {
@@ -120,6 +123,123 @@ final class GuideSessionTests: XCTestCase {
         try validate(dir)
     }
 
+    // MARK: Listening (spec 016)
+
+    func testListeningStateMachine() {
+        let s = session()
+        XCTAssertNil(s.listening, "no mark: not listening")
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertEqual(s.listening, a.id, "mark 1 listens")
+        let b = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)!
+        XCTAssertEqual(s.listening, b.id, "a new mark finishes mark 1 and listens")
+        s.stop()
+        XCTAssertNil(s.listening)
+        XCTAssertEqual(s.notice, b.id, "Stop shows the next-still notification for mark 2")
+        s.addPoint(CGPoint(x: 220, y: 120), target: window)
+        XCTAssertNil(s.notice, "the next mark clears the notification")
+    }
+
+    func testEscWhileListeningIsStop() {
+        let picker = PickerModel(screen: NSScreen.screens[0])
+        let s = session()
+        picker.guide = s
+        var finished = false
+        picker.finish = { _ in finished = true }
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertEqual(s.listening, a.id)
+        let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                   characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        XCTAssertTrue(picker.key(esc))
+        XCTAssertNil(s.listening, "Esc while listening = Stop")
+        XCTAssertFalse(finished, "the guide stays open")
+        XCTAssertTrue(picker.key(esc))
+        XCTAssertTrue(finished, "Esc with nothing listening cancels the guide")
+    }
+
+    func testEditListensAgainAndDeleteOfTheListeningMarkStops() async {
+        let s = session(transcribe: { _ in "make it blue" })
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.stop()
+        s.listen(to: a.id)
+        XCTAssertEqual(s.listening, a.id, "Edit: the mark listens again")
+        XCTAssertTrue(mic.running)
+        s.remove(a.id)
+        XCTAssertNil(s.listening, "deleting the listening mark stops listening")
+        XCTAssertFalse(mic.running)
+        XCTAssertEqual(s.marks.map(\.id), [b.id])
+    }
+
+    func testAudioOnlyWhileAMarkListens() {
+        let s = session()
+        XCTAssertFalse(mic.running, "no audio before the first mark")
+        XCTAssertEqual(mic.files.count, 0)
+        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertTrue(mic.running)
+        s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        XCTAssertTrue(mic.running)
+        XCTAssertEqual(mic.files.count, 2, "one take per mark")
+        s.stop()
+        XCTAssertFalse(mic.running, "no audio after Stop")
+        s.discard()
+        XCTAssertFalse(mic.running)
+    }
+
+    func testTranscriptionFillsSaidAndFix() async throws {
+        let heard = ["Make the cloud green", "", "Drop Unknown"]
+        let count = Counter()
+        let s = session(transcribe: { _ in heard[await count.next()] })
+        let w: Double = 760 * 560 / 750
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let label = s.addLabel(CGPoint(x: 300, y: 100), target: window)
+        s.setText("Label text", of: label.id)
+        XCTAssertNil(s.marks[0].said, "no words while listening, or before the transcript is ready")
+        s.stop()
+        await s.transcripts()
+        XCTAssertEqual(s.marks[0].said, "Make the cloud green")
+        XCTAssertEqual(s.marks[0].fix, "Make the cloud green", "fix defaults to said")
+        XCTAssertEqual(s.marks[1].said, "")
+        XCTAssertEqual(s.marks[1].fix, "Label text", "fix defaults to typed first")
+        XCTAssertEqual(s.tokens, 2 * w + Double("Make the cloud green".count + "Label text".count) / 4, accuracy: 0.01,
+                       "tokens add each mark's words")
+
+        // Edit: retyped words win; said again, the new words replace them.
+        s.listen(to: a.id)
+        s.retype("Make it red", of: a.id)
+        XCTAssertNil(s.listening, "typing wins over the take")
+        XCTAssertEqual(s.marks[0].fix, "Make it red")
+        s.listen(to: a.id)
+        s.stop()
+        await s.transcripts()
+        XCTAssertEqual(s.marks[0].said, "Drop Unknown")
+        XCTAssertEqual(s.marks[0].fix, "Drop Unknown")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = try await s.save(root: root)
+        let dir = try XCTUnwrap(saved)
+        let pkg = try GuidePackage.load(from: dir)
+        XCTAssertEqual(pkg.guide.marks.map(\.said), ["Drop Unknown", ""])
+        XCTAssertEqual(pkg.guide.marks.map(\.fix), ["Drop Unknown", "Label text"])
+        XCTAssertEqual(pkg.manifest.title, "Drop Unknown")
+        try validate(dir)
+    }
+
+    func testDoneWaitsForTheListeningMarksWords() async throws {
+        let s = session(transcribe: { _ in
+            try await Task.sleep(for: .milliseconds(200))
+            return "Make the button blue"
+        })
+        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertNotNil(s.listening)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = try await s.save(root: root)
+        let dir = try XCTUnwrap(saved)
+        XCTAssertEqual(try GuidePackage.load(from: dir).guide.marks.first?.said, "Make the button blue")
+        XCTAssertFalse(mic.running)
+    }
+
     /// schema/validate.py on the written package. RECORDER_PYTHON (TEST_RUNNER_RECORDER_PYTHON from xcodebuild)
     /// names a python with jsonschema; otherwise python3, skipped if jsonschema is missing.
     private func validate(_ dir: URL) throws {
@@ -137,4 +257,25 @@ final class GuideSessionTests: XCTestCase {
         if output.contains("No module named 'jsonschema'") { throw XCTSkip("jsonschema not installed: pip install jsonschema") }
         XCTAssertEqual(process.terminationStatus, 0, output)
     }
+}
+
+/// Records starts and stops; writes an empty file per take.
+@MainActor
+final class FakeMic: GuideMic {
+    private(set) var running = false
+    private(set) var files: [URL] = []
+    var voice: Set<VoiceProblem> = []
+
+    func start(_ file: URL) throws {
+        running = true
+        files.append(file)
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+    }
+
+    func stop() { running = false }
+}
+
+actor Counter {
+    private var n = 0
+    func next() -> Int { defer { n += 1 }; return n }
 }

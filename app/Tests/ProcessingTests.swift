@@ -136,6 +136,18 @@ final class ProcessingTests: XCTestCase {
         XCTAssertEqual(Library.scan(root).map(\.manifest.status), [.failed])
     }
 
+    /// Spec 016: a guide mark's take is a Float32 CAF as MicRecorder writes it. Run as the test below.
+    @MainActor
+    func testEndToEndTranscribesAGuideTake() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RECORDER_E2E"] == "1", "set RECORDER_E2E=1")
+        let speech = root.appendingPathComponent("speech.aiff"), take = root.appendingPathComponent("take.caf")
+        try Process.run(URL(fileURLWithPath: "/usr/bin/say"), arguments: ["-o", speech.path, "Make the storage cloud green."]).waitUntilExit()
+        try Process.run(URL(fileURLWithPath: "/usr/bin/afconvert"), arguments: ["-f", "caff", "-d", "LEF32@48000", speech.path, take.path]).waitUntilExit()
+        let folder = try await ModelInstaller().ensure(ModelCatalog.baseEn)
+        let text = try await Transcriber.transcribe(audio: take, modelFolder: folder, language: "en").map(\.text).joined(separator: " ")
+        XCTAssertTrue(text.lowercased().contains("green"), text)
+    }
+
     /// Real WhisperKit on spoken audio. Downloads base.en (~140 MB) the first time.
     /// Run with: TEST_RUNNER_RECORDER_E2E=1 xcodebuild test …
     @MainActor

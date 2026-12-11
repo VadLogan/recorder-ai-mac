@@ -196,17 +196,8 @@ private final class StreamSink: NSObject, SCStreamOutput, SCRecordingOutputDeleg
         // ponytail: assumes Float32 PCM, which is what SCStream delivers for the microphone.
         let measured = try? buffer.withAudioBufferList { list, _ -> (rms: Float, peak: Float)? in
             guard let first = list.first, let data = first.mData else { return nil }
-            let samples = data.assumingMemoryBound(to: Float.self)
-            let n = Int(first.mDataByteSize) / MemoryLayout<Float>.size
-            guard n > 0 else { return nil }
-            var sum: Float = 0
-            var peak: Float = 0
-            for i in 0..<n {
-                sum += samples[i] * samples[i]
-                peak = max(peak, abs(samples[i]))
-            }
-            // dBFS; digital silence floors at -120.
-            return (20 * log10(max(sqrt(sum / Float(n)), 1e-6)), 20 * log10(max(peak, 1e-6)))
+            return VoiceCheck.measure(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
+                                                          count: Int(first.mDataByteSize) / MemoryLayout<Float>.size))
         }
         guard let (rms, peak) = measured ?? nil else { return }
         let time = Date().timeIntervalSince(start)

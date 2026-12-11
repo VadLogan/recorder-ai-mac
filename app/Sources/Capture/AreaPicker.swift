@@ -96,7 +96,7 @@ enum AreaPicker {
                 guard !finished else { return }
                 finished = true
                 center.removeObserver(observer)
-                if outcome != nil { model.save() }
+                if outcome != nil { model.save() } else { model.guide?.discard() }
                 if let monitor { NSEvent.removeMonitor(monitor) }
                 panel.orderOut(nil)
                 continuation.resume(returning: outcome)
@@ -139,6 +139,11 @@ final class PickerModel {
     /// The label whose text box is open, and its text.
     var editing: UUID?
     var labelText = ""
+    /// The finished mark whose words Edit has open (spec 016), and the text in its box.
+    var retyping: UUID?
+    var retypeText = ""
+    /// Hands each guide mark's audio to the 006 model; set by CaptureController.
+    @ObservationIgnored var transcribe: GuideSession.Transcribe = { _ in "" }
     /// The stroke being drawn, display-local.
     var stroke: [CGPoint] = []
     @ObservationIgnored var finish: (PickOutcome?) -> Void = { _ in }
@@ -225,13 +230,15 @@ final class PickerModel {
     /// Guide starts guiding at once on what the bar has picked.
     func startGuide() {
         guard guide == nil, target != nil else { return }
-        guide = GuideSession()
+        guide = GuideSession(transcribe: transcribe)
         tool = .point
     }
 
     /// Back to Video. Marks are discarded (017 adds the leave alert).
     func stopGuide() {
+        guide?.discard()
         guide = nil
+        retyping = nil
         editing = nil
         stroke = []
     }
@@ -239,6 +246,7 @@ final class PickerModel {
     /// A click (Point, Label) or a finished stroke (Draw) inside the target, display-local.
     func place(at p: CGPoint) {
         commitLabel()
+        commitRetype()
         guard let guide, let target = currentTarget() else { return }
         switch tool {
         case .point: guide.addPoint(p, target: target)
@@ -251,6 +259,7 @@ final class PickerModel {
 
     func finishStroke() {
         defer { stroke = [] }
+        commitRetype()
         guard let guide, let target = currentTarget() else { return }
         guide.addDrawing(stroke, target: target)
     }
@@ -270,13 +279,56 @@ final class PickerModel {
     }
 
     func undo() {
-        if editing != nil { cancelLabel() } else { guide?.undo() }
+        if editing != nil { cancelLabel() } else { retyping = nil; guide?.undo() }
+    }
+
+    // MARK: Listening (spec 016)
+
+    /// Stop on the listening bot, or Esc: an open label or retype box is placed first.
+    func stopListening() {
+        commitLabel()
+        commitRetype()
+        guide?.stop()
+    }
+
+    /// Edit on a finished mark's card: its words in a box to retype, and the mark listens again to be said again.
+    func edit(_ id: UUID) {
+        commitLabel()
+        commitRetype()
+        guard let guide, let mark = guide.marks.first(where: { $0.id == id }) else { return }
+        retypeText = mark.fix
+        retyping = id
+        guide.listen(to: id)
+    }
+
+    /// ↵ in the retype box. Changed text wins over what is said; unchanged, the mark keeps listening's result.
+    func commitRetype() {
+        guard let id = retyping, let guide else { return }
+        retyping = nil
+        let text = retypeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty, text != guide.marks.first(where: { $0.id == id })?.fix {
+            guide.retype(text, of: id)
+        } else if guide.listening == id {
+            guide.stop()
+        }
+    }
+
+    /// Esc in the retype box: the words stay as they were; anything said is still heard.
+    func cancelRetype() {
+        retypeText = ""
+        commitRetype()
+    }
+
+    func delete(_ id: UUID) {
+        if retyping == id { retyping = nil }
+        guide?.remove(id)
     }
 
     /// Done or ⌃⌥R: saving is the caller's (CaptureController).
     func done() {
         guard let guide else { return }
         commitLabel()
+        commitRetype()
         finish(.guide(guide))
     }
 
@@ -291,7 +343,11 @@ final class PickerModel {
             if mods.isEmpty, char == "g" { startGuide(); return true }
             return false
         }
-        if event.keyCode == 53 { finish(nil); return true }  // Esc: cancel the guide
+        // Esc: Stop while a mark listens (016), else cancel the guide.
+        if event.keyCode == 53 {
+            if guide?.listening != nil { stopListening() } else { finish(nil) }
+            return true
+        }
         if mods == .command, char == "z" { undo(); return true }
         if mods.isEmpty, let tool = GuideTool.allCases.first(where: { $0.key == char }) { self.tool = tool; return true }
         return false
@@ -419,6 +475,9 @@ struct PickerView: View {
                 .overlay(alignment: .top) {
                     if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
                 }
+                .overlay(alignment: noticeBelow ? .bottom : .top) {
+                    if let guide = model.guide { notice(guide) }
+                }
                 .position(barPosition)
         }
         .frame(width: model.bounds.width, height: model.bounds.height)
@@ -428,6 +487,39 @@ struct PickerView: View {
         .onChange(of: model.mode) { barCenter = nil }
         .coordinateSpace(.named("picker"))
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Under the bar when there is room, else above it (clear of the window status there).
+    private var noticeBelow: Bool { barPosition.y + barSize.height / 2 + 60 < model.bounds.maxY }
+
+    /// Design 14: "Mark n saved…" after Stop; fades after 4 s or on the next mark.
+    @ViewBuilder private func notice(_ guide: GuideSession) -> some View {
+        Group {
+            if let id = guide.notice, let n = guide.number(of: id) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white)
+                        .frame(width: 22, height: 22).background(Color(red: 0x1E / 255, green: 0x7F / 255, blue: 0x45 / 255), in: Circle())
+                    Text("Mark \(n) saved. Click or draw on the next thing to show me.")
+                }
+                .font(.callout)
+                .padding(.vertical, 9).padding(.leading, 10).padding(.trailing, 14)
+                .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.3), radius: 15, y: 12)
+                .environment(\.colorScheme, .light)
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.updatesFrequently)
+                .task(id: id) {
+                    try? await Task.sleep(for: .seconds(4))
+                    guide.clearNotice(id)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: guide.notice)
+        .frame(height: 0, alignment: noticeBelow ? .top : .bottom)
+        .offset(y: noticeBelow ? 12 : (model.mode == .window ? -52 : -12))
+        .allowsHitTesting(false)
     }
 
     /// Everything outside the selection is dimmed and not recorded.

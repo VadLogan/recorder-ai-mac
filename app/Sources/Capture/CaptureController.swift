@@ -50,6 +50,12 @@ final class CaptureController {
         let wasShowing = afterRecording?.hideForRecording() ?? false
         guard let model = AreaPicker.model() else { state = .idle; return }
         picker = model
+        model.transcribe = { [installer] audio in
+            let defaults = UserDefaults.standard
+            let folder = try await installer.ensure(defaults.string(forKey: Prefs.model) ?? ModelCatalog.baseEn)
+            return try await Transcriber.transcribe(audio: audio, modelFolder: folder, language: defaults.string(forKey: Prefs.language) ?? "en")
+                .map(\.text).joined(separator: " ")
+        }
         Task {
             let outcome = await AreaPicker.pick(model)
             picker = nil
@@ -237,6 +243,8 @@ struct HUDBot: View {
     let status: RecordingStatus
     var animated = true
     var size: CGFloat = 28
+    /// Overrides the status's accessibility label (016: "Listening, mark 2").
+    var label: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -254,7 +262,7 @@ struct HUDBot: View {
         .padding(-overhang)
         .frame(width: size, height: size)
         .accessibilityElement()
-        .accessibilityLabel(status.accessibilityLabel)
+        .accessibilityLabel(label ?? status.accessibilityLabel)
     }
 
     /// The pose at time `t` in seconds; nil is the static pose.
