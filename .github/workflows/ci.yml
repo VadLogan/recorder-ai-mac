@@ -6,7 +6,7 @@ on:
 
 jobs:
   app:
-    runs-on: macos-15
+    runs-on: macos-26  # default Xcode 26.x; macos-15 defaults to Xcode 16.4, whose compiler fails on the tests (B-023)
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
