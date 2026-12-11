@@ -19,18 +19,20 @@ struct RecordingsView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(library.recordings, selection: $selection) {
-                RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
-            }
-                .safeAreaInset(edge: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
-                        Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+            // The footer sits below the list, not in a safe-area inset over it (B-022).
+            VStack(spacing: 0) {
+                List(library.recordings, selection: $selection) {
+                    RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
                 }
-                .navigationSplitViewColumnWidth(min: 260, ideal: 320)
+                Divider()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                    Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
             if let recording = library.recordings.first(where: { $0.id == selection }) {
                 RecordingDetail(recording: recording, library: library, agent: agent, isLatest: recording.id == library.ready.first?.id) {
