@@ -103,7 +103,12 @@ enum AreaPicker {
                 continuation.resume(returning: outcome)
             }
             // G, P, D, L, ⌘Z and Esc while guiding. Text fields (W/H, a label being typed) get their keys first.
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // A right-click on the panel unchecks the guide tool (B-025), except in a text field (its menu).
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown]) { event in
+                if event.type == .rightMouseDown {
+                    guard event.window === panel, !(panel.contentView?.hitTest(event.locationInWindow) is NSText) else { return event }
+                    return model.rightClick() ? nil : event
+                }
                 if NSApp.keyWindow?.firstResponder is NSText { return event }
                 return model.key(event) ? nil : event
             }
@@ -151,7 +156,8 @@ final class PickerModel {
     var focusPID: pid_t?
     /// Set while guiding. Nil is Video, the default every time the bar opens.
     var guide: GuideSession?
-    var tool = GuideTool.point
+    /// Nil: no tool (B-025), clicks on the target reach the app underneath.
+    var tool: GuideTool? = .point
     /// The label whose text box is open, and its text.
     var editing: UUID?
     var labelText = ""
@@ -370,11 +376,29 @@ final class PickerModel {
         guard let guide, let target = currentTarget() else { return }
         switch tool {
         case .point: guide.addPoint(p, target: target)
-        case .draw: break
+        case .draw, nil: break
         case .label:
             editing = guide.addLabel(p, target: target).id
             labelText = ""
         }
+    }
+
+    /// A tool's button: picks it, or unchecks it when it is the one picked (B-025).
+    func choose(_ t: GuideTool) {
+        if tool == t { uncheck() } else { tool = t }
+    }
+
+    /// Right-click while guiding (B-025): unchecks the tool. False when there is none to uncheck, so the click goes on.
+    func rightClick() -> Bool {
+        guard guide != nil, !reviewing, leaving == nil, tool != nil else { return false }
+        uncheck()
+        return true
+    }
+
+    /// An open label keeps its text, as when another mark is placed. Listening goes on.
+    private func uncheck() {
+        commitLabel()
+        tool = nil
     }
 
     func finishStroke() {
@@ -847,12 +871,13 @@ struct PickerView: View {
         HStack(spacing: 4) {
             ForEach(GuideTool.allCases, id: \.self) { tool in
                 let on = model.tool == tool
-                Button(tool.rawValue) { model.tool = tool }
+                Button(tool.rawValue) { model.choose(tool) }
                     .buttonStyle(.bordered)
                     .tint(on ? GuideStyle.orange : nil)
                     .fontWeight(on ? .semibold : .regular)
-                    .help("\(tool.rawValue) (\(String(tool.key).uppercased()))")
+                    .help(on ? "Click or right-click to turn \(tool.rawValue) off" : "\(tool.rawValue) (\(String(tool.key).uppercased()))")
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityValue(on ? "Selected" : "Not selected")
             }
         }
         Divider().frame(height: 20)
