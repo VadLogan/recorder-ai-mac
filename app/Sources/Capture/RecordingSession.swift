@@ -41,38 +41,19 @@ final class RecordingSession {
         dir = root.appendingPathComponent(".\(id).partial", isDirectory: true)
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == target.displayID }) else {
-            throw CaptureError.notFound("display")
-        }
         let displayOrigin = CGDisplayBounds(target.displayID).origin
         let globalRect = target.rect.offsetBy(dx: displayOrigin.x, dy: displayOrigin.y)
         self.globalRect = globalRect
 
-        let filter: SCContentFilter
+        let filter = try Self.filter(for: target, content: content)
         let area: () -> CGRect?
         if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
-            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
-            filter = SCContentFilter(desktopIndependentWindow: window)
             area = { Self.windowFrame(windowID) }
-        } else if target.mode == .window, !target.windowIDs.isEmpty {
-            // One visible window drawn from several (B-017): just those windows, cropped to their joint frame.
-            // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
-            let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
-            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
-            filter = SCContentFilter(display: display, including: windows)
-            area = { globalRect }
         } else {
-            // The app's own windows (HUD, frame, label) never appear in the video.
-            let ourApp = content.applications.filter { $0.processID == getpid() }
-            filter = SCContentFilter(display: display, excludingApplications: ourApp, exceptingWindows: [])
             area = { globalRect }
         }
 
-        let config = SCStreamConfiguration()
-        let frame = TokenEstimator.frameSize(for: target.rect.size)
-        config.width = Int(frame.width)
-        config.height = Int(frame.height)
-        if target.mode == .area || target.windowIDs.count > 1 { config.sourceRect = target.rect }
+        let config = Self.configuration(for: target)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.captureMicrophone = true
@@ -107,7 +88,37 @@ final class RecordingSession {
         log.info("Recording \(self.id, privacy: .public) into \(self.dir.path, privacy: .public)")
     }
 
-    private static func windowFrame(_ id: CGWindowID) -> CGRect? {
+    /// The window alone in window mode; otherwise the display without the app's own windows (HUD, frame, label, guide marks).
+    static func filter(for target: CaptureTarget, content: SCShareableContent) throws -> SCContentFilter {
+        if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
+            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
+            return SCContentFilter(desktopIndependentWindow: window)
+        }
+        guard let display = content.displays.first(where: { $0.displayID == target.displayID }) else {
+            throw CaptureError.notFound("display")
+        }
+        if target.mode == .window, !target.windowIDs.isEmpty {
+            // One visible window drawn from several (B-017): just those windows, cropped to their joint frame (`configuration`).
+            // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
+            let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
+            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
+            return SCContentFilter(display: display, including: windows)
+        }
+        let ourApp = content.applications.filter { $0.processID == getpid() }
+        return SCContentFilter(display: display, excludingApplications: ourApp, exceptingWindows: [])
+    }
+
+    /// Output size (long side ≤ 1280) and, in area mode or for a window drawn from several, the part of the display to capture.
+    static func configuration(for target: CaptureTarget) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        let frame = TokenEstimator.frameSize(for: target.rect.size)
+        config.width = Int(frame.width)
+        config.height = Int(frame.height)
+        if target.mode == .area || target.windowIDs.count > 1 { config.sourceRect = target.rect }
+        return config
+    }
+
+    static func windowFrame(_ id: CGWindowID) -> CGRect? {
         guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first,
               let dict = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: dict)
