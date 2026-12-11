@@ -119,6 +119,17 @@ function describeGuide(g: Guide, marks: Mark[]): string {
   ].join("\n");
 }
 
+type Content = ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+
+/** 023: closes the first text block with the result's size, by the manifest tokenEstimate formula: images w×h/750 + text/4. */
+export function withEstimate(content: Content, w: number, h: number): Content {
+  const chars = content.reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
+  const imgs = content.filter((c) => c.type === "image").length;
+  const n = Math.round((imgs * w * h) / 750 + chars / 4);
+  const [first, ...rest] = content as [{ type: "text"; text: string }, ...Content];
+  return [{ ...first, text: `${first.text}\n\nAbout ${n} tokens in this result (estimate).` }, ...rest];
+}
+
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 /** Status side channel the app watches: `<pid>.json` (who is connected, what it reads) and `reads.jsonl`. */
@@ -213,14 +224,19 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
     } finally {
       await status.write({ reading: null });
     }
+    const { width, height } = r.manifest.capture.frameSize;
     return {
-      content: [
-        { type: "text" as const, text: describe(r, frames.length) },
-        ...frames.flatMap((f, i) => [
-          { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
-          { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
-        ]),
-      ],
+      content: withEstimate(
+        [
+          { type: "text" as const, text: describe(r, frames.length) },
+          ...frames.flatMap((f, i) => [
+            { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
+            { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
+          ]),
+        ],
+        width,
+        height,
+      ),
     };
   }
 
@@ -263,14 +279,19 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
       if (marks?.length) checkMarks(g, marks);
       const chosen = marks?.length ? g.guide.marks.filter((m) => marks.includes(m.n)) : g.guide.marks;
       const stills = await Promise.all(chosen.map((m) => readFile(join(g.dir, m.still))));
+      const { width, height } = g.guide.target.stillSize;
       return {
-        content: [
-          { type: "text", text: describeGuide(g, chosen) },
-          ...chosen.flatMap((m, i) => [
-            { type: "text" as const, text: `Mark ${m.n} still (${m.type} at ${time(m.at)})` },
-            { type: "image" as const, data: stills[i]!.toString("base64"), mimeType: "image/jpeg" },
-          ]),
-        ],
+        content: withEstimate(
+          [
+            { type: "text" as const, text: describeGuide(g, chosen) },
+            ...chosen.flatMap((m, i) => [
+              { type: "text" as const, text: `Mark ${m.n} still (${m.type} at ${time(m.at)})` },
+              { type: "image" as const, data: stills[i]!.toString("base64"), mimeType: "image/jpeg" },
+            ]),
+          ],
+          width,
+          height,
+        ),
       };
     },
   );

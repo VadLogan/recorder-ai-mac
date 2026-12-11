@@ -59,7 +59,7 @@ test("get_recording without id returns the latest with transcript, clicks and al
   expect(lines[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en");
   expect(lines[2]).toBe(`id ${ID}, recorded 2026-12-05T14:12:00Z`);
   expect(lines.some((l: string) => l.startsWith("# "))).toBe(false);
-  expect(head).not.toMatch(/tokens/);
+  expect(lines.slice(0, 3).join("\n")).not.toMatch(/tokens/);
   expect(head).toContain("[00:04.0–00:09.5] I type a password that is too short and click Create account.");
   expect(head).toContain("[00:08.9] left at (380, 310)");
   expect(head).toContain("All 4 frames follow.");
@@ -77,6 +77,20 @@ test("get_recording caps frames and says how many were left out", async () => {
   const r = await (await connect(await rootWithFixture(45))).callTool({ name: "get_recording", arguments: { id: ID } });
   expect(images(r)).toHaveLength(MAX_FRAMES);
   expect(texts(r)[0]).toContain(`Showing ${MAX_FRAMES} of 45 frames, evenly spaced; ${45 - MAX_FRAMES} left out.`);
+});
+
+// 023: the first block ends with the result's estimated size; frames are 760×560 px in the fixture.
+const estimateOf = (r: any) => Number(/\n\nAbout (\d+) tokens in this result \(estimate\)\.$/.exec(texts(r)[0])?.[1]);
+const expected = (r: any, w: number, h: number) =>
+  Math.round((images(r).length * w * h) / 750 + texts(r).join("").replace(/\n\nAbout \d+ tokens in this result \(estimate\)\./, "").length / 4);
+
+test("get_recording ends its first block with the estimate for all frames, and for frames left out", async () => {
+  const all = await (await connect(await rootWithFixture())).callTool({ name: "get_recording", arguments: {} });
+  expect(estimateOf(all)).toBe(expected(all, 760, 560));
+  const capped = await (await connect(await rootWithFixture(45))).callTool({ name: "get_recording", arguments: { id: ID } });
+  expect(estimateOf(capped)).toBe(expected(capped, 760, 560));
+  expect(estimateOf(capped)).toBeGreaterThan(Math.round((MAX_FRAMES * 760 * 560) / 750));
+  expect(estimateOf(capped)).toBeLessThan(Math.round((45 * 760 * 560) / 750));
 });
 
 const rec = (o: any = {}) =>

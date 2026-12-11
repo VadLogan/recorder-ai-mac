@@ -89,6 +89,19 @@ test("get_guide by id with chosen marks shows only those", async () => {
   expect(images(r)).toHaveLength(1);
 });
 
+test("get_guide ends its first block with the estimate of the marks it returns (023)", async () => {
+  const root = await library();
+  const est = (r: any) => Number(/\n\nAbout (\d+) tokens in this result \(estimate\)\.$/.exec(texts(r)[0])?.[1]);
+  const exp = (r: any) =>
+    Math.round((images(r).length * 760 * 560) / 750 + texts(r).join("").replace(/\n\nAbout \d+ tokens in this result \(estimate\)\./, "").length / 4);
+  const all = await call(root, "get_guide");
+  const one = await call(root, "get_guide", { marks: [2] });
+  expect(est(all)).toBe(exp(all));
+  expect(est(one)).toBe(exp(one));
+  expect(est(one)).toBeLessThan(est(all));
+  expect(texts(await call(root, "get_guide", { marks: [5] }))[0]).not.toContain("tokens");
+});
+
 test("get_guide falls back to typed, then said, for the fix", async () => {
   const root = await library();
   const file = join(root, GUIDE, "guide.json");
