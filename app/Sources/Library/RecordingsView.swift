@@ -18,15 +18,36 @@ struct RecordingsView: View {
     @State private var selection: String?
 
     var body: some View {
+        @Bindable var library = library
         NavigationSplitView {
-            // The footer sits below the list, not in a safe-area inset over it (B-022).
+            // 018: Videos | Guides on top. The footer sits below the list, not in a safe-area inset over it (B-022).
             VStack(spacing: 0) {
-                List(library.recordings, selection: $selection) {
-                    RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+                Picker("Show", selection: $library.showingGuides) {
+                    Text("Videos").tag(false)
+                    Text("Guides").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                Group {
+                    if library.showingGuides {
+                        // Choosing a guide opens it in its window (017).
+                        List(library.guides, selection: $selection) { guide in
+                            GuideRow(guide: guide).tag(guide.id)
+                                .simultaneousGesture(TapGesture().onEnded { library.openGuide(guide.id) })
+                        }
+                    } else {
+                        List(library.recordings, selection: $selection) {
+                            RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+                        }
+                    }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                    if library.showingGuides {
+                        Text("\(library.guides.count) guides · \(library.guides.reduce(0) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file)))")
+                    } else {
+                        Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                    }
                     Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,11 +55,16 @@ struct RecordingsView: View {
             }
             .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
-            if let recording = library.recordings.first(where: { $0.id == selection }) {
+            if !library.showingGuides, let recording = library.recordings.first(where: { $0.id == selection }) {
                 RecordingDetail(recording: recording, library: library, agent: agent, isLatest: recording.id == library.ready.first?.id) {
                     selection = nil
                 }
                 .id(recording.id)
+            } else if library.showingGuides, let guide = library.guides.first(where: { $0.id == selection }) {
+                GuideDetail(guide: guide, library: library)
+            } else if library.showingGuides {
+                ContentUnavailableView("No guide selected", systemImage: "hand.point.up.left",
+                                       description: Text("Guides appear here after you make one."))
             } else {
                 ContentUnavailableView("No recording selected", systemImage: "record.circle",
                                        description: Text("Recordings appear here after you stop one."))
@@ -47,10 +73,55 @@ struct RecordingsView: View {
         .frame(minWidth: 900, minHeight: 600)
         .toolbar { ToolbarItem(placement: .primaryAction) { AgentPill(state: agent.state) } }
         .onAppear {
-            selection = library.selectedID ?? selection ?? library.recordings.first?.id
+            pick(library.selectedID ?? selection)
             NSApp.activate()
         }
-        .onChange(of: library.selectedID) { _, id in if let id { selection = id } }
+        .onChange(of: library.selectedID) { _, id in if let id { pick(id) } }
+        .onChange(of: library.showingGuides) { _, _ in pick(library.selectedID ?? selection) }
+    }
+
+    /// Selects `id` if the current filter lists it, else keeps the selection if listed, else the first row.
+    private func pick(_ id: String?) {
+        let ids = library.showingGuides ? library.guides.map(\.id) : library.recordings.map(\.id)
+        selection = [id, selection].compactMap { $0 }.first(where: ids.contains) ?? ids.first
+    }
+}
+
+/// 018: a guide row with its progress, in words and an icon.
+struct GuideRow: View {
+    let guide: GuideItem
+
+    var body: some View {
+        let state = guide.state
+        VStack(alignment: .leading, spacing: 3) {
+            Text(guide.title).lineLimit(2)
+            HStack(spacing: 8) {
+                Text(RecordingRow.date(guide.package.manifest.createdAt))
+                Label(state.text, systemImage: state.symbol)
+                    .foregroundStyle(state == .done ? .green : .secondary)
+                Spacer()
+                Text(guide.sizeBytes.formatted(.byteCount(style: .file)))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+/// A guide opens in the after-recording window (017); this page says so and opens it again.
+private struct GuideDetail: View {
+    let guide: GuideItem
+    let library: Library
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(guide.title, systemImage: "hand.point.up.left")
+        } description: {
+            Text("\(RecordingRow.date(guide.package.manifest.createdAt)) · \(guide.marks.count) marks · \(guide.state.text)")
+        } actions: {
+            Button("Open Guide") { library.openGuide(guide.id) }.buttonStyle(.borderedProminent)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([guide.url]) }
+        }
     }
 }
 

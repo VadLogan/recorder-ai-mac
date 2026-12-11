@@ -56,15 +56,19 @@ enum PackageWriter {
 
     /// First transcript phrase, cut to 60 characters at a word boundary.
     static func title(from transcript: [TranscriptSegment], createdAt: Date) -> String {
-        let text = (transcript.first?.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        title(transcript.first?.text ?? "", fallback: "Recording, \(createdAt.formatted(date: .abbreviated, time: .shortened))")
+    }
+
+    /// `text` cut to 60 characters at a word boundary, capitalised; `fallback` when nothing is left.
+    static func title(_ text: String, fallback: String) -> String {
+        let text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var title = text
         if title.count > 60 {
             let cut = String(title.prefix(60))
             title = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? cut
         }
         title = title.trimmingCharacters(in: CharacterSet(charactersIn: " .,;:!?…-—"))
-        return title.isEmpty ? "Recording, \(createdAt.formatted(date: .abbreviated, time: .shortened))"
-                             : title.prefix(1).uppercased() + title.dropFirst()
+        return title.isEmpty ? fallback : title.prefix(1).uppercased() + title.dropFirst()
     }
 
     private static func readJSON<T: Decodable>(_ dir: URL, _ name: String) throws -> T {
@@ -75,6 +79,6 @@ enum PackageWriter {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(value).write(to: dir.appendingPathComponent("\(name).json"))
+        try encoder.encode(value).write(to: dir.appendingPathComponent("\(name).json"), options: .atomic)
     }
 }

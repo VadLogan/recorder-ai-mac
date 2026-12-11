@@ -19,6 +19,18 @@ struct VoiceCheck: Sendable {
     static let recovery = 3.0
     static let grace = 3.0
 
+    /// RMS and peak in dBFS of one buffer of Float32 samples; digital silence floors at -120. Nil when empty.
+    static func measure(_ samples: UnsafeBufferPointer<Float>) -> (rms: Float, peak: Float)? {
+        guard !samples.isEmpty else { return nil }
+        var sum: Float = 0
+        var peak: Float = 0
+        for s in samples {
+            sum += s * s
+            peak = max(peak, abs(s))
+        }
+        return (20 * log10(max(sqrt(sum / Float(samples.count)), 1e-6)), 20 * log10(max(peak, 1e-6)))
+    }
+
     private var buffers: [(time: Double, rms: Float, peak: Float)] = []
     private var firstTime: Double?
     private var silentSince: Double?

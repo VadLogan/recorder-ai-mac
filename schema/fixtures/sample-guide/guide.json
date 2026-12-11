@@ -1,0 +1,47 @@
+{
+  "target": {
+    "mode": "window",
+    "app": "Safari",
+    "size": {
+      "width": 760,
+      "height": 560
+    },
+    "stillSize": {
+      "width": 760,
+      "height": 560
+    }
+  },
+  "marks": [
+    {
+      "n": 1,
+      "type": "click",
+      "at": 2.1,
+      "point": {
+        "x": 380,
+        "y": 310
+      },
+      "element": {
+        "role": "button",
+        "label": "Create account"
+      },
+      "still": "stills/1.jpg",
+      "said": "Make the Create account button blue.",
+      "fix": "Make the Create account button blue."
+    },
+    {
+      "n": 2,
+      "type": "drawing",
+      "at": 6.4,
+      "bounds": {
+        "x": 210,
+        "y": 384,
+        "width": 200,
+        "height": 36
+      },
+      "path": "strokes/2.json",
+      "still": "stills/2.jpg",
+      "said": "This should say password must be at least 8 characters, under the password field.",
+      "fix": "Replace this text with \"Password must be at least 8 characters\" and show it under the password field."
+    }
+  ]
+}

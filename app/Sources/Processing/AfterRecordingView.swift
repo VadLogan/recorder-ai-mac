@@ -5,11 +5,15 @@ import SwiftUI
 /// and left out of screen capture.
 final class AfterRecordingWindow: NSWindow {
     private(set) var job: ProcessingJob?
+    /// The guide shown instead of a recording (017).
+    private(set) var guide: GuideJob?
     private(set) var player = PlayerModel()
     private let library: Library
     private let agent: AgentMonitor
     private let recordNext: () -> Void
     private let showRecordings: (String) -> Void
+    /// Opens the Recordings window on Guides with this guide selected.
+    var showGuides: (String) -> Void = { _ in }
     private let host = NSHostingController(rootView: AnyView(EmptyView()))
 
     init(library: Library, agent: AgentMonitor, recordNext: @escaping () -> Void, showRecordings: @escaping (String) -> Void) {
@@ -43,6 +47,7 @@ final class AfterRecordingWindow: NSWindow {
     /// Shows `job`, replacing whatever the window showed before. The previous job keeps processing.
     func show(_ job: ProcessingJob) {
         if job !== self.job {
+            guide = nil
             player.unload()
             player = PlayerModel()
             player.load(job.folder.appendingPathComponent("video.mp4"))
@@ -54,6 +59,24 @@ final class AfterRecordingWindow: NSWindow {
             )
             .id(ObjectIdentifier(job)))
         }
+        bringForward()
+    }
+
+    /// Shows a guide (017): same window, stills in place of the video. A recording still processing keeps going.
+    func show(_ guide: GuideJob) {
+        if guide !== self.guide {
+            if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
+            player.unload()
+            player = PlayerModel()
+            job = nil
+            self.guide = guide
+            host.rootView = AnyView(GuideReadyView(job: guide, library: library, showGuides: { [weak self] in self?.showGuides($0) })
+                .id(ObjectIdentifier(guide)))
+        }
+        bringForward()
+    }
+
+    private func bringForward() {
         if !isVisible { center() }
         makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -539,18 +562,29 @@ private struct SectionToggle: View {
 }
 
 struct StepsCard: View {
-    let job: ProcessingJob
+    let rows: [Row]
+    let header: String
+    let failed: Bool
 
     enum Phase: Equatable { case done, current, pending, failed }
     struct Row: Equatable { var title, detail: String; var state: Phase }
 
+    init(rows: [Row], header: String, failed: Bool) {
+        self.rows = rows
+        self.header = header
+        self.failed = failed
+    }
+
+    init(job: ProcessingJob) {
+        self.init(rows: Self.rows(job), header: Self.header(job), failed: job.error != nil)
+    }
+
     var body: some View {
-        let rows = Self.rows(job)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Getting it ready for Claude").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Text(Self.header(job)).font(.system(size: 12)).foregroundStyle(job.error != nil ? Palette.red : Palette.secondary)
+                Text(header).font(.system(size: 12)).foregroundStyle(failed ? Palette.red : Palette.secondary)
             }
             ForEach(rows, id: \.title) { row in
                 HStack(alignment: .top, spacing: 12) {
@@ -603,17 +637,20 @@ struct StepsCard: View {
     }
 
     static func rows(_ job: ProcessingJob) -> [Row] {
-        let at = current(job)
         let words = job.transcript.map(AfterRecordingView.words)
-        let defs: [(String, String, String)] = [
+        return rows([
             ("Video saved", "", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
             ("Picking key frames", "One around each click", "\(job.frames?.count ?? 0) frames around your clicks"),
             ("Transcribing voice", "On-device speech recognition", "\(words ?? 0) words"),
             ("Packaging for the agent", "Transcript, frames and click log", "Available to the recorder MCP server"),
-        ]
-        return defs.enumerated().map { i, d in
+        ], at: current(job), error: job.error)
+    }
+
+    /// (title, detail while pending or running, detail once done) per step; `at` is the running or failed step.
+    static func rows(_ defs: [(String, String, String)], at: Int, error: String?) -> [Row] {
+        defs.enumerated().map { i, d in
             if i < at { return Row(title: d.0, detail: d.2, state: .done) }
-            if i == at, let error = job.error { return Row(title: d.0, detail: error, state: .failed) }
+            if i == at, let error { return Row(title: d.0, detail: error, state: .failed) }
             return Row(title: d.0, detail: d.1, state: i == at ? .current : .pending)
         }
     }

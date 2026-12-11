@@ -60,16 +60,26 @@ final class KeyPanel: NSPanel {
     }
 }
 
+/// What the capture bar ended with: record a video of the target, or a finished guide (spec 015).
+enum PickOutcome {
+    case record(CaptureTarget)
+    case guide(GuideSession)
+}
+
 /// Canvas row 3. Opens on the screen under the pointer.
 // ponytail: one screen per pick (the one under the pointer); a panel per display if multi-monitor picking matters.
 @MainActor
 enum AreaPicker {
-    static func pick() async -> CaptureTarget? {
+    static func model() -> PickerModel? {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return nil }
         // The app the user was in, read before we take focus (B-019).
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let model = PickerModel(screen: screen, focusPID: front == getpid() ? nil : front)
+        return PickerModel(screen: screen, focusPID: front == getpid() ? nil : front)
+    }
+
+    /// Nil when cancelled (Cancel, Esc, or Esc while guiding).
+    static func pick(_ model: PickerModel) async -> PickOutcome? {
         let center = NSWorkspace.shared.notificationCenter
         let observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
@@ -77,21 +87,52 @@ enum AreaPicker {
         }
 
         return await withCheckedContinuation { continuation in
-            let panel = KeyPanel(frame: screen.frame, level: .screenSaver)
+            let panel = KeyPanel(frame: NSScreen.with(displayID: model.displayID)?.frame ?? .zero, level: .screenSaver)
+            // Never in a still or a video: guide marks, toolbar and label boxes live in this panel.
+            panel.sharingType = .none
+            var monitor: Any?
             var finished = false
-            let finish: (CaptureTarget?) -> Void = { target in
+            model.finish = { outcome in
                 guard !finished else { return }
                 finished = true
                 center.removeObserver(observer)
-                if target != nil { model.save() }
+                model.endTargetWatch()
+                if outcome != nil { model.save() } else { model.guide?.discard() }
+                if let monitor { NSEvent.removeMonitor(monitor) }
                 panel.orderOut(nil)
-                continuation.resume(returning: target)
+                continuation.resume(returning: outcome)
             }
-            panel.contentView = NSHostingView(rootView: PickerView(model: model, finish: finish))
+            // G, P, D, L, ⌘Z and Esc while guiding. Text fields (W/H, a label being typed) get their keys first.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if NSApp.keyWindow?.firstResponder is NSText { return event }
+                return model.key(event) ? nil : event
+            }
+            panel.contentView = NSHostingView(rootView: PickerView(model: model))
             NSApp.activate()
             panel.makeKeyAndOrderFront(nil)
         }
     }
+}
+
+/// Ways of leaving a guide (spec 017). Done and ⌃⌥R are not leaving: they go to Review.
+enum GuideLeave: Equatable {
+    case video, cancel, quit, targetClosed
+
+    /// The alert's line under the title.
+    var reason: String {
+        switch self {
+        case .video: "Switching to Video discards it unless you save it first."
+        case .cancel: "Closing discards it unless you save it first."
+        case .quit: "Quitting Recorder discards it unless you save it first."
+        case .targetClosed: "The window you were guiding closed. Leaving discards the guide unless you save it first."
+        }
+    }
+}
+
+/// Guide tools (spec 015), keys P, D, L.
+enum GuideTool: String, CaseIterable {
+    case point = "Point", draw = "Draw", label = "Label"
+    var key: Character { Character(rawValue.prefix(1).lowercased()) }
 }
 
 @Observable @MainActor
@@ -108,6 +149,31 @@ final class PickerModel {
     var picked: Picked?
     /// The app the user is working in (B-019): App window mode records its window. Nil = whichever window is on top.
     var focusPID: pid_t?
+    /// Set while guiding. Nil is Video, the default every time the bar opens.
+    var guide: GuideSession?
+    var tool = GuideTool.point
+    /// The label whose text box is open, and its text.
+    var editing: UUID?
+    var labelText = ""
+    /// The finished mark whose words Edit has open (spec 016), and the text in its box.
+    var retyping: UUID?
+    var retypeText = ""
+    /// Hands each guide mark's audio to the 006 model; set by CaptureController.
+    @ObservationIgnored var transcribe: GuideSession.Transcribe = { _ in "" }
+    /// Spec 017: the leave alert is open, for this way of leaving.
+    var leaving: GuideLeave?
+    /// Spec 017: the review panel is open (after Done).
+    var reviewing = false
+    /// Words edited in the review panel, by mark, applied on Save.
+    var reviewText: [UUID: String] = [:]
+    /// "Save guide, then switch": writes the guide while the bar goes on. Set by CaptureController.
+    @ObservationIgnored var saveGuide: (GuideSession) -> Task<Void, Never> = { _ in Task {} }
+    /// Leaves the app; a test replaces it.
+    @ObservationIgnored var terminate: () -> Void = { NSApp.terminate(nil) }
+    @ObservationIgnored private var targetWatch: Timer?
+    /// The stroke being drawn, display-local.
+    var stroke: [CGPoint] = []
+    @ObservationIgnored var finish: (PickOutcome?) -> Void = { _ in }
 
     typealias Picked = (ids: [CGWindowID], pid: pid_t, rect: CGRect)
 
@@ -184,6 +250,244 @@ final class PickerModel {
         guard mode == .window else { return CaptureTarget(mode: mode, displayID: displayID, rect: selection) }
         return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowIDs: picked?.ids ?? [],
                              appName: app?.localizedName)
+    }
+
+    // MARK: Guide (spec 015)
+
+    /// Guide starts guiding at once on what the bar has picked.
+    func startGuide(_ session: GuideSession? = nil) {
+        guard guide == nil, target != nil else { return }
+        guide = session ?? GuideSession(transcribe: transcribe)
+        tool = .point
+        targetWatch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchTarget() }
+        }
+    }
+
+    func endTargetWatch() {
+        targetWatch?.invalidate()
+        targetWatch = nil
+    }
+
+    /// Back to Video; the marks are dropped. Use `leave(.video)` to ask first.
+    func stopGuide() {
+        endTargetWatch()
+        guide?.discard()
+        guide = nil
+        retyping = nil
+        editing = nil
+        leaving = nil
+        reviewing = false
+        reviewText = [:]
+        stroke = []
+    }
+
+    // MARK: Leaving and review (spec 017)
+
+    /// At least one mark not saved yet.
+    var hasDraft: Bool { !(guide?.marks.isEmpty ?? true) }
+
+    /// Switching to Video, Esc, Cancel, quitting or the target window closing. With a draft the alert asks first and the
+    /// microphone stops (the listening mark keeps what was said before), so the question isn't in the words.
+    func leave(_ how: GuideLeave) {
+        guard guide != nil, leaving == nil else { return }
+        commitLabel()
+        commitRetype()
+        guard hasDraft, let guide else { return close(how) }
+        guide.stop()
+        if let id = guide.notice { guide.clearNotice(id) }  // no "next mark" hint under the alert
+        leaving = how
+    }
+
+    /// The alert's default (↵, Esc).
+    func keepGuiding() { leaving = nil }
+
+    func discardAndLeave() {
+        guard let how = leaving else { return }
+        close(how)
+    }
+
+    /// Saved in the background (CaptureController shows it once the bar closes), then leaves.
+    func saveAndLeave() {
+        guard let how = leaving, let guide else { return }
+        applyReviewText()
+        self.guide = nil
+        let saving = saveGuide(guide)
+        if how == .quit {
+            Task { await saving.value; terminate() }
+        } else {
+            close(how)
+        }
+    }
+
+    private func close(_ how: GuideLeave) {
+        switch how {
+        case .video, .targetClosed: stopGuide()
+        case .cancel: finish(nil)
+        case .quit: stopGuide(); terminate()
+        }
+    }
+
+    /// The window being guided is gone (closed, or its app quit): that is leaving too.
+    func watchTarget(_ list: [[String: Any]] = PickerModel.windowList()) {
+        guard guide != nil, leaving == nil, mode == .window, let p = picked else { return }
+        guard Self.resolve(ids: p.ids, pid: p.pid, list, ownPID: getpid(), display: displayRect) == nil else { return }
+        picked = nil
+        leave(.targetClosed)
+    }
+
+    /// Review's Save: the edited words win, then the guide is saved (CaptureController opens the Ready window).
+    func saveReview() {
+        guard let guide, !guide.marks.isEmpty else { return }
+        applyReviewText()
+        finish(.guide(guide))
+    }
+
+    /// Review's Add more marks: back to guiding, nothing lost.
+    func addMoreMarks() {
+        applyReviewText()
+        reviewing = false
+    }
+
+    /// Review's Discard, after its confirmation.
+    func discardReview() { finish(nil) }
+
+    func reviewText(of mark: GuideSession.Mark) -> String { reviewText[mark.id] ?? mark.fix }
+
+    private func applyReviewText() {
+        guard let guide else { return }
+        for (id, text) in reviewText {
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, text != guide.marks.first(where: { $0.id == id })?.fix { guide.retype(text, of: id) }
+        }
+        reviewText = [:]
+    }
+
+    /// A click (Point, Label) or a finished stroke (Draw) inside the target, display-local.
+    func place(at p: CGPoint) {
+        commitLabel()
+        commitRetype()
+        guard let guide, let target = currentTarget() else { return }
+        switch tool {
+        case .point: guide.addPoint(p, target: target)
+        case .draw: break
+        case .label:
+            editing = guide.addLabel(p, target: target).id
+            labelText = ""
+        }
+    }
+
+    func finishStroke() {
+        defer { stroke = [] }
+        commitRetype()
+        guard let guide, let target = currentTarget() else { return }
+        guide.addDrawing(stroke, target: target)
+    }
+
+    /// ↵: the label keeps its text. An empty label is dropped.
+    func commitLabel() {
+        guard let id = editing, let guide else { return }
+        let text = labelText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { guide.remove(id) } else { guide.setText(text, of: id) }
+        editing = nil
+    }
+
+    /// Esc while typing: the label's mark goes.
+    func cancelLabel() {
+        if let id = editing { guide?.remove(id) }
+        editing = nil
+    }
+
+    func undo() {
+        if editing != nil { cancelLabel() } else { retyping = nil; guide?.undo() }
+    }
+
+    // MARK: Listening (spec 016)
+
+    /// Stop on the listening bot, or Esc: an open label or retype box is placed first.
+    func stopListening() {
+        commitLabel()
+        commitRetype()
+        guide?.stop()
+    }
+
+    /// Edit on a finished mark's card: its words in a box to retype, and the mark listens again to be said again.
+    func edit(_ id: UUID) {
+        commitLabel()
+        commitRetype()
+        guard let guide, let mark = guide.marks.first(where: { $0.id == id }) else { return }
+        retypeText = mark.fix
+        retyping = id
+        guide.listen(to: id)
+    }
+
+    /// ↵ in the retype box. Changed text wins over what is said; unchanged, the mark keeps listening's result.
+    func commitRetype() {
+        guard let id = retyping, let guide else { return }
+        retyping = nil
+        let text = retypeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty, text != guide.marks.first(where: { $0.id == id })?.fix {
+            guide.retype(text, of: id)
+        } else if guide.listening == id {
+            guide.stop()
+        }
+    }
+
+    /// Esc in the retype box: the words stay as they were; anything said is still heard.
+    func cancelRetype() {
+        retypeText = ""
+        commitRetype()
+    }
+
+    func delete(_ id: UUID) {
+        if retyping == id { retyping = nil }
+        guide?.remove(id)
+    }
+
+    /// Done or ⌃⌥R: the microphone stops and the review panel opens (017). Saving is Review's.
+    func done() {
+        guard let guide, leaving == nil else { return }
+        commitLabel()
+        commitRetype()
+        guide.stop()
+        reviewing = true
+    }
+
+    /// The global hot key while the bar is open: Done when guiding, nothing otherwise (as before 015).
+    func hotKey() { if guide != nil, !reviewing { done() } }
+
+    /// Keys the panel handles itself; true when used.
+    func key(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        let char = event.charactersIgnoringModifiers?.lowercased().first
+        guard guide != nil else {
+            if mods.isEmpty, char == "g" { startGuide(); return true }
+            return false
+        }
+        // The leave alert: ↵ and Esc keep guiding; nothing else reaches the guide underneath.
+        if leaving != nil {
+            if event.keyCode == 53 || event.keyCode == 36 || event.keyCode == 76 { keepGuiding() }
+            return true
+        }
+        // Review: Esc goes back to the marks; the tools are off.
+        if reviewing {
+            if event.keyCode == 53 { addMoreMarks(); return true }
+            return false
+        }
+        // Esc: Stop while a mark listens (016), else leave the guide (017 asks first if there is a draft).
+        if event.keyCode == 53 {
+            if guide?.listening != nil { stopListening() } else { leave(.cancel) }
+            return true
+        }
+        if mods == .command, char == "z" { undo(); return true }
+        if mods.isEmpty, let tool = GuideTool.allCases.first(where: { $0.key == char }) { self.tool = tool; return true }
+        return false
+    }
+
+    /// The target now; the picked windows are read again in case they moved or closed (B-017, B-019 `resolvePick`).
+    private func currentTarget() -> CaptureTarget? {
+        resolvePick()
+        return target
     }
 
     private var displayRect: CGRect { CGRect(origin: displayOrigin, size: bounds.size) }
@@ -264,7 +568,6 @@ final class PickerModel {
 
 struct PickerView: View {
     @Bindable var model: PickerModel
-    let finish: (CaptureTarget?) -> Void
     @State private var dragStart: CGRect?
     /// Capture bar centre while dragging this time; otherwise the saved spot, else bottom-centre.
     @State private var barCenter: CGPoint?
@@ -294,18 +597,35 @@ struct PickerView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             dim
-            switch model.mode {
-            case .area: areaFrame
-            case .window: windowLayer
-            case .screen: EmptyView()
+            if model.mode == .window { windowLayer }
+            if let guide = model.guide, let r = model.selection {
+                GuideMarksLayer(model: model, guide: guide, target: r)
+                    .allowsHitTesting(!model.reviewing && model.leaving == nil)
             }
+            if model.mode == .area { areaFrame.allowsHitTesting(!model.reviewing) }
             // Which app's window is picked (or why none is), just above the bar so it moves with it (B-019).
-            captureBar
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
-                .overlay(alignment: .top) {
-                    if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
-                }
-                .position(barPosition)
+            if !model.reviewing {
+                captureBar
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
+                    .overlay(alignment: .top) {
+                        if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
+                    }
+                    .overlay(alignment: noticeBelow ? .bottom : .top) {
+                        if let guide = model.guide { notice(guide) }
+                    }
+                    .position(barPosition)
+            }
+            // 017: review after Done, and the leave alert over everything.
+            if let guide = model.guide, model.reviewing {
+                let f = reviewFrame(model.selection ?? model.bounds)
+                ReviewPanel(model: model, guide: guide).frame(width: f.width, height: f.height).position(x: f.midX, y: f.midY)
+            }
+            if let guide = model.guide, let how = model.leaving {
+                let r = model.selection ?? model.bounds
+                Color.black.opacity(0.35).allowsHitTesting(true)
+                LeaveAlert(model: model, guide: guide, how: how)
+                    .position(x: min(max(r.midX, 170), model.bounds.maxX - 170), y: min(max(r.midY, 220), model.bounds.maxY - 220))
+            }
         }
         .frame(width: model.bounds.width, height: model.bounds.height)
         // A drag lasts until the picked window or the mode changes (B-021).
@@ -316,21 +636,63 @@ struct PickerView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    /// The review panel: inside the target's right edge when it is wide, else beside it, always on this screen.
+    private func reviewFrame(_ r: CGRect) -> CGRect {
+        let w: CGFloat = 320
+        let h = min(max(r.height - 32, 380), model.bounds.height - 40)
+        let x = min(max(r.width >= 2 * w ? r.maxX - 16 - w : r.maxX + 16, 20), model.bounds.maxX - 20 - w)
+        let y = min(max(r.minY + 16, 20), model.bounds.maxY - 20 - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Under the bar when there is room, else above it (clear of the window status there).
+    private var noticeBelow: Bool { barPosition.y + barSize.height / 2 + 60 < model.bounds.maxY }
+
+    /// Design 14: "Mark n saved…" after Stop; fades after 4 s or on the next mark.
+    @ViewBuilder private func notice(_ guide: GuideSession) -> some View {
+        Group {
+            if let id = guide.notice, let n = guide.number(of: id) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white)
+                        .frame(width: 22, height: 22).background(Color(red: 0x1E / 255, green: 0x7F / 255, blue: 0x45 / 255), in: Circle())
+                    Text("Mark \(n) saved. Click or draw on the next thing to show me.")
+                }
+                .font(.callout)
+                .padding(.vertical, 9).padding(.leading, 10).padding(.trailing, 14)
+                .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.3), radius: 15, y: 12)
+                .environment(\.colorScheme, .light)
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.updatesFrequently)
+                .task(id: id) {
+                    try? await Task.sleep(for: .seconds(4))
+                    guide.clearNotice(id)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: guide.notice)
+        .frame(height: 0, alignment: noticeBelow ? .top : .bottom)
+        .offset(y: noticeBelow ? 12 : (model.mode == .window ? -52 : -12))
+        .allowsHitTesting(false)
+    }
+
     /// Everything outside the selection is dimmed and not recorded.
     private var dim: some View {
-        let hole = model.mode == .window ? (model.picked ?? model.hover)?.rect : model.selection
+        let hole = model.mode == .window && model.guide == nil ? (model.picked ?? model.hover)?.rect : model.selection
         return Path { p in
             p.addRect(model.bounds)
             if let hole { p.addRect(hole) }
         }
-        .fill(.black.opacity(model.mode == .screen ? 0.15 : 0.5), style: FillStyle(eoFill: true))
+        .fill(.black.opacity(model.mode == .screen ? 0.15 : model.guide != nil ? 0.42 : 0.5), style: FillStyle(eoFill: true))
         .allowsHitTesting(false)
     }
 
     private var areaFrame: some View {
         let r = model.rect
         return ZStack(alignment: .topLeading) {
-            Rectangle().strokeBorder(.white, lineWidth: 2)
+            Rectangle().strokeBorder(model.guide == nil ? .white : GuideStyle.blue, lineWidth: 2)
                 .frame(width: r.width, height: r.height)
                 .offset(x: r.minX, y: r.minY)
                 .allowsHitTesting(false)
@@ -405,7 +767,10 @@ struct PickerView: View {
                 .onContinuousHover { phase in
                     if case .active(let p) = phase { model.hover = model.window(at: p) } else { model.hover = nil }
                 }
-                .onTapGesture(coordinateSpace: .local) { p in model.picked = model.window(at: p) }
+                .onTapGesture(coordinateSpace: .local) { p in
+                    // While guiding a click on the desktop keeps the current window (clicks on it place marks instead).
+                    if let w = model.window(at: p) { model.picked = w } else if model.guide == nil { model.picked = nil }
+                }
             // Another window under the pointer: clicking it overrides the focused app's pick.
             if let h = model.hover, h.ids != model.picked?.ids {
                 Rectangle().strokeBorder(.white.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
@@ -413,7 +778,8 @@ struct PickerView: View {
                     .offset(x: h.rect.minX, y: h.rect.minY)
                     .allowsHitTesting(false)
             }
-            if let w = model.picked {
+            // While guiding, GuideMarksLayer outlines the target in blue.
+            if let w = model.picked, model.guide == nil {
                 Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
                     .frame(width: w.rect.width, height: w.rect.height)
                     .offset(x: w.rect.minX, y: w.rect.minY)
@@ -440,8 +806,67 @@ struct PickerView: View {
     }
 
     private var captureBar: some View {
+        HStack(spacing: 14) {
+            Picker("Video or Guide", selection: Binding(get: { model.guide != nil },
+                                                        set: { $0 ? model.startGuide() : model.leave(.video) })) {
+                Text("Video").tag(false)
+                Text("Guide").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help("Video records the screen. Guide (G): point at things and say what to change, one still per mark.")
+            Divider().frame(height: 20)
+            if let guide = model.guide { guideControls(guide) } else { videoControls }
+        }
+        .padding(10)
+        // Drag by the bar's background; the controls keep their own clicks.
+        // Light bar on the dark dim: the dark one vanished against a dark Dock.
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.965).opacity(0.97))
+            .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
+            .pointerStyle(model.mode == .area ? nil : barDragStart == nil ? .grabIdle : .grabActive)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
+                .onChanged { v in
+                    let start = barDragStart ?? barPosition
+                    barDragStart = start
+                    barCenter = clampBar(CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height))
+                }
+                .onEnded { _ in
+                    barDragStart = nil
+                    if model.mode == .screen, let barCenter { savedBar = NSStringFromPoint(barCenter) }
+                }, including: model.mode == .area ? .subviews : .all))
+        .environment(\.colorScheme, .light)
+        .fixedSize()
+    }
+
+    /// The guide toolbar (design 03): target, tools, token count, Done. No timer. Placed like the capture bar (B-020, B-021).
+    @ViewBuilder private func guideControls(_ guide: GuideSession) -> some View {
+        Picker("What to show", selection: $model.mode) {
+            ForEach([Manifest.Capture.Mode.area, .window, .screen], id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        Divider().frame(height: 20)
+        HStack(spacing: 4) {
+            ForEach(GuideTool.allCases, id: \.self) { tool in
+                let on = model.tool == tool
+                Button(tool.rawValue) { model.tool = tool }
+                    .buttonStyle(.bordered)
+                    .tint(on ? GuideStyle.orange : nil)
+                    .fontWeight(on ? .semibold : .regular)
+                    .help("\(tool.rawValue) (\(String(tool.key).uppercased()))")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        Divider().frame(height: 20)
+        Text("\(TokenEstimator.format(guide.tokens)) tokens").fontWeight(.semibold).monospacedDigit()
+            .help("Approximate cost of handing over the guide")
+        Button("Done") { model.done() }
+            .buttonStyle(.borderedProminent)
+            .help("Save the guide (⌃⌥R)")
+    }
+
+    /// The 004 bar (with B-018–B-021), unchanged.
+    @ViewBuilder private var videoControls: some View {
         let size = model.selection?.size ?? model.bounds.size
-        return HStack(spacing: 14) {
+        HStack(spacing: 14) {
             Picker("What to record", selection: $model.mode) {
                 ForEach([Manifest.Capture.Mode.screen, .window, .area], id: \.self) { Text($0.title).tag($0) }
             }
@@ -463,33 +888,15 @@ struct PickerView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { model.finish(nil) }.keyboardShortcut(.cancelAction)
             Button {
                 model.resolvePick()
-                if let target = model.target { finish(target) }
+                if let target = model.target { model.finish(.record(target)) }
             } label: { Label("Record", systemImage: "circle.fill") }
                 .buttonStyle(.borderedProminent).tint(.red)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.target == nil)
         }
-        .padding(10)
-        // Drag by the bar's background; the controls keep their own clicks.
-        // Light bar on the dark dim: the dark one vanished against a dark Dock.
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.965).opacity(0.97))
-            .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
-            .pointerStyle(model.mode == .area ? nil : barDragStart == nil ? .grabIdle : .grabActive)
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
-                .onChanged { v in
-                    let start = barDragStart ?? barPosition
-                    barDragStart = start
-                    barCenter = clampBar(CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height))
-                }
-                .onEnded { _ in
-                    barDragStart = nil
-                    if model.mode == .screen, let barCenter { savedBar = NSStringFromPoint(barCenter) }
-                }, including: model.mode == .area ? .subviews : .all))
-        .environment(\.colorScheme, .light)
-        .fixedSize()
     }
 
     /// Exact size in points, e.g. 390 × 844 for a phone viewport.

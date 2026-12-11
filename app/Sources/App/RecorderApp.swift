@@ -69,6 +69,13 @@ private struct MenuBarLabel: View {
         }
         .onAppear {
             capture.showRecordings = { [openWindow] id in
+                library.showingGuides = false
+                library.selectedID = id
+                openWindow(id: "recordings")
+                NSApp.activate()
+            }
+            capture.showGuides = { [openWindow] id in
+                library.showingGuides = true
                 library.selectedID = id
                 openWindow(id: "recordings")
                 NSApp.activate()
@@ -123,9 +130,15 @@ struct MenuContent: View {
         }
         Button("Show All Recordings…") { showRecordings(nil) }
         Divider()
+        if !library.guides.isEmpty {
+            Text("Guides")
+            ForEach(library.guides.prefix(3)) { GuideMenu(guide: $0, library: library) }
+            Button("Show All Guides…") { showGuides(nil) }
+            Divider()
+        }
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
-        Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+        Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
     }
 
     /// Design 010/01: is an agent connected, and what did it last read.
@@ -163,9 +176,79 @@ struct MenuContent: View {
     }
 
     private func showRecordings(_ id: String?) {
+        library.showingGuides = false
         library.selectedID = id
         openWindow(id: "recordings")
         NSApp.activate()
+    }
+
+    /// The Recordings window filtered to guides, with `id` selected.
+    private func showGuides(_ id: String?) {
+        library.showingGuides = true
+        library.selectedID = id
+        openWindow(id: "recordings")
+        NSApp.activate()
+    }
+}
+
+/// Design 018/15–16: a guide with its progress, and a submenu with its marks and hand-off prompts.
+private struct GuideMenu: View {
+    let guide: GuideItem
+    let library: Library
+
+    var body: some View {
+        let state = guide.state
+        Menu {
+            Text(guide.title)
+            Text("\(RecordingRow.date(guide.package.manifest.createdAt)) · \(guide.marks.count) marks · \(state == .done ? "all done" : state.text)")
+            Divider()
+            Text("Marks · click to tick done")
+            ForEach(guide.marks, id: \.n) { mark in
+                let done = guide.progress.isDone(mark.n)
+                Button { set([mark.n], done: !done) } label: {
+                    Label {
+                        Text("\(mark.n) · \(Self.short(mark.desiredFix))")
+                        Text(guide.status(of: mark.n))
+                    } icon: { Image(nsImage: (done ? GuideState.done : .notStarted(of: 1)).menuImage) }
+                }
+            }
+            Divider()
+            Button { copy(guide.promptForLeft) } label: {
+                Text("Copy prompt for what’s left")
+                Text(guide.promptForLeft ?? "Nothing left to do")
+            }
+            .disabled(guide.promptForLeft == nil)
+            Button { copy(guide.promptForAll) } label: {
+                Text("Copy prompt for all marks")
+                Text(guide.promptForAll)
+            }
+            Divider()
+            Button("Open Guide…") { library.openGuide(guide.id) }
+            Button("Mark Guide as Done") { set(guide.left, done: true) }
+                .disabled(guide.left.isEmpty)
+        } label: {
+            Label {
+                Text(guide.title)
+                Text(state.text)
+            } icon: { Image(nsImage: state.menuImage) }
+        }
+    }
+
+    private func set(_ marks: [Int], done: Bool) {
+        try? guide.set(marks, done: done)
+        library.refreshGuides()
+    }
+
+    private func copy(_ text: String?) {
+        guard let text else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Keeps the menu narrow: a mark's fix, cut to 60 characters.
+    static func short(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return line.count > 60 ? line.prefix(59) + "…" : line
     }
 }
 

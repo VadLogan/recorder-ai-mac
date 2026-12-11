@@ -34,9 +34,16 @@ final class Library {
     let root: URL
     /// Ready and failed packages, newest first. Failed ones are listed so they can be deleted.
     private(set) var recordings: [Recording] = []
+    /// Ready guides, newest first (018).
+    private(set) var guides: [GuideItem] = []
     /// Set by the menu before it opens the Recordings window.
     var selectedID: String?
+    /// The Recordings window's Videos | Guides filter; set by the menu too.
+    var showingGuides = false
+    /// Opens a saved guide in the after-recording window (017). Set by CaptureController.
+    @ObservationIgnored var openGuide: (String) -> Void = { _ in }
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var timer: Timer?
 
     /// RECORDER_RECORDINGS_DIR points the app at another folder, e.g. schema/fixtures during development.
     static var defaultRoot: URL {
@@ -59,6 +66,13 @@ final class Library {
     func refresh() {
         let new = Self.scan(root)
         if new != recordings { recordings = new }
+        refreshGuides()
+    }
+
+    /// `progress.json` changes inside a guide folder, which the folder watcher doesn't see, so this also runs every second.
+    func refreshGuides() {
+        let new = Self.scanGuides(root)
+        if new != guides { guides = new }
     }
 
     func rename(_ recording: Recording, to title: String) throws {
@@ -105,5 +119,9 @@ final class Library {
         source.setCancelHandler { close(fd) }
         source.resume()
         watcher = source
+        // ponytail: polls every guide each second; watch each guide folder if libraries grow to hundreds of guides.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshGuides() } }
+        RunLoop.main.add(timer, forMode: .common) // keeps ticking while a menu is open
+        self.timer = timer
     }
 }
