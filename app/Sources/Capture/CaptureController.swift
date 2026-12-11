@@ -13,17 +13,22 @@ final class CaptureController {
     @ObservationIgnored private var panels: [NSPanel] = []
     /// The open capture bar; it ends a guide on ⌃⌥R.
     @ObservationIgnored private var picker: PickerModel?
+    /// A guide saved from the leave alert while the bar stays open.
+    @ObservationIgnored private var savedWhilePicking: GuideJob?
     @ObservationIgnored private let notifier = AgentNotifier()
     /// The after-recording window (013): one, reused for each Stop.
     @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
     /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
     @ObservationIgnored var showRecordings: (String?) -> Void = { _ in }
+    /// Opens the Recordings window on Guides with a guide selected. Set by the app.
+    @ObservationIgnored var showGuides: (String?) -> Void = { _ in }
 
     init(library: Library, installer: ModelInstaller, agent: AgentMonitor) {
         self.library = library
         self.installer = installer
         self.agent = agent
         HotKey.register { [weak self] in self?.toggle() }
+        library.openGuide = { [weak self] in self?.openGuide($0) }
     }
 
     /// Global hot key: start from idle, stop while recording; while the bar is open, Done when guiding.
@@ -50,6 +55,13 @@ final class CaptureController {
         let wasShowing = afterRecording?.hideForRecording() ?? false
         guard let model = AreaPicker.model() else { state = .idle; return }
         picker = model
+        // "Save guide, then switch" (017): saved now, shown in the Ready window once the bar has closed.
+        savedWhilePicking = nil
+        model.saveGuide = { [weak self] guide in
+            let job = GuideJob(session: guide)
+            self?.savedWhilePicking = job
+            return Task { await self?.run(job) }
+        }
         model.transcribe = { [installer] audio in
             let defaults = UserDefaults.standard
             let folder = try await installer.ensure(defaults.string(forKey: Prefs.model) ?? ModelCatalog.baseEn)
@@ -61,10 +73,16 @@ final class CaptureController {
             picker = nil
             guard case .record(let target) = outcome else {
                 state = .idle
-                if wasShowing { afterRecording?.makeKeyAndOrderFront(nil) }
-                if case .guide(let guide) = outcome { await save(guide) }
+                if case .guide(let guide) = outcome {
+                    await save(guide)
+                } else if let savedWhilePicking {
+                    showGuide(savedWhilePicking)
+                } else if wasShowing {
+                    afterRecording?.makeKeyAndOrderFront(nil)
+                }
                 return
             }
+            if savedWhilePicking != nil { notifier.guideSaved() }
             do {
                 let session = try await RecordingSession(target: target, root: library.root)
                 state = .recording(session)
@@ -76,13 +94,31 @@ final class CaptureController {
         }
     }
 
-    /// Spec 015: Done saves the guide at once. Review and the Ready window come in 017.
+    /// Spec 017: Save in Review writes the package while the Ready window shows its steps.
     private func save(_ guide: GuideSession) async {
-        do {
-            guard try await guide.save(root: library.root) != nil else { return }
-            notifier.guideSaved()
-        } catch {
-            Self.alert("Couldn't save the guide", error)
+        let job = GuideJob(session: guide)
+        showGuide(job)
+        await run(job)
+    }
+
+    private func run(_ job: GuideJob) async {
+        await job.run(root: library.root)
+        library.refresh()
+    }
+
+    /// Open Guide… (menu) or a guide chosen in the Recordings window: the Ready window for a saved guide.
+    func openGuide(_ id: String) {
+        library.refreshGuides()
+        guard let item = library.guides.first(where: { $0.id == id }) else { return }
+        if let shown = afterRecording?.guide, shown.id == id { showGuide(shown) } else { showGuide(GuideJob(item: item)) }
+    }
+
+    /// Quit Recorder: with a draft guide open the leave alert asks first (017).
+    func quit() {
+        if let picker, picker.hasDraft {
+            picker.leave(.quit)
+        } else {
+            NSApp.terminate(nil)
         }
     }
 
@@ -113,12 +149,23 @@ final class CaptureController {
 
     /// Shows `job` in the after-recording window, creating it on the first Stop.
     func showProcessing(_ job: ProcessingJob) {
-        let window = afterRecording ?? AfterRecordingWindow(
+        window().show(job)
+    }
+
+    /// Shows a guide in the same window (017), creating it if needed.
+    func showGuide(_ job: GuideJob) {
+        window().show(job)
+    }
+
+    private func window() -> AfterRecordingWindow {
+        if let afterRecording { return afterRecording }
+        let window = AfterRecordingWindow(
             library: library, agent: agent,
             recordNext: { [weak self] in self?.start() },
             showRecordings: { [weak self] in self?.showRecordings($0) })
+        window.showGuides = { [weak self] in self?.showGuides($0) }
         afterRecording = window
-        window.show(job)
+        return window
     }
 
     func discard() {

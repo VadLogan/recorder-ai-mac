@@ -51,6 +51,41 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         window.close()
     }
 
+    /// 017: the window for a guide, saving and ready, drawn from the view (no Screen Recording permission needed).
+    func testGuideWindow() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
+        let out = URL(fileURLWithPath: dir)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = Library(root: root)
+        let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
+        let still = NSImage(contentsOf: fixture.appendingPathComponent("frames").appendingPathComponent(
+            try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: fixture.appendingPathComponent("frames").path).sorted().first)))
+        let image = try XCTUnwrap(still?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let session = GuideSession(snap: { _ in image }, probe: { _ in .init(role: "button", label: "Storage") }, mic: FakeMic(),
+                                   transcribe: { _ in "This colour should be green or red, not grey" })
+        let target = CaptureTarget(mode: .window, displayID: 1, rect: CGRect(x: 0, y: 0, width: 1280, height: 800), appName: "Cloud Console")
+        session.addPoint(CGPoint(x: 640, y: 300), target: target)
+        session.addDrawing([CGPoint(x: 200, y: 600), CGPoint(x: 500, y: 640)], target: target)
+        session.stop()
+        let job = GuideJob(session: session)
+        capture.showGuide(job)
+        let window = try XCTUnwrap(capture.afterRecording)
+        func shot(_ name: String) throws {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            let view = try XCTUnwrap(window.contentView)
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent(name))
+        }
+        try shot("017-10-saving.png")
+        await job.run(root: root)
+        library.refresh()
+        try shot("017-10-ready.png")
+        window.close()
+    }
+
     func makePartial(_ root: URL) throws -> URL {
         let id = ULID.make()
         let dir = root.appendingPathComponent(".\(id).partial")

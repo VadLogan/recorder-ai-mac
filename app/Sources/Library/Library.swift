@@ -40,6 +40,8 @@ final class Library {
     var selectedID: String?
     /// The Recordings window's Videos | Guides filter; set by the menu too.
     var showingGuides = false
+    /// Opens a saved guide in the after-recording window (017). Set by CaptureController.
+    @ObservationIgnored var openGuide: (String) -> Void = { _ in }
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 

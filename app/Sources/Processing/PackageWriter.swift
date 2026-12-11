@@ -79,6 +79,6 @@ enum PackageWriter {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(value).write(to: dir.appendingPathComponent("\(name).json"))
+        try encoder.encode(value).write(to: dir.appendingPathComponent("\(name).json"), options: .atomic)
     }
 }

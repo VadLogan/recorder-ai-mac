@@ -65,7 +65,7 @@ struct GuideMarksLayer: View {
                 let below = model.editing == id || model.retyping == id
                 ListeningBubble(n: n, voice: guide.voice, stop: model.stopListening)
                     .offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y + (below ? 30 : 16))
-            } else if let pointer, card == nil {
+            } else if let pointer, card == nil, !model.reviewing, model.leaving == nil {
                 NotListeningBot(firstMark: guide.marks.isEmpty)
                     .offset(x: pointer.x + 18, y: pointer.y + 18)
             }
@@ -306,5 +306,143 @@ struct MarkCard: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(white: 0.88)))
         .accessibilityElement()
         .accessibilityLabel("Still of mark \(n)")
+    }
+}
+
+/// Design 08: after Done, over the target. A row per mark (still, type, words to edit, remove), Save, Add more, Discard.
+struct ReviewPanel: View {
+    @Bindable var model: PickerModel
+    let guide: GuideSession
+    @State private var confirmDiscard = false
+
+    var body: some View {
+        let marks = guide.marks
+        let words = marks.reduce(0) { $0 + wordCount(model.reviewText(of: $1)) }
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Review your guide").font(.headline)
+                Text(([("\(marks.count) \(marks.count == 1 ? "mark" : "marks") · \(words) \(words == 1 ? "word" : "words")")]
+                      + [marks.last?.app].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(spacing: 8) {
+                    if marks.isEmpty {
+                        Text("No marks. Add more marks, or discard the guide.").font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(Array(marks.enumerated()), id: \.element.id) { i, mark in row(mark, i + 1) }
+                }
+            }
+            VStack(spacing: 8) {
+                Button { model.saveReview() } label: { Text("Save guide").fontWeight(.semibold).frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).tint(GuideStyle.blue).controlSize(.large)
+                    .disabled(marks.isEmpty)
+                if confirmDiscard {
+                    Text("Discard this guide? Its marks and words are deleted.").font(.caption)
+                    HStack(spacing: 8) {
+                        Button { confirmDiscard = false } label: { Text("Keep").frame(maxWidth: .infinity) }
+                        Button(role: .destructive) { model.discardReview() } label: { Text("Discard").frame(maxWidth: .infinity) }
+                            .foregroundStyle(.red)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Button { model.addMoreMarks() } label: { Text("Add more marks").frame(maxWidth: .infinity) }
+                            .help("Back to the target (Esc)")
+                        Button(role: .destructive) { confirmDiscard = true } label: { Text("Discard").frame(maxWidth: .infinity) }
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(.white, in: RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.3), radius: 17, y: 14)
+        .environment(\.colorScheme, .light)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Review your guide")
+    }
+
+    private func row(_ mark: GuideSession.Mark, _ n: Int) -> some View {
+        let type = mark.kind == .click ? "Point" : mark.kind == .drawing ? "Drawing" : "Label"
+        let element = mark.element?.label ?? mark.element?.role
+        return HStack(alignment: .top, spacing: 10) {
+            ReviewStill(mark: mark)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(([String(n), type] + [element].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption.weight(.bold)).lineLimit(1)
+                TextField(mark.said == nil && mark.fix.isEmpty ? "Transcribing…" : "What should change?",
+                          text: Binding(get: { model.reviewText(of: mark) }, set: { model.reviewText[mark.id] = $0 }), axis: .vertical)
+                    .lineLimit(1...5)
+                    .font(.caption)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Words of mark \(n)")
+            }
+            Button { model.delete(mark.id) } label: { Image(systemName: "xmark").foregroundStyle(.secondary) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove mark \(n)")
+                .help("Remove mark \(n)")
+        }
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(white: 0.89)))
+    }
+}
+
+/// A mark's still in the review row, 84 × 56, with its point.
+private struct ReviewStill: View {
+    let mark: GuideSession.Mark
+    @State private var still: CGImage?
+
+    var body: some View {
+        let size = mark.target.rect.size
+        ZStack(alignment: .topLeading) {
+            Color(white: 0.95)
+            if let still { Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fit) }
+            if let p = mark.point ?? mark.bounds.map({ CGPoint(x: $0.midX, y: $0.midY) }) {
+                Circle().fill(GuideStyle.orange).frame(width: 9, height: 9)
+                    .position(x: p.x / max(size.width, 1) * 84, y: p.y / max(size.height, 1) * 56)
+            }
+        }
+        .frame(width: 84, height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .task(id: mark.id) { still = try? await mark.still.value }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Design 09: leaving with a draft. Keep guiding is the default (↵, Esc: the picker's key monitor).
+struct LeaveAlert: View {
+    @Bindable var model: PickerModel
+    let guide: GuideSession
+    let how: GuideLeave
+
+    var body: some View {
+        let n = guide.marks.count
+        let words = guide.marks.reduce(0) { $0 + wordCount($1.fix) }
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 30)).foregroundStyle(GuideStyle.orange)
+                .accessibilityHidden(true)
+            Text("Leave this guide?").font(.headline)
+            Text("You have a draft guide: \(n) \(n == 1 ? "mark" : "marks") · \(words) \(words == 1 ? "word" : "words"). \(how.reason)")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) {
+                Button { model.keepGuiding() } label: { Text("Keep guiding").fontWeight(.semibold).frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).tint(GuideStyle.blue)
+                    .help("Keep guiding (↵ or Esc)")
+                Button { model.saveAndLeave() } label: { Text("Save guide, then switch").frame(maxWidth: .infinity) }
+                Button(role: .destructive) { model.discardAndLeave() } label: { Text("Discard and switch").frame(maxWidth: .infinity) }
+                    .foregroundStyle(.red)
+            }
+            .controlSize(.large)
+        }
+        .padding(20)
+        .frame(width: 300)
+        .background(.white, in: RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.45), radius: 30, y: 24)
+        .environment(\.colorScheme, .light)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Leave this guide?")
+        .accessibilityAddTraits(.isModal)
     }
 }

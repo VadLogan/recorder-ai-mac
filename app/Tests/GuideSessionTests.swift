@@ -153,7 +153,8 @@ final class GuideSessionTests: XCTestCase {
         XCTAssertNil(s.listening, "Esc while listening = Stop")
         XCTAssertFalse(finished, "the guide stays open")
         XCTAssertTrue(picker.key(esc))
-        XCTAssertTrue(finished, "Esc with nothing listening cancels the guide")
+        XCTAssertEqual(picker.leaving, .cancel, "Esc with nothing listening leaves; with a draft the alert asks first (017)")
+        XCTAssertFalse(finished)
     }
 
     func testEditListensAgainAndDeleteOfTheListeningMarkStops() async {
@@ -242,7 +243,7 @@ final class GuideSessionTests: XCTestCase {
 
     /// schema/validate.py on the written package. RECORDER_PYTHON (TEST_RUNNER_RECORDER_PYTHON from xcodebuild)
     /// names a python with jsonschema; otherwise python3, skipped if jsonschema is missing.
-    private func validate(_ dir: URL) throws {
+    func validate(_ dir: URL) throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let python = ProcessInfo.processInfo.environment["RECORDER_PYTHON"] ?? "/usr/bin/env"
         let process = Process()

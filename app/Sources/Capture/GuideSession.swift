@@ -249,20 +249,30 @@ final class GuideSession {
         return marks[marks.count - 1]
     }
 
+    /// The Ready window's steps (spec 017), in the order `save` runs them.
+    enum Step: Int { case stills, transcript, matching, package }
+
     /// Writes the guide into `<root>/.<id>.partial/` and renames it to `<id>` (001 rules). Nil when there are no marks.
-    func save(root: URL) async throws -> URL? {
-        await transcripts()
-        guard let last = marks.last else { return nil }
+    /// `progress` gets each step as it starts.
+    func save(root: URL, progress: (Step) -> Void = { _ in }) async throws -> URL? {
+        guard !marks.isEmpty else { await transcripts(); return nil }
         let id = ULID.make(date: start)
         let fm = FileManager.default
         let dir = root.appendingPathComponent(".\(id).partial", isDirectory: true)
         let final = root.appendingPathComponent(id, isDirectory: true)
         do {
+            progress(.stills)
             try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
+            for (i, m) in marks.enumerated() {
+                try Self.writeJPEG(try await m.still.value, to: dir.appendingPathComponent("stills/\(i + 1).jpg"))
+            }
+            progress(.transcript)
+            await transcripts()
+            progress(.matching)
+            guard let last = marks.last else { throw CaptureError.notFound("marks") }
             var out: [Guide.Mark] = []
             for (i, m) in marks.enumerated() {
                 let n = i + 1
-                try Self.writeJPEG(try await m.still.value, to: dir.appendingPathComponent("stills/\(n).jpg"))
                 var mark = Guide.Mark(n: n, type: m.kind, at: m.at, element: m.element, still: "stills/\(n).jpg", said: m.said ?? "",
                                       typed: m.typed, fix: m.fix.isEmpty ? nil : m.fix)
                 mark.point = m.point.map { Guide.Point(x: $0.x, y: $0.y) }
@@ -281,6 +291,7 @@ final class GuideSession {
                                             size: .init(width: t.rect.width, height: t.rect.height),
                                             stillSize: .init(width: Int(still.width), height: Int(still.height))),
                               marks: out)
+            progress(.package)
             try PackageWriter.writeJSON(guide, dir, "guide")
             // First mark with words.
             let words = out.lazy.map(\.desiredFix).first { !$0.isEmpty } ?? ""

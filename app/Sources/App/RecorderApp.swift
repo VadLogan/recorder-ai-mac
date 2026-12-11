@@ -74,6 +74,12 @@ private struct MenuBarLabel: View {
                 openWindow(id: "recordings")
                 NSApp.activate()
             }
+            capture.showGuides = { [openWindow] id in
+                library.showingGuides = true
+                library.selectedID = id
+                openWindow(id: "recordings")
+                NSApp.activate()
+            }
         }
     }
 }
@@ -126,13 +132,13 @@ struct MenuContent: View {
         Divider()
         if !library.guides.isEmpty {
             Text("Guides")
-            ForEach(library.guides.prefix(3)) { GuideMenu(guide: $0, library: library, open: showGuides) }
+            ForEach(library.guides.prefix(3)) { GuideMenu(guide: $0, library: library) }
             Button("Show All Guides…") { showGuides(nil) }
             Divider()
         }
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
-        Button("Quit Recorder") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+        Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
     }
 
     /// Design 010/01: is an agent connected, and what did it last read.
@@ -189,7 +195,6 @@ struct MenuContent: View {
 private struct GuideMenu: View {
     let guide: GuideItem
     let library: Library
-    let open: (String?) -> Void
 
     var body: some View {
         let state = guide.state
@@ -218,8 +223,7 @@ private struct GuideMenu: View {
                 Text(guide.promptForAll)
             }
             Divider()
-            // 017: open the guide window instead of the Recordings window.
-            Button("Open Guide…") { open(guide.id) }
+            Button("Open Guide…") { library.openGuide(guide.id) }
             Button("Mark Guide as Done") { set(guide.left, done: true) }
                 .disabled(guide.left.isEmpty)
         } label: {

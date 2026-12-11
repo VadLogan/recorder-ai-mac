@@ -30,7 +30,11 @@ struct RecordingsView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 Group {
                     if library.showingGuides {
-                        List(library.guides, selection: $selection) { GuideRow(guide: $0).tag($0.id) }
+                        // Choosing a guide opens it in its window (017).
+                        List(library.guides, selection: $selection) { guide in
+                            GuideRow(guide: guide).tag(guide.id)
+                                .simultaneousGesture(TapGesture().onEnded { library.openGuide(guide.id) })
+                        }
                     } else {
                         List(library.recordings, selection: $selection) {
                             RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
@@ -104,60 +108,19 @@ struct GuideRow: View {
     }
 }
 
-/// 018: what a guide holds and its hand-off prompts, until 017's guide window replaces it.
-// 017: open the guide window from here.
+/// A guide opens in the after-recording window (017); this page says so and opens it again.
 private struct GuideDetail: View {
     let guide: GuideItem
     let library: Library
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(guide.title).font(.title2.weight(.semibold))
-                    Spacer()
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([guide.url]) }
-                }
-                Text("\(RecordingRow.date(guide.package.manifest.createdAt)) · \(guide.marks.count) marks · \(guide.state.text)")
-                    .foregroundStyle(.secondary)
-                ForEach(guide.marks, id: \.n) { mark in
-                    let done = guide.progress.isDone(mark.n)
-                    Toggle(isOn: Binding(get: { done }, set: { set([mark.n], done: $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(mark.n) · \(mark.desiredFix)")
-                            Text(guide.status(of: mark.n)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                }
-                prompt("Prompt for what’s left", guide.promptForLeft)
-                prompt("Prompt for all marks", guide.promptForAll)
-            }
-            .padding(20)
-            .frame(maxWidth: 640, alignment: .leading)
-        }
-    }
-
-    private func set(_ marks: [Int], done: Bool) {
-        try? guide.set(marks, done: done)
-        library.refreshGuides()
-    }
-
-    @ViewBuilder private func prompt(_ title: String, _ command: String?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            HStack {
-                Text(command ?? "Nothing left to do").monospaced().textSelection(.enabled)
-                Spacer()
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(command ?? "", forType: .string)
-                }
-                .disabled(command == nil)
-            }
-            .padding(10)
-            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 8))
-            .foregroundStyle(.white)
+        ContentUnavailableView {
+            Label(guide.title, systemImage: "hand.point.up.left")
+        } description: {
+            Text("\(RecordingRow.date(guide.package.manifest.createdAt)) · \(guide.marks.count) marks · \(guide.state.text)")
+        } actions: {
+            Button("Open Guide") { library.openGuide(guide.id) }.buttonStyle(.borderedProminent)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([guide.url]) }
         }
     }
 }
