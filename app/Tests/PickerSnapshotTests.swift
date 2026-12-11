@@ -48,7 +48,8 @@ final class PickerSnapshotTests: XCTestCase {
             + [("window-switched", switched), ("window-none", none), ("area-mid", mid), ("area-bottom", bottom)]
             + [("guide-window", guiding(.window)), ("guide-area", guiding(.area)), ("guide-screen", guiding(.screen))]
             + [("guide-review", { let m = guiding(.area); m.done(); return m }()),
-               ("guide-leave", { let m = guiding(.area); m.leave(.video); return m }())]
+               ("guide-leave", { let m = guiding(.area); m.leave(.video); return m }()),
+               ("guide-no-tool", { let m = guiding(.area); m.tool = nil; return m }())]
         for (name, model) in shots {
             let view = NSHostingView(rootView: PickerView(model: model))
             view.frame = CGRect(origin: .zero, size: model.bounds.size)

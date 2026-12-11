@@ -7,7 +7,7 @@ enum GuideStyle {
 }
 
 /// Design 03–07: the target outlined in blue, a layer over it that catches clicks and strokes (nothing reaches the app
-/// underneath), numbered pins, drawn strokes and the label box. All of it is in the picker panel, left out of every still.
+/// underneath while a tool is picked; with none, B-025, everything does), numbered pins, drawn strokes and the label box. All of it is in the picker panel, left out of every still.
 struct GuideMarksLayer: View {
     @Bindable var model: PickerModel
     let guide: GuideSession
@@ -25,7 +25,8 @@ struct GuideMarksLayer: View {
         ZStack(alignment: .topLeading) {
             // Not clear (B-024): the panel is non-opaque, and macOS sends a click on a fully transparent pixel to the
             // window below, so the dim's hole over the target let every click through to the app. 1% black is invisible.
-            Color.black.opacity(0.01)
+            // No tool (B-025): clear and not hit-tested, so clicks reach the app again.
+            Color.black.opacity(model.tool == nil ? 0 : 0.01)
                 .contentShape(Rectangle())
                 .frame(width: target.width, height: target.height)
                 .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("picker"))
@@ -35,8 +36,10 @@ struct GuideMarksLayer: View {
                 .onContinuousHover(coordinateSpace: .named("picker")) { phase in
                     if case .active(let p) = phase { pointer = p } else { pointer = nil }
                 }
-                .accessibilityLabel("Target. \(model.tool.rawValue) tool: click\(model.tool == .draw ? " and drag" : "") to place a mark")
+                .accessibilityLabel(model.tool.map { "Target. \($0.rawValue) tool: click\($0 == .draw ? " and drag" : "") to place a mark" }
+                                    ?? "Target. No tool selected: clicks go to the app")
                 .offset(x: target.minX, y: target.minY)
+                .allowsHitTesting(model.tool != nil)
             Rectangle().strokeBorder(GuideStyle.blue, lineWidth: 3)
                 .frame(width: target.width + 6, height: target.height + 6)
                 .offset(x: target.minX - 3, y: target.minY - 3)
@@ -67,7 +70,7 @@ struct GuideMarksLayer: View {
                 let below = model.editing == id || model.retyping == id
                 ListeningBubble(n: n, voice: guide.voice, stop: model.stopListening)
                     .offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y + (below ? 30 : 16))
-            } else if let pointer, card == nil, !model.reviewing, model.leaving == nil {
+            } else if let pointer, card == nil, model.tool != nil, !model.reviewing, model.leaving == nil {
                 NotListeningBot(firstMark: guide.marks.isEmpty)
                     .offset(x: pointer.x + 18, y: pointer.y + 18)
             }

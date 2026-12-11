@@ -69,14 +69,58 @@ extension GuideSessionTests {
             let (model, window) = try hosted(mode)
             defer { window.orderOut(nil) }
             let r = try XCTUnwrap(model.selection)
-            let view = try XCTUnwrap(window.contentView)
-            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
             for p in [CGPoint(x: r.midX, y: r.midY), CGPoint(x: r.minX + 40, y: r.maxY - 40)] {
-                let alpha = try XCTUnwrap(rep.colorAt(x: Int(p.x * scale), y: Int(p.y * scale))).alphaComponent
-                XCTAssertGreaterThan(alpha, 0, "\(mode): target pixel at \(p) is clear, so the click goes to the app below")
+                XCTAssertGreaterThan(try alpha(window, p), 0, "\(mode): target pixel at \(p) is clear, so the click goes to the app below")
             }
         }
+    }
+
+    /// The panel's alpha at a display-local point: 0 means macOS sends a click there to the window below.
+    private func alpha(_ window: NSWindow, _ p: CGPoint) throws -> CGFloat {
+        let view = try XCTUnwrap(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        return try XCTUnwrap(rep.colorAt(x: Int(p.x * scale), y: Int(p.y * scale))).alphaComponent
+    }
+
+    /// B-025: the selected tool's button again, or a right-click, unchecks the tool. With none, a click on the target
+    /// places no mark and reaches the app underneath (the target's pixels are clear); picking a tool resumes marking.
+    func testUncheckingTheToolLetsClicksReachTheApp() throws {
+        let (model, window) = try hosted(.area)
+        defer { window.orderOut(nil) }
+        let r = try XCTUnwrap(model.selection)
+        let guide = try XCTUnwrap(model.guide)
+        let spot = CGPoint(x: r.midX, y: r.midY)
+
+        model.choose(.point)
+        XCTAssertNil(model.tool, "clicking the selected tool unchecks it")
+        model.choose(.draw)
+        XCTAssertEqual(model.tool, .draw)
+        XCTAssertTrue(model.rightClick())
+        XCTAssertNil(model.tool, "right-click unchecks it")
+        XCTAssertFalse(model.rightClick(), "no tool: the right-click goes on to whatever is under it")
+
+        mouse(window, [spot])
+        mouse(window, [spot, CGPoint(x: r.midX + 60, y: r.midY + 30)])
+        XCTAssertTrue(guide.marks.isEmpty, "no tool: no mark")
+        XCTAssertEqual(try alpha(window, spot), 0, "no tool: the target is click-through")
+
+        // Unchecking with a label box open keeps the label, as placing another mark does.
+        model.choose(.label)
+        XCTAssertGreaterThan(try alpha(window, spot), 0)
+        mouse(window, [spot])
+        model.labelText = "Make this green"
+        XCTAssertTrue(model.rightClick())
+        XCTAssertNil(model.editing)
+        XCTAssertEqual(guide.marks.map(\.fix), ["Make this green"])
+
+        // Reviewing: a right-click doesn't touch the tool.
+        model.choose(.point)
+        model.done()
+        XCTAssertFalse(model.rightClick())
+        XCTAssertEqual(model.tool, .point)
     }
 }
