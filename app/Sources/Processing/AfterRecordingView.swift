@@ -30,7 +30,7 @@ final class AfterRecordingWindow: NSWindow {
         backgroundColor = NSColor(Palette.titleBar)
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .line
-        collectionBehavior.insert(.fullScreenPrimary)
+        collectionBehavior = Self.joinsActiveSpace
         contentMinSize = NSSize(width: 940, height: 640)
         host.sizingOptions = []
         contentViewController = host
@@ -42,6 +42,18 @@ final class AfterRecordingWindow: NSWindow {
         statusView.frame.size = statusView.fittingSize
         status.view = statusView
         addTitlebarAccessoryViewController(status)
+        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
+        }
+    }
+
+    /// B-027: open on the active Space, over a full-screen app too, not on the Space the window was first shown on.
+    static let joinsActiveSpace: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+
+    /// An auxiliary window can't enter full screen: be a primary one while in it; leaving it restores `joinsActiveSpace`.
+    override func toggleFullScreen(_ sender: Any?) {
+        if !styleMask.contains(.fullScreen) { collectionBehavior = .fullScreenPrimary }
+        super.toggleFullScreen(sender)
     }
 
     /// Shows `job`, replacing whatever the window showed before. The previous job keeps processing.
@@ -80,6 +92,8 @@ final class AfterRecordingWindow: NSWindow {
         if !isVisible { center() }
         makeKeyAndOrderFront(nil)
         NSApp.activate()
+        // Where macOS still keeps it off this Space, at least tell the user it's ready.
+        if !isOnActiveSpace { NSApp.requestUserAttention(.informationalRequest) }
     }
 
     /// Hides the window for a new recording. Returns whether it was on screen.

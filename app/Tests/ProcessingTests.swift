@@ -222,6 +222,29 @@ final class AfterRecordingWindowTests: XCTestCase {
         window.close()
     }
 
+    /// B-027: after Stop the window joins the active Space, a full-screen app's included, and still enters its own full screen.
+    func testWindowJoinsActiveSpaceAndKeepsItsFullScreen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = Library(root: root)
+        let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
+        capture.showProcessing(ProcessingJob(partial: root.appendingPathComponent(".a.partial")))
+        let window = try XCTUnwrap(capture.afterRecording)
+        defer { window.close() }
+        XCTAssertEqual(window.collectionBehavior, [.moveToActiveSpace, .fullScreenAuxiliary], "over the full-screen app")
+
+        let entered = expectation(forNotification: NSWindow.didEnterFullScreenNotification, object: window)
+        window.toggleFullScreen(nil)
+        wait(for: [entered], timeout: 10)
+        XCTAssertTrue(window.styleMask.contains(.fullScreen), "its own full screen still works")
+        XCTAssertEqual(window.collectionBehavior, [.fullScreenPrimary])
+
+        let exited = expectation(forNotification: NSWindow.didExitFullScreenNotification, object: window)
+        window.toggleFullScreen(nil)
+        wait(for: [exited], timeout: 10)
+        XCTAssertEqual(window.collectionBehavior, [.moveToActiveSpace, .fullScreenAuxiliary], "back to joining the active Space")
+    }
+
     /// The `.partial` folder is renamed when processing finishes: same video, new path, same position.
     func testPlayerSwitchesToFinalURLAtSamePosition() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
