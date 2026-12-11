@@ -20,37 +20,36 @@ struct RecordingsView: View {
     var body: some View {
         @Bindable var library = library
         NavigationSplitView {
-            Group {
-                if library.showingGuides {
-                    List(library.guides, selection: $selection) { GuideRow(guide: $0).tag($0.id) }
-                } else {
-                    List(library.recordings, selection: $selection) {
-                        RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
-                    }
+            // 018: Videos | Guides on top. The footer sits below the list, not in a safe-area inset over it (B-022).
+            VStack(spacing: 0) {
+                Picker("Show", selection: $library.showingGuides) {
+                    Text("Videos").tag(false)
+                    Text("Guides").tag(true)
                 }
-            }
-                // 018: Videos | Guides.
-                .safeAreaInset(edge: .top) {
-                    Picker("Show", selection: $library.showingGuides) {
-                        Text("Videos").tag(false)
-                        Text("Guides").tag(true)
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-                    .padding(.horizontal, 12).padding(.top, 8)
-                }
-                .safeAreaInset(edge: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if library.showingGuides {
-                            Text("\(library.guides.count) guides · \(library.guides.reduce(0) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file)))")
-                        } else {
-                            Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                .pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                Group {
+                    if library.showingGuides {
+                        List(library.guides, selection: $selection) { GuideRow(guide: $0).tag($0.id) }
+                    } else {
+                        List(library.recordings, selection: $selection) {
+                            RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
                         }
-                        Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
                 }
-                .navigationSplitViewColumnWidth(min: 260, ideal: 320)
+                Divider()
+                VStack(alignment: .leading, spacing: 2) {
+                    if library.showingGuides {
+                        Text("\(library.guides.count) guides · \(library.guides.reduce(0) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file)))")
+                    } else {
+                        Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                    }
+                    Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
             if !library.showingGuides, let recording = library.recordings.first(where: { $0.id == selection }) {
                 RecordingDetail(recording: recording, library: library, agent: agent, isLatest: recording.id == library.ready.first?.id) {

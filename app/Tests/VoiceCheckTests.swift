@@ -58,7 +58,7 @@ final class VoiceCheckTests: XCTestCase {
     func testClippingRecovers() {
         var check = VoiceCheck()
         feed(&check, 0, 4, rms: -25)
-        for t in [4.0, 4.1, 4.2] { check.add(time: t, rmsDb: -10, peakDb: 0) }
+        for t in [4.0, 4.1, 4.2] { _ = check.add(time: t, rmsDb: -10, peakDb: 0) }
         // The first clip leaves the 2 s window at 6.0 (only two left), then 3 s recovery.
         XCTAssertEqual(feed(&check, 4.22, 8.9, rms: -25), [.clipping])
         XCTAssertEqual(feed(&check, 8.9, 9.3, rms: -25), [])

@@ -84,6 +84,35 @@ final class LibraryTests: XCTestCase {
         window.close()
     }
 
+    /// B-022: with a list long enough to scroll, the sidebar list must end above the summary footer,
+    /// so rows never scroll underneath it (the snapshot shows rows mid-scroll behind the footer before the fix). Set RECORDER_SNAPSHOTS to also save a PNG of the window.
+    @MainActor
+    func testSidebarListEndsAboveFooter() throws {
+        for i in 0..<25 {
+            try addPackage("r\(i)", ["id": String(format: "01JEB5R2X0Q8M4N7T9V3W6Y1%02d", i), "title": "Recording \(i)",
+                                     "createdAt": String(format: "2026-12-%02dT10:00:00Z", 1 + i)])
+        }
+        let library = Library(root: root)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: RecordingsView(library: library, agent: AgentMonitor(dir: library.agentDir)))
+        window.contentView = host
+        window.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+
+        let table = try XCTUnwrap(host.firstSubview(of: NSTableView.self), "sidebar list")
+        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        // Rows are drawn anywhere inside the scroll view, so it must stop where the footer starts.
+        XCTAssertGreaterThan(scroll.convert(scroll.bounds, to: nil).minY, 30, "list rows scroll under the footer")
+
+        if let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] {
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: dir).appendingPathComponent("recordings-sidebar.png"))
+        }
+    }
+
     func testLatestIndexAtOrBefore() {
         let times = [0.0, 9.2, 12.7, 20]
         XCTAssertNil(latestIndex(times, atOrBefore: -1) { $0 })

@@ -16,6 +16,8 @@ enum AreaGeometry {
     // ponytail: 320×200 is the plan's assumed minimum; tune during the eval.
     static let minSize = CGSize(width: 320, height: 200)
     static let defaultSize = CGSize(width: 800, height: 500)
+    /// Gap between the picked app window and the bar or HUD (B-021).
+    static let windowBarGap: CGFloat = 12
 
     static func centred(_ size: CGSize, in bounds: CGRect) -> CGRect {
         CGRect(x: (bounds.midX - size.width / 2).rounded(), y: (bounds.midY - size.height / 2).rounded(),
@@ -43,6 +45,17 @@ enum AreaGeometry {
         let size = CGSize(width: min(max(r.width, minSize.width), b.width).rounded(),
                           height: min(max(r.height, minSize.height), b.height).rounded())
         return move(CGRect(origin: r.origin, size: size), by: .zero, within: b)
+    }
+
+    /// Centre of a bar of `size` hugging `area` (B-020): just below it, else just above, else inside along its bottom.
+    /// Top-left origin; x is kept on `bounds`.
+    static func barCenter(size: CGSize, around area: CGRect, within b: CGRect, gap: CGFloat = 14) -> CGPoint {
+        let half = size.height / 2
+        let y = area.maxY + gap + size.height <= b.maxY ? area.maxY + gap + half
+            : area.minY - gap - size.height >= b.minY ? area.minY - gap - half
+            : area.maxY - gap - half
+        let x = size.width >= b.width ? b.midX : min(max(area.midX, b.minX + size.width / 2), b.maxX - size.width / 2)
+        return CGPoint(x: x.rounded(), y: y.rounded())
     }
 
     static func cocoaToQuartz(_ p: CGPoint, primaryHeight: CGFloat) -> CGPoint {

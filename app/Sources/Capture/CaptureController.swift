@@ -141,7 +141,16 @@ final class CaptureController {
         let host = NSHostingView(rootView: HUDView(session: session, stop: { [weak self] in self?.stop() }))
         hud.contentView = host
         let size = host.fittingSize
-        hud.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + 36, width: size.width, height: size.height), display: true)
+        let f = screen.frame
+        var origin = CGPoint(x: f.midX - size.width / 2, y: f.minY + 36)
+        if let anchor = session.target.barAnchor {
+            // Next to the area (B-020) or the recorded window as it was at start (B-021), within the full screen frame.
+            // Placed display-local (top-left), then flipped to Cocoa (bottom-left, global).
+            let gap: CGFloat = session.target.mode == .window ? AreaGeometry.windowBarGap : 14
+            let c = AreaGeometry.barCenter(size: size, around: anchor, within: CGRect(origin: .zero, size: f.size), gap: gap)
+            origin = CGPoint(x: f.minX + c.x - size.width / 2, y: f.maxY - c.y - size.height / 2)
+        }
+        hud.setFrame(NSRect(origin: origin, size: size), display: true)
         hud.orderFrontRegardless()
         panels.append(hud)
     }
@@ -173,7 +182,8 @@ private struct HUDView: View {
 
     var body: some View {
         HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
-                   tokens: session.tokens, clicks: session.input.clicks.count, stop: stop)
+                   tokens: session.tokens, clicks: session.input.clicks.count,
+                   movable: session.target.mode != .area, stop: stop)
     }
 }
 
@@ -185,6 +195,8 @@ struct HUDContent: View {
     let tokens: Double
     let clicks: Int
     var animated = true
+    /// B-021: dragged by its background in This screen / App window; Area keeps it next to the area (B-020).
+    var movable = false
     let stop: () -> Void
 
     var body: some View {
@@ -212,7 +224,8 @@ struct HUDContent: View {
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Color(white: 0.11).opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11).opacity(0.95))
+            .gesture(WindowDragGesture(), including: movable ? .all : .subviews))
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
     }
