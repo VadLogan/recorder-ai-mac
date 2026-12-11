@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createServer } from "../src/server";
+import { createServer, guideHeader } from "../src/server";
 
 const FIXTURES = join(import.meta.dir, "../../schema/fixtures");
 const REC = "01JEB5R2X0Q8M4N7T9V3W6Y1ZK";
@@ -63,8 +63,12 @@ test("get_guide without id returns the latest guide, every mark and its still", 
   const root = await library({ [NEWER_GUIDE]: { title: "Newer guide" } });
   const r = await call(root, "get_guide");
   const [head, ...labels] = texts(r);
-  expect(head).toContain("# Newer guide");
-  expect(head).toContain(`Guide ${NEWER_GUIDE}`);
+  expect(head.split("\n").slice(0, 3)).toEqual([
+    "🤖 Recorder guide · “Newer guide”",
+    "2 marks · 1 of 2 done",
+    `Guide ${NEWER_GUIDE}, made 2026-12-05T15:40:00Z`,
+  ]);
+  expect(head.split("\n").some((l: string) => l.startsWith("# "))).toBe(false);
   expect(head).toContain("Target: window of Safari, 760×560 pt; each still shows the whole target as 760×560 px (1.000 px per pt).");
   expect(head).toContain("All 2 marks follow.");
   expect(head).toContain("## Mark 1: done (by claude, 2026-12-05T15:52:10Z)");
@@ -101,21 +105,40 @@ test("get_guide falls back to typed, then said, for the fix", async () => {
   expect(head).toContain("Fix: This should say password must be at least 8 characters, under the password field.");
 });
 
-test("get_guide errors are tool errors", async () => {
-  const root = await library();
-  const bad = await call(root, "get_guide", { id: "../x" });
-  expect(bad.isError).toBe(true);
-  expect(texts(bad)[0]).toContain("isn't a guide id");
-  const unknown = await call(root, "get_guide", { id: NEWER_GUIDE });
-  expect(texts(unknown)[0]).toContain("no guide with id");
-  const mark = await call(root, "get_guide", { marks: [2, 5] });
-  expect(mark.isError).toBe(true);
-  expect(texts(mark)[0]).toContain("has no mark 5");
-  const rec = await call(root, "get_guide", { id: REC });
-  expect(texts(rec)[0]).toContain("is a recording, not a guide");
-  const empty = await call(await mkdtemp(join(tmpdir(), "recorder-")), "get_guide");
-  expect(empty.isError).toBe(true);
-  expect(texts(empty)[0]).toContain("No guides yet");
+test("guideHeader: messy title on one line, singular mark", () => {
+  const g = {
+    manifest: { title: "  Fix the\n“login”\r\n page " },
+    guide: { marks: [{ n: 1 }] },
+    progress: { marks: {} },
+  } as any;
+  expect(guideHeader(g)).toBe("🤖 Recorder guide · “Fix the “login” page”\n1 mark · 0 of 1 done");
+});
+
+/** Every get_guide failure: isError and exactly the two lines. */
+async function expectError(r: any, reason: string, todo: string) {
+  expect(r.isError).toBe(true);
+  expect(texts(r)).toEqual([`🤖 Recorder · couldn't load the guide: ${reason}\n${todo}`]);
+}
+
+test("get_guide errors are two-line tool errors", async () => {
+  const root = await library({ "01M93Q3JZY3Z971N6JFJS90DC8": { status: "processing" } });
+  const useList = "Use an id from list_guides.";
+  await expectError(await call(root, "get_guide", { id: "../x" }), "“../x” isn't a guide id", useList);
+  await expectError(await call(root, "get_guide", { id: NEWER_GUIDE }), `no guide with id ${NEWER_GUIDE}`, useList);
+  await expectError(await call(root, "get_guide", { id: REC }), `${REC} is a recording, not a guide`, useList);
+  await expectError(
+    await call(root, "get_guide", { id: "01M93Q3JZY3Z971N6JFJS90DC8" }),
+    "it is still processing",
+    "Wait for Recorder to finish, or pick another.",
+  );
+  await expectError(
+    await call(root, "get_guide", { id: GUIDE, marks: [2, 5] }),
+    `guide ${GUIDE} has no mark 5; it has marks 1–2`,
+    "Pick marks from 1 to 2.",
+  );
+  await expectError(await call(await mkdtemp(join(tmpdir(), "recorder-")), "get_guide"), "no guides yet", "Make one with Recorder.");
+  await rm(join(root, GUIDE, "stills/1.jpg"));
+  await expectError(await call(root, "get_guide", { id: GUIDE }), "the package is damaged (stills/1.jpg)", "Record it again, or pick another.");
 });
 
 test("a newer schema version asks to update Recorder", async () => {
