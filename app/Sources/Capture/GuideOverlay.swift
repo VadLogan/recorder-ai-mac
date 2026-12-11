@@ -23,7 +23,9 @@ struct GuideMarksLayer: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color.clear
+            // Not clear (B-024): the panel is non-opaque, and macOS sends a click on a fully transparent pixel to the
+            // window below, so the dim's hole over the target let every click through to the app. 1% black is invisible.
+            Color.black.opacity(0.01)
                 .contentShape(Rectangle())
                 .frame(width: target.width, height: target.height)
                 .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("picker"))
