@@ -1,7 +1,7 @@
 import XCTest
 @testable import Recorder
 
-/// Spec 017: leave rules, review, What to fix written as `fix`, and the window bookkeeping.
+/// Spec 017: leave rules, What to fix written as `fix`, and the window bookkeeping.
 @MainActor
 extension GuideSessionTests {
     private func key(_ code: UInt16, _ char: String) -> NSEvent {
@@ -104,43 +104,6 @@ extension GuideSessionTests {
         XCTAssertEqual(q.leaving, .targetClosed)
     }
 
-    func testDoneIsNotLeavingItOpensReview() {
-        let s = session()
-        let (p, box) = picker(s)
-        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        s.addPoint(CGPoint(x: 300, y: 100), target: window)
-        p.hotKey()
-        XCTAssertTrue(p.reviewing)
-        XCTAssertNil(p.leaving)
-        XCTAssertFalse(mic.running, "Done stops the microphone")
-        XCTAssertFalse(box.finished, "nothing saved yet")
-        p.hotKey()
-        XCTAssertTrue(p.reviewing, "⌃⌥R again doesn't save behind the user's back")
-
-        // Esc in review = Add more marks; tools are off while reviewing.
-        XCTAssertTrue(p.key(key(53, "\u{1b}")))
-        XCTAssertFalse(p.reviewing)
-        p.done()
-
-        // Edit words, remove a mark, save.
-        p.reviewText[a.id] = "  Make it red  "
-        p.delete(s.marks[1].id)
-        p.saveReview()
-        XCTAssertTrue(box.finished)
-        guard case .guide(let saved)? = box.outcome else { return XCTFail("saved as a guide") }
-        XCTAssertEqual(saved.marks.map(\.fix), ["Make it red"])
-    }
-
-    func testReviewDiscardDiscards() {
-        let s = session()
-        let (p, box) = picker(s)
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        p.done()
-        p.discardReview()
-        XCTAssertTrue(box.finished)
-        XCTAssertNil(box.outcome)
-    }
-
     // MARK: Ready window
 
     func testEditingFixWritesThePackageBeforeAndAfterReady() async throws {
@@ -181,7 +144,7 @@ extension GuideSessionTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let s = session()
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.type("Blue", of: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
         var steps: [GuideSession.Step] = []
         _ = try await s.save(root: root) { steps.append($0) }
         XCTAssertEqual(steps, [.stills, .transcript, .matching, .package])
@@ -195,7 +158,7 @@ extension GuideSessionTests {
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
 
         let s = session()
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.type("Blue", of: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
         let first = GuideJob(session: s)
         capture.showGuide(first)
         let window = try XCTUnwrap(capture.afterRecording)

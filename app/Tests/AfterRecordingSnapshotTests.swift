@@ -1,3 +1,4 @@
+import SwiftUI
 import ScreenCaptureKit
 import XCTest
 @testable import Recorder
@@ -83,6 +84,18 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         await job.run(root: root)
         library.refresh()
         try shot("017-10-ready.png")
+        // 025: the full-screen still view, drawn from the view.
+        job.openFullScreen(2)
+        FullStillWindow.hide()
+        let full = NSHostingView(rootView: FullStillView(job: job))
+        full.frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let host = NSWindow(contentRect: full.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        host.contentView = full
+        try await Task.sleep(for: .seconds(0.8))
+        let rep = try XCTUnwrap(full.bitmapImageRepForCachingDisplay(in: full.bounds))
+        full.cacheDisplay(in: full.bounds, to: rep)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("025-full-screen.png"))
+        job.closeFullScreen()
         window.close()
     }
 

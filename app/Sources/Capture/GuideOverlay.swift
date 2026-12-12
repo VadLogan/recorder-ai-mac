@@ -1,24 +1,27 @@
 import SwiftUI
 
-/// Design 015 colours.
+/// Design 015 colours; 025 adds the no-note grey and the input's greens.
 enum GuideStyle {
     static let blue = Color(red: 0x24 / 255, green: 0x57 / 255, blue: 0xD6 / 255)
     static let orange = Color(red: 0xE8 / 255, green: 0x6A / 255, blue: 0x2C / 255)
+    static let grey = Color(red: 0x6B / 255, green: 0x72 / 255, blue: 0x80 / 255)
+    static let ink = Color(red: 0x16 / 255, green: 0x18 / 255, blue: 0x1D / 255)
+    static let green = Color(red: 0x1E / 255, green: 0x7F / 255, blue: 0x45 / 255)
+    static let lightGreen = Color(red: 0x3D / 255, green: 0xDC / 255, blue: 0x74 / 255)
+    static let red = Color(red: 0xB4 / 255, green: 0x23 / 255, blue: 0x18 / 255)
 }
 
 /// Design 03–07: the target outlined in blue, a layer over it that catches clicks and strokes (nothing reaches the app
-/// underneath while a tool is picked; with none, B-025, everything does), numbered pins, drawn strokes and the label box. All of it is in the picker panel, left out of every still.
+/// underneath while a tool is picked; with none, B-025, everything does), numbered pins, drawn strokes and the latest
+/// mark's input (025). All of it is in the picker panel, left out of every still. Nothing follows the pointer.
 struct GuideMarksLayer: View {
     @Bindable var model: PickerModel
     let guide: GuideSession
     /// Display-local.
     let target: CGRect
-    @FocusState private var typing: Bool
-    /// Spec 016: where the pointer is over the target, for the not-listening bot.
-    @State private var pointer: CGPoint?
-    /// The finished mark whose card shows: clicked (stays) or hovered.
-    @State private var pinned: UUID?
+    /// The finished mark whose card shows when hovered or focused; a clicked one is `model.card`.
     @State private var hovered: UUID?
+    @FocusState private var focused: UUID?
     @State private var overCard = false
 
     var body: some View {
@@ -33,9 +36,6 @@ struct GuideMarksLayer: View {
                     .onChanged { v in if model.tool == .draw { model.stroke.append(v.location) } }
                     .onEnded { v in if model.tool == .draw { model.finishStroke() } else { model.place(at: v.location) } })
                 .pointerStyle(model.tool == .draw ? .rectSelection : .default)
-                .onContinuousHover(coordinateSpace: .named("picker")) { phase in
-                    if case .active(let p) = phase { pointer = p } else { pointer = nil }
-                }
                 .accessibilityLabel(model.tool.map { "Target. \($0.rawValue) tool: click\($0 == .draw ? " and drag" : "") to place a mark" }
                                     ?? "Target. No tool selected: clicks go to the app")
                 .offset(x: target.minX, y: target.minY)
@@ -59,41 +59,39 @@ struct GuideMarksLayer: View {
             ForEach(Array(guide.marks.enumerated()), id: \.element.id) { i, mark in
                 pin(mark, i + 1)
             }
-            if let id = model.editing, let mark = guide.marks.first(where: { $0.id == id }) {
-                labelBox.id(id).offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y - 16)
+            if let id = guide.input, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
+                let f = Self.inputFrame(around: area(of: mark), size: MarkInput.size, in: target)
+                MarkInput(n: n, listening: guide.listening == id, voice: guide.voice,
+                          text: Binding(get: { mark.typed ?? "" }, set: { guide.type($0, of: id) }),
+                          finish: model.stopListening, speak: { model.edit(id) })
+                    .id(id)
+                    .offset(x: f.minX, y: f.minY)
             }
-            if let id = model.retyping, let mark = guide.marks.first(where: { $0.id == id }) {
-                retypeBox.id(id).offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y - 16)
-            }
-            if let id = guide.listening, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
-                // Below an open label or retype box, which sits at the pin.
-                let below = model.editing == id || model.retyping == id
-                ListeningBubble(n: n, voice: guide.voice, stop: model.stopListening)
-                    .offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y + (below ? 30 : 16))
-            } else if let pointer, card == nil, model.tool != nil, !model.reviewing, model.leaving == nil {
-                NotListeningBot(firstMark: guide.marks.isEmpty)
-                    .offset(x: pointer.x + 18, y: pointer.y + 18)
-            }
-            if let id = card, model.retyping != id, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
-                MarkCard(mark: mark, n: n,
-                         edit: { close(); model.edit(id) },
-                         delete: { close(); model.delete(id) })
-                    .onHover { overCard = $0; if !$0 { hovered = nil } }
-                    .offset(x: mark.displayPoint.x + 13, y: mark.displayPoint.y - 11)
+            if let id = card, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
+                Group {
+                    if guide.noNote(mark) {
+                        NoNoteCard(n: n, addNote: { close(); model.edit(id) }, delete: { close(); model.delete(id) })
+                    } else {
+                        MarkCard(mark: mark, n: n, edit: { close(); model.edit(id) }, delete: { close(); model.delete(id) })
+                    }
+                }
+                .onHover { overCard = $0; if !$0 { hovered = nil } }
+                .offset(x: mark.displayPoint.x + 16, y: mark.displayPoint.y - 12)
             }
         }
         .onChange(of: guide.marks.count) { close() }
     }
 
-    /// The card shown: a clicked pin's, else a hovered one's. Never for the listening mark.
+    /// The card shown: a clicked pin's, else a hovered or focused one's. Never for the mark with its input open.
     private var card: UUID? {
-        let id = pinned ?? hovered
-        return id == guide.listening ? nil : id
+        let id = model.card ?? hovered ?? focused
+        return id == guide.input ? nil : id
     }
 
     private func close() {
-        pinned = nil
+        model.card = nil
         hovered = nil
+        focused = nil
         overCard = false
     }
 
@@ -109,6 +107,28 @@ struct GuideMarksLayer: View {
         CGPoint(x: p.x + mark.target.rect.minX, y: p.y + mark.target.rect.minY)
     }
 
+    /// What the input must not cover, display-local: the pin, and a drawing's stroke.
+    private func area(of mark: GuideSession.Mark) -> CGRect {
+        let p = mark.displayPoint
+        let pin = CGRect(x: p.x - 14, y: p.y - 14, width: 28, height: 28)
+        guard let b = mark.bounds else { return pin }
+        return pin.union(b.offsetBy(dx: mark.target.rect.minX, dy: mark.target.rect.minY).insetBy(dx: -3, dy: -3))
+    }
+
+    /// The input's frame: right of the mark, else left, else below, else above; inside the target where it fits.
+    nonisolated static func inputFrame(around mark: CGRect, size: CGSize, in target: CGRect, gap: CGFloat = 8) -> CGRect {
+        let y = min(max(mark.midY - size.height / 2, target.minY + 4), target.maxY - 4 - size.height)
+        let x = min(max(mark.midX - size.width / 2, target.minX + 4), target.maxX - 4 - size.width)
+        let candidates = [
+            CGRect(x: mark.maxX + gap, y: y, width: size.width, height: size.height),
+            CGRect(x: mark.minX - gap - size.width, y: y, width: size.width, height: size.height),
+            CGRect(x: x, y: mark.maxY + gap, width: size.width, height: size.height),
+            CGRect(x: x, y: mark.minY - gap - size.height, width: size.width, height: size.height),
+        ]
+        return candidates.first { target.contains($0) } ?? candidates.first { !$0.intersects(mark) && $0.minX >= target.minX - size.width }
+            ?? candidates[0]
+    }
+
     private func strokePath(_ strokes: [[CGPoint]]) -> some View {
         Path { path in
             for stroke in strokes where !stroke.isEmpty { path.addLines(stroke) }
@@ -117,169 +137,138 @@ struct GuideMarksLayer: View {
         .allowsHitTesting(false)
     }
 
-    /// Numbered pin; a placed label shows its text beside it. A finished pin opens its card, hovered or clicked (016).
+    /// Numbered pin: orange, or white with a grey dashed ring when the mark has no note (025). A finished pin opens its
+    /// card, hovered, focused or clicked (016).
     private func pin(_ mark: GuideSession.Mark, _ n: Int) -> some View {
-        let finished = guide.listening != mark.id
-        return HStack(spacing: 6) {
-            Text("\(n)")
-                .font(.caption.weight(.bold)).foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(GuideStyle.orange, in: Circle())
-                .overlay(Circle().strokeBorder(.white, lineWidth: 2))
-                .contentShape(Circle())
-                .onHover { inside in
-                    if inside { hovered = mark.id } else {
-                        // Time to reach the card, which starts at the pin.
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(250))
-                            if !overCard, hovered == mark.id { hovered = nil }
-                        }
+        let finished = guide.input != mark.id
+        let noNote = guide.noNote(mark)
+        return Text("\(n)")
+            .font(.caption.weight(.bold)).foregroundStyle(noNote ? Color(white: 0.29) : .white)
+            .frame(width: 24, height: 24)
+            .background(noNote ? Color.white : GuideStyle.orange, in: Circle())
+            .overlay {
+                if noNote {
+                    Circle().strokeBorder(GuideStyle.grey, style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                } else {
+                    Circle().strokeBorder(.white, lineWidth: 2)
+                }
+            }
+            .background(Circle().fill((noNote ? GuideStyle.grey : GuideStyle.orange).opacity(0.3)).padding(-4))
+            .contentShape(Circle())
+            .onHover { inside in
+                if inside { hovered = mark.id } else {
+                    // Time to reach the card, which starts at the pin.
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        if !overCard, hovered == mark.id { hovered = nil }
                     }
                 }
-                .onTapGesture { pinned = pinned == mark.id ? nil : mark.id }
-                .allowsHitTesting(finished && model.editing != mark.id && model.retyping != mark.id)
-                .help(finished ? "Mark \(n) · Done" : "Mark \(n) · Listening")
-            if let typed = mark.typed, !typed.isEmpty, model.editing != mark.id, model.retyping != mark.id {
-                Text(typed).font(.caption).foregroundStyle(.white).lineLimit(2).frame(maxWidth: 220, alignment: .leading)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
-                    .allowsHitTesting(false)
             }
-        }
-        .fixedSize()
-        .offset(x: mark.displayPoint.x - 11, y: mark.displayPoint.y - 11)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(mark.accessibilityLabel(n))
-        .accessibilityValue(finished ? "Done. \(mark.fix)" : "Listening")
-        .accessibilityAddTraits(finished ? .isButton : [])
-        .accessibilityAction { if finished { pinned = mark.id } }
+            .onTapGesture { model.card = model.card == mark.id ? nil : mark.id }
+            .focusable(finished)
+            .focused($focused, equals: mark.id)
+            .focusEffectDisabled()
+            .allowsHitTesting(finished)
+            .help(noNote ? "Mark \(n) · No note" : finished ? "Mark \(n) · Done" : "Mark \(n) · Listening")
+            .offset(x: mark.displayPoint.x - 12, y: mark.displayPoint.y - 12)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(noNote ? "Mark \(n), no note: Claude will skip it" : mark.accessibilityLabel(n))
+            .accessibilityValue(noNote ? "" : finished ? "Done. \(mark.fix)" : "Listening")
+            .accessibilityAddTraits(finished ? .isButton : [])
+            .accessibilityAction { if finished { model.card = mark.id } }
     }
+}
 
-    /// Edit (016): the mark's words to retype; meanwhile the mark listens, so saying it again works too.
-    private var retypeBox: some View {
-        box(TextField("What should change?", text: $model.retypeText)
-            .onSubmit { model.commitRetype() }
-            .onExitCommand { model.cancelRetype() }) { model.retypeText = "" }
-    }
+/// Design Flow5, Flow6, FlowLabel (025): the latest mark's input. 011's bot head (green light while listening, voice
+/// check colours, grey otherwise), the words, and the mic: Stop listening, or Speak. ↵ and Esc finish the mark.
+struct MarkInput: View {
+    static let size = CGSize(width: 290, height: 42)
+    let n: Int
+    let listening: Bool
+    let voice: Set<VoiceProblem>
+    @Binding var text: String
+    let finish: () -> Void
+    let speak: () -> Void
+    @FocusState private var typing: Bool
 
-    /// Design 07: ↵ places the label, Esc removes the mark, × clears the text.
-    private var labelBox: some View {
-        box(TextField("What should change?", text: $model.labelText)
-            .onSubmit { model.commitLabel() }
-            .onExitCommand { model.cancelLabel() }) { model.labelText = "" }
-    }
-
-    private func box(_ field: some View, clear: @escaping () -> Void) -> some View {
+    var body: some View {
+        let status = RecordingStatus(length: .ok, voice: voice)
         HStack(spacing: 6) {
-            field
+            ZStack {
+                RoundedRectangle(cornerRadius: 7).fill(GuideStyle.ink)
+                if listening {
+                    HUDBot(status: status, size: 20, label: "Listening, mark \(n)")
+                } else {
+                    Canvas { context, _ in
+                        context.withCGContext { Bot.draw($0, BotPose(eyes: .closed), ink: CGColor(gray: 0.62, alpha: 1), side: 20) }
+                    }
+                    .frame(width: 20, height: 20)
+                    .accessibilityElement()
+                    .accessibilityLabel("Not listening, mark \(n)")
+                }
+            }
+            .frame(width: 30, height: 30)
+            .help(listening ? (status.poorVoice ? status.help : "Listening") : "Not listening")
+            // No live words while listening (016): "Listening…" until something is typed.
+            TextField("", text: $text, prompt: Text(listening ? "Listening…" : "Say it, or type…").foregroundStyle(Color(white: 0.45)))
                 .textFieldStyle(.plain)
-                .frame(width: 240)
+                .font(.system(size: 13))
+                .foregroundStyle(GuideStyle.ink)
                 .focused($typing)
-            Button(action: clear) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear text")
-                .help("Clear text")
+                .onSubmit(finish)
+                .onExitCommand(perform: finish)
+                .accessibilityLabel("What to change at mark \(n)")
+            Button(action: listening ? finish : speak) {
+                Image(systemName: listening ? "mic.fill" : "mic")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(listening ? .white : Color(white: 0.3))
+                    .frame(width: 30, height: 30)
+                    .background(listening ? GuideStyle.green : Color(white: 0.9), in: Circle())
+                    .background(Circle().fill(GuideStyle.lightGreen.opacity(listening ? 0.35 : 0)).padding(-3))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(listening ? "Stop listening" : "Speak")
+            .help(listening ? "Stop listening and finish this mark (↵ or Esc)" : "Speak: listen again")
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(.white, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(GuideStyle.orange, lineWidth: 1.5))
-        .shadow(color: .black.opacity(0.3), radius: 10, y: 6)
+        .padding(4)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(.white, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(GuideStyle.blue, lineWidth: 2))
+        .shadow(color: .black.opacity(0.35), radius: 13, y: 10)
         .environment(\.colorScheme, .light)
-        .fixedSize()
         .onAppear { typing = true }
     }
 }
 
-/// Design 11–13: the listening mark's bubble. 011's bot, coloured and animated by the voice check, and Stop.
-/// No live words: they appear on the card after Stop.
-struct ListeningBubble: View {
-    let n: Int
-    let voice: Set<VoiceProblem>
-    let stop: () -> Void
-
-    var body: some View {
-        let status = RecordingStatus(length: .ok, voice: voice)
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                HUDBot(status: status, size: 18, label: "Listening, mark \(n)")
-                Text("Listening").fontWeight(.semibold).foregroundStyle(status.color.hud)
-                Text("· Mark \(n)").foregroundStyle(.white.opacity(0.75))
-                Spacer(minLength: 8)
-                Button(action: stop) {
-                    Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
-                }
-                .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black).controlSize(.small)
-                .help("Finish this mark (Esc)")
-            }
-            .font(.caption)
-            Text(status.poorVoice ? status.short : "Listening…").font(.callout).foregroundStyle(.white.opacity(0.9))
-                .help(status.help)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .frame(width: 250)
-        .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.3), radius: 10, y: 6)
-        .environment(\.colorScheme, .dark)
-        .fixedSize()
-    }
-}
-
-/// Design 12, 14: by the pointer while no mark listens. 011's idle bot: light off, eyes closed.
-struct NotListeningBot: View {
-    let firstMark: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Canvas { context, _ in
-                context.withCGContext { Bot.draw($0, BotPose(eyes: .closed), ink: CGColor(gray: 0.62, alpha: 1), side: 20) }
-            }
-            .frame(width: 20, height: 20)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Not listening").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
-                Text(firstMark ? "I'm not listening yet. Click or draw on something first, then tell me what to change."
-                               : "Waiting for your next mark.")
-                    .font(.callout).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .frame(width: firstMark ? 300 : 220, alignment: .leading)
-        .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.3), radius: 10, y: 6)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Not listening")
-    }
-}
-
-/// Design 06: a finished mark's card. Still, words, Edit and Delete.
+/// Design Flow6: a finished mark's card. Its still with the mark drawn on it, words, Edit and Delete.
 struct MarkCard: View {
     let mark: GuideSession.Mark
     let n: Int
     let edit: () -> Void
     let delete: () -> Void
-    @State private var still: CGImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("MARK \(n) · \((mark.kind == .click ? "point" : mark.kind.rawValue).uppercased()) · DONE")
                 .font(.caption2.weight(.bold)).foregroundStyle(GuideStyle.orange)
-            thumbnail
+            let size = mark.target.rect.size
+            MarkedStill(still: .capturing(mark.still), mark: mark.stillMark(n))
+                .frame(width: 210, height: min(120, 210 * size.height / max(size.width, 1)))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(white: 0.88)))
             Group {
                 if mark.said == nil, mark.fix.isEmpty {
                     Text("Transcribing…").foregroundStyle(.secondary)
-                } else if mark.fix.isEmpty {
-                    Text("No words").foregroundStyle(.secondary)
                 } else {
                     Text("“\(mark.fix)”")
-                    let words = mark.fix.split(whereSeparator: \.isWhitespace).count
+                    let words = wordCount(mark.fix)
                     Text("\(words) \(words == 1 ? "word" : "words")").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .font(.caption).lineLimit(5).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Button(action: edit) { Text("Edit").frame(maxWidth: .infinity) }
-                    .help("Retype the words, or say them again")
+                    .help("Type the words again, or say them again")
                 Button(role: .destructive, action: delete) { Text("Delete").frame(maxWidth: .infinity) }
                     .foregroundStyle(.red)
                     .help("Remove this mark and its still")
@@ -292,126 +281,52 @@ struct MarkCard: View {
         .shadow(color: .black.opacity(0.35), radius: 13, y: 10)
         .environment(\.colorScheme, .light)
         .fixedSize()
-        .task(id: mark.id) { still = try? await mark.still.value }
-    }
-
-    /// The still with the mark's point on it.
-    private var thumbnail: some View {
-        let size = mark.target.rect.size
-        let height = min(120, 210 * size.height / max(size.width, 1))
-        return ZStack(alignment: .topLeading) {
-            if let still { Image(decorative: still, scale: 1).resizable() } else { Color(white: 0.95) }
-            if let p = mark.point ?? mark.bounds.map({ CGPoint(x: $0.midX, y: $0.midY) }) {
-                Circle().fill(GuideStyle.orange).frame(width: 10, height: 10)
-                    .offset(x: p.x / max(size.width, 1) * 210 - 5, y: p.y / max(size.height, 1) * height - 5)
-            }
-        }
-        .frame(width: 210, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(white: 0.88)))
-        .accessibilityElement()
-        .accessibilityLabel("Still of mark \(n)")
     }
 }
 
-/// Design 08: after Done, over the target. A row per mark (still, type, words to edit, remove), Save, Add more, Discard.
-struct ReviewPanel: View {
-    @Bindable var model: PickerModel
-    let guide: GuideSession
-    @State private var confirmDiscard = false
+/// Design Listen4 (025): a finished mark with nothing said or typed.
+struct NoNoteCard: View {
+    let n: Int
+    let addNote: () -> Void
+    let delete: () -> Void
 
     var body: some View {
-        let marks = guide.marks
-        let words = marks.reduce(0) { $0 + wordCount(model.reviewText(of: $1)) }
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Review your guide").font(.headline)
-                Text(([("\(marks.count) \(marks.count == 1 ? "mark" : "marks") · \(words) \(words == 1 ? "word" : "words")")]
-                      + [marks.last?.app].compactMap { $0 }).joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().strokeBorder(GuideStyle.grey, style: StrokeStyle(lineWidth: 2, dash: [2, 1.5])).frame(width: 10, height: 10)
+                    .accessibilityHidden(true)
+                Text("MARK \(n) · NO NOTE")
             }
-            ScrollView {
-                VStack(spacing: 8) {
-                    if marks.isEmpty {
-                        Text("No marks. Add more marks, or discard the guide.").font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    ForEach(Array(marks.enumerated()), id: \.element.id) { i, mark in row(mark, i + 1) }
+            .font(.system(size: 11, weight: .bold)).foregroundStyle(Color(white: 0.3))
+            (Text("Claude will skip this mark.").bold() + Text(" Nothing was said or typed for it."))
+                .font(.system(size: 12)).foregroundStyle(GuideStyle.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button(action: addNote) {
+                    Text("Add a note").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                        .background(GuideStyle.blue, in: RoundedRectangle(cornerRadius: 6))
                 }
-            }
-            VStack(spacing: 8) {
-                Button { model.saveReview() } label: { Text("Save guide").fontWeight(.semibold).frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent).tint(GuideStyle.blue).controlSize(.large)
-                    .disabled(marks.isEmpty)
-                if confirmDiscard {
-                    Text("Discard this guide? Its marks and words are deleted.").font(.caption)
-                    HStack(spacing: 8) {
-                        Button { confirmDiscard = false } label: { Text("Keep").frame(maxWidth: .infinity) }
-                        Button(role: .destructive) { model.discardReview() } label: { Text("Discard").frame(maxWidth: .infinity) }
-                            .foregroundStyle(.red)
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        Button { model.addMoreMarks() } label: { Text("Add more marks").frame(maxWidth: .infinity) }
-                            .help("Back to the target (Esc)")
-                        Button(role: .destructive) { confirmDiscard = true } label: { Text("Discard").frame(maxWidth: .infinity) }
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(.white, in: RoundedRectangle(cornerRadius: 12))
-        .shadow(color: .black.opacity(0.3), radius: 17, y: 14)
-        .environment(\.colorScheme, .light)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Review your guide")
-    }
-
-    private func row(_ mark: GuideSession.Mark, _ n: Int) -> some View {
-        let type = mark.kind == .click ? "Point" : mark.kind == .drawing ? "Drawing" : "Label"
-        let element = mark.element?.label ?? mark.element?.role
-        return HStack(alignment: .top, spacing: 10) {
-            ReviewStill(mark: mark)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(([String(n), type] + [element].compactMap { $0 }).joined(separator: " · "))
-                    .font(.caption.weight(.bold)).lineLimit(1)
-                TextField(mark.said == nil && mark.fix.isEmpty ? "Transcribing…" : "What should change?",
-                          text: Binding(get: { model.reviewText(of: mark) }, set: { model.reviewText[mark.id] = $0 }), axis: .vertical)
-                    .lineLimit(1...5)
-                    .font(.caption)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Words of mark \(n)")
-            }
-            Button { model.delete(mark.id) } label: { Image(systemName: "xmark").foregroundStyle(.secondary) }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove mark \(n)")
-                .help("Remove mark \(n)")
-        }
-        .padding(10)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(white: 0.89)))
-    }
-}
-
-/// A mark's still in the review row, 84 × 56, with its point.
-private struct ReviewStill: View {
-    let mark: GuideSession.Mark
-    @State private var still: CGImage?
-
-    var body: some View {
-        let size = mark.target.rect.size
-        ZStack(alignment: .topLeading) {
-            Color(white: 0.95)
-            if let still { Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fit) }
-            if let p = mark.point ?? mark.bounds.map({ CGPoint(x: $0.midX, y: $0.midY) }) {
-                Circle().fill(GuideStyle.orange).frame(width: 9, height: 9)
-                    .position(x: p.x / max(size.width, 1) * 84, y: p.y / max(size.height, 1) * 56)
+                .help("Open its input and listen again")
+                Button(action: delete) {
+                    Text("Delete").font(.system(size: 12, weight: .semibold)).foregroundStyle(GuideStyle.red)
+                        .padding(.vertical, 7).padding(.horizontal, 10)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(white: 0.79)))
+                }
+                .buttonStyle(.plain)
+                .help("Remove this mark and its still")
             }
         }
-        .frame(width: 84, height: 56)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: mark.id) { still = try? await mark.still.value }
-        .accessibilityHidden(true)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(width: 262)
+        .background(.white, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.35), radius: 15, y: 12)
+        .environment(\.colorScheme, .light)
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mark \(n), no note")
     }
 }
 

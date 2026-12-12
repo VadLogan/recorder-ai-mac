@@ -69,7 +69,7 @@ test("get_guide without id returns the latest guide, every mark and its still", 
   expect(head).toContain("All 2 marks follow.");
   expect(head).toContain("## Mark 1: done (by claude, 2026-12-05T15:52:10Z)");
   expect(head).toContain("At 00:02.1, click at (380, 310) on button “Create account”");
-  expect(head).toContain("Fix: Make the Create account button blue.");
+  expect(head).toContain("Fix: Make the Create account button blue.\nTyped: “Same blue as Sign in”\nSaid:");
   expect(head).toContain("## Mark 2: not done");
   expect(head).toContain("At 00:06.4, drawing around (210, 384) → (410, 420)");
   expect(head).toContain("Said: “This should say password must be at least 8 characters, under the password field.”");
