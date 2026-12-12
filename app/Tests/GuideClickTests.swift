@@ -49,16 +49,12 @@ extension GuideSessionTests {
             model.tool = .point
             mouse(window, [CGPoint(x: r.minX + 50, y: r.minY + 60)])
             XCTAssertEqual(guide.marks.last?.kind, .click, "\(mode): Point click")
+            XCTAssertEqual(guide.input, guide.marks.last?.id, "\(mode): the new mark's input is open (025)")
 
             model.tool = .draw
             mouse(window, [CGPoint(x: r.minX + 100, y: r.minY + 300), CGPoint(x: r.minX + 140, y: r.minY + 320),
                            CGPoint(x: r.minX + 180, y: r.minY + 300)])
             XCTAssertEqual(guide.marks.last?.kind, .drawing, "\(mode): Draw stroke")
-
-            model.tool = .label
-            mouse(window, [CGPoint(x: r.minX + 300, y: r.minY + 200)])
-            XCTAssertEqual(guide.marks.last?.kind, .label, "\(mode): Label click")
-            XCTAssertNotNil(model.editing, "\(mode): label box open")
         }
     }
 
@@ -108,18 +104,19 @@ extension GuideSessionTests {
         XCTAssertTrue(guide.marks.isEmpty, "no tool: no mark")
         XCTAssertEqual(try alpha(window, spot), 0, "no tool: the target is click-through")
 
-        // Unchecking with a label box open keeps the label, as placing another mark does.
-        model.choose(.label)
+        // Unchecking keeps the open mark's input and its typed words (025).
+        model.choose(.point)
         XCTAssertGreaterThan(try alpha(window, spot), 0)
         mouse(window, [spot])
-        model.labelText = "Make this green"
+        let id = try XCTUnwrap(guide.input)
+        guide.type("Make this green", of: id)
         XCTAssertTrue(model.rightClick())
-        XCTAssertNil(model.editing)
+        XCTAssertEqual(guide.input, id, "unchecking keeps the input open")
         XCTAssertEqual(guide.marks.map(\.fix), ["Make this green"])
 
-        // Reviewing: a right-click doesn't touch the tool.
+        // The leave alert is open: a right-click doesn't touch the tool.
         model.choose(.point)
-        model.done()
+        model.leave(.video)
         XCTAssertFalse(model.rightClick())
         XCTAssertEqual(model.tool, .point)
     }

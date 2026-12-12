@@ -3,13 +3,13 @@ import SwiftUI
 
 func wordCount(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
 
-/// Spec 017: one guide in the after-recording window. Saving (from Review) or already saved (opened from the menu or
+/// Spec 017: one guide in the after-recording window. Saving (after Done) or already saved (opened from the menu or
 /// the Recordings window). Edits to a mark's What to fix are kept here and written to `guide.json` as `fix`.
+/// Spec 025: the selected still, and the full-screen view of it.
 @Observable @MainActor
 final class GuideJob {
     /// One mark as the window shows it, from the session while saving, from `guide.json` once ready.
     struct Item: Identifiable {
-        enum Still { case capturing(Task<CGImage, Error>), file(URL) }
         let n: Int
         let kind: Guide.Mark.Kind
         let element: Guide.Mark.Element?
@@ -18,15 +18,18 @@ final class GuideJob {
         let typed: String?
         /// What the package says to fix (before this window's edits).
         let fix: String
-        /// The mark's point as a fraction of the still.
-        let pin: CGPoint?
-        let still: Still
+        /// The mark as drawn on its still: exact point or strokes (025).
+        let mark: StillMark
+        let still: StillSource
         var id: Int { n }
 
         /// "Mark 2 · Drawing · legend" (no time range).
-        var heading: String {
+        var heading: String { (["Mark \(n)"] + [what]).joined(separator: " · ") }
+
+        /// "Drawing · legend": the type and element.
+        var what: String {
             let type = switch kind { case .click: "Point"; case .drawing: "Drawing"; case .label: "Label" }
-            return (["Mark \(n)", type] + [element?.label ?? element?.role].compactMap { $0 }).joined(separator: " · ")
+            return ([type] + [element?.label ?? element?.role].compactMap { $0 }).joined(separator: " · ")
         }
     }
 
@@ -41,6 +44,12 @@ final class GuideJob {
     private(set) var edits: [Int: String] = [:]
     /// Writing an edit to the ready package failed.
     private(set) var fixError: String?
+    /// Strokes of the saved guide's drawings, by mark number, read once from `strokes/<n>.json`.
+    private var strokes: [Int: [[CGPoint]]] = [:]
+    /// The still selected in Ready, by mark number; the full-screen view shows and changes the same one.
+    private(set) var selected = 1
+    /// The full-screen still view is open (025).
+    private(set) var fullScreen = false
 
     init(session: GuideSession) {
         self.session = session
@@ -51,6 +60,17 @@ final class GuideJob {
         createdAt = item.package.manifest.createdAt
         url = item.url
         guide = item.package.guide
+        strokes = Self.strokes(of: item.package.guide, in: item.url)
+    }
+
+    nonisolated static func strokes(of guide: Guide, in dir: URL) -> [Int: [[CGPoint]]] {
+        var out: [Int: [[CGPoint]]] = [:]
+        for m in guide.marks {
+            guard let path = m.path, let data = try? Data(contentsOf: dir.appendingPathComponent(path)),
+                  let s = try? JSONDecoder().decode([[Guide.Point]].self, from: data) else { continue }
+            out[m.n] = s.map { $0.map { CGPoint(x: $0.x, y: $0.y) } }
+        }
+        return out
     }
 
     var id: String? { url?.lastPathComponent }
@@ -60,19 +80,41 @@ final class GuideJob {
         if let guide, let url {
             let size = guide.target.size
             return guide.marks.map { m in
-                let p = m.point.map { CGPoint(x: $0.x, y: $0.y) } ?? m.bounds.map { CGPoint(x: $0.x + $0.width / 2, y: $0.y + $0.height / 2) }
+                let mark = StillMark(n: m.n, kind: m.type, point: m.point.map { CGPoint(x: $0.x, y: $0.y) }, strokes: strokes[m.n] ?? [],
+                                     size: CGSize(width: size.width, height: size.height))
                 return Item(n: m.n, kind: m.type, element: m.element, said: m.said, typed: m.typed, fix: m.desiredFix,
-                            pin: p.map { CGPoint(x: $0.x / max(size.width, 1), y: $0.y / max(size.height, 1)) },
-                            still: .file(url.appendingPathComponent(m.still)))
+                            mark: mark, still: .file(url.appendingPathComponent(m.still)))
             }
         }
         return (session?.marks ?? []).enumerated().map { i, m in
-            let size = m.target.rect.size
-            let p = m.point ?? m.bounds.map { CGPoint(x: $0.midX, y: $0.midY) }
-            return Item(n: i + 1, kind: m.kind, element: m.element, said: m.said, typed: m.typed, fix: m.fix,
-                        pin: p.map { CGPoint(x: $0.x / max(size.width, 1), y: $0.y / max(size.height, 1)) },
-                        still: .capturing(m.still))
+            Item(n: i + 1, kind: m.kind, element: m.element, said: m.said, typed: m.typed, fix: m.fix,
+                 mark: m.stillMark(i + 1), still: .capturing(m.still))
         }
+    }
+
+    // MARK: Selection and full screen (025)
+
+    func select(_ n: Int) { selected = n }
+
+    /// ⤢ on a still: that still, full screen.
+    func openFullScreen(_ n: Int) {
+        selected = n
+        fullScreen = true
+    }
+
+    /// Esc or ✕. Ready keeps the still last shown selected.
+    func closeFullScreen() { fullScreen = false }
+
+    /// ›, →: the next still, wrapping at the end.
+    func next() { step(1) }
+    /// ‹, ←: the previous still, wrapping at the start.
+    func previous() { step(-1) }
+
+    private func step(_ by: Int) {
+        let ns = items.map(\.n)
+        guard !ns.isEmpty else { return }
+        let i = ns.firstIndex(of: selected) ?? 0
+        selected = ns[(i + by + ns.count) % ns.count]
     }
 
     func fix(of item: Item) -> String { edits[item.n] ?? item.fix }
@@ -105,7 +147,9 @@ final class GuideJob {
                 return
             }
             url = dir
-            guide = edits.isEmpty ? try GuidePackage.load(from: dir).guide : try Self.writeFixes(edits, to: dir)
+            let saved = edits.isEmpty ? try GuidePackage.load(from: dir).guide : try Self.writeFixes(edits, to: dir)
+            strokes = Self.strokes(of: saved, in: dir)
+            guide = saved
         } catch {
             self.error = error.localizedDescription
         }
@@ -152,7 +196,6 @@ struct GuideReadyView: View {
     let job: GuideJob
     let library: Library
     let showGuides: (String) -> Void
-    @State private var selected = 1
 
     var body: some View {
         ScrollView {
@@ -169,11 +212,16 @@ struct GuideReadyView: View {
         .background(Palette.window)
         .foregroundStyle(Palette.cream)
         .environment(\.colorScheme, .dark)
+        .onChange(of: job.fullScreen, initial: true) { _, open in
+            if open { FullStillWindow.show(job, over: NSApp.windows.first { $0 is AfterRecordingWindow && $0.isVisible }) }
+            else { FullStillWindow.hide() }
+        }
+        .onDisappear { job.closeFullScreen(); FullStillWindow.hide() }
     }
 
     private var selection: GuideJob.Item? {
         let items = job.items
-        return items.first { $0.n == selected } ?? items.first
+        return items.first { $0.n == job.selected } ?? items.first
     }
 
     /// `last` for the newest guide; an older one, opened from the menu, is named by its id.
@@ -193,17 +241,29 @@ struct GuideReadyView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
                     ForEach(job.items) { item in
-                        Button { selected = item.n } label: { StillThumb(item: item) }
+                        Button { job.select(item.n) } label: { StillThumb(item: item) }
                             .buttonStyle(.plain)
                             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(GuideStyle.blue, lineWidth: 3).padding(-4)
                                 .opacity(item.n == selection?.n ? 1 : 0))
                             .accessibilityLabel("Mark \(item.n) still")
                             .accessibilityAddTraits(item.n == selection?.n ? .isSelected : [])
+                            .overlay(alignment: .bottomTrailing) {
+                                Button { job.openFullScreen(item.n) } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(GuideStyle.ink.opacity(0.78), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(6)
+                                .accessibilityLabel("Open mark \(item.n) still full screen")
+                                .help("Open full screen")
+                            }
                     }
                 }
                 .padding(6)
             }
-            Text("Click a still to see what was said with it.").font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            Text("Click a still to see what was said with it; ⤢ opens it full screen.").font(.system(size: 12)).foregroundStyle(Palette.tertiary)
             if let item = selection { fixEditor(item).id(item.n) }
             HStack(spacing: 10) {
                 Button("Show in Finder") { if let url = job.url { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
@@ -248,31 +308,15 @@ struct GuideReadyView: View {
     }
 }
 
-/// A mark's still, 160 × 100, with its numbered pin.
+/// A mark's still, 160 × 100, with its mark drawn as made (025).
 private struct StillThumb: View {
     let item: GuideJob.Item
-    @State private var image: NSImage?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Palette.control
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
-            if let p = item.pin {
-                Text("\(item.n)").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 18, height: 18).background(GuideStyle.orange, in: Circle())
-                    .position(x: p.x * 160, y: p.y * 100)
-            }
-        }
-        .frame(width: 160, height: 100)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
-        .task(id: item.n) {
-            switch item.still {
-            case .file(let url): image = NSImage(contentsOf: url)
-            case .capturing(let task):
-                if let cg = try? await task.value { image = NSImage(cgImage: cg, size: .zero) }
-            }
-        }
+        MarkedStill(still: item.still, mark: item.mark, background: Palette.control)
+            .frame(width: 160, height: 100)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
     }
 }
 
@@ -335,5 +379,129 @@ private struct PromptRow: View {
         .padding(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 8))
         .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
+    }
+}
+
+/// Design FlowFullStill (025): one still over the whole display of the Ready window. ← → and the strip switch stills
+/// (wrapping), Esc or ✕ closes; Ready's selection follows.
+final class FullStillWindow: NSWindow {
+    private static var shown: FullStillWindow?
+    private let job: GuideJob
+
+    static func show(_ job: GuideJob, over window: NSWindow?) {
+        guard shown?.job !== job else { shown?.makeKeyAndOrderFront(nil); return }
+        hide()
+        guard let screen = window?.screen ?? NSScreen.main else { return }
+        let w = FullStillWindow(job: job, frame: screen.frame)
+        shown = w
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    static func hide() {
+        shown?.orderOut(nil)
+        shown = nil
+    }
+
+    private init(job: GuideJob, frame: CGRect) {
+        self.job = job
+        super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        level = .modalPanel
+        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        backgroundColor = NSColor(red: 0x0E / 255, green: 0x10 / 255, blue: 0x14 / 255, alpha: 1)
+        contentView = NSHostingView(rootView: FullStillView(job: job))
+        setAccessibilityLabel("Mark still, full screen")
+    }
+
+    override var canBecomeKey: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: job.closeFullScreen()
+        case 123: job.previous()
+        case 124: job.next()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) { job.closeFullScreen() }
+}
+
+struct FullStillView: View {
+    let job: GuideJob
+
+    var body: some View {
+        let items = job.items
+        let item = items.first { $0.n == job.selected } ?? items.first
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if let item {
+                    Text("Mark \(item.n) of \(items.count)").fontWeight(.bold)
+                    Text(item.what).foregroundStyle(Color(white: 0.8))
+                }
+                Spacer()
+                Text("← → switch stills · Esc closes").font(.system(size: 11)).foregroundStyle(Color(white: 0.56))
+                Button { job.closeFullScreen() } label: {
+                    Text("✕").font(.system(size: 14)).frame(width: 32, height: 32)
+                        .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close full screen")
+                .help("Close (Esc)")
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 16).frame(height: 52)
+            HStack(spacing: 14) {
+                arrow("‹", "Previous still", job.previous)
+                if let item {
+                    MarkedStill(still: item.still, mark: item.mark, background: Color(white: 0.06))
+                        .id(item.n)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                arrow("›", "Next still", job.next)
+            }
+            .padding(.horizontal, 14)
+            if let item {
+                let fix = job.fix(of: item)
+                (Text("Fix: ").foregroundStyle(Color(white: 0.8)) + Text(fix.isEmpty ? "—" : fix).foregroundStyle(.white))
+                    .font(.system(size: 13)).lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 68).padding(.top, 8)
+            }
+            HStack(spacing: 14) {
+                ForEach(items) { i in
+                    let on = i.n == item?.n
+                    Button { job.select(i.n) } label: {
+                        VStack(spacing: 4) {
+                            MarkedStill(still: i.still, mark: i.mark)
+                                .frame(width: 120, height: 75)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(GuideStyle.blue, lineWidth: 3).padding(-4).opacity(on ? 1 : 0))
+                            Text("Mark \(i.n)").font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(on ? .white : Color(white: 0.56))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mark \(i.n) still")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.top, 12).padding(.bottom, 14)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Stills")
+        }
+        .foregroundStyle(.white)
+        .background(Color(red: 0x0E / 255, green: 0x10 / 255, blue: 0x14 / 255))
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(item.map { "Mark \($0.n) still, full screen" } ?? "Still, full screen")
+    }
+
+    private func arrow(_ glyph: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(glyph).font(.system(size: 20)).frame(width: 40, height: 40).background(Color(white: 0.16), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }

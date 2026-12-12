@@ -94,7 +94,7 @@ final class CaptureController {
         }
     }
 
-    /// Spec 017: Save in Review writes the package while the Ready window shows its steps.
+    /// Spec 025: Done writes the package while the Ready window shows its steps.
     private func save(_ guide: GuideSession) async {
         let job = GuideJob(session: guide)
         showGuide(job)

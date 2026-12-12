@@ -204,7 +204,7 @@
         },
         "still": { "type": "string", "pattern": "^stills/[1-9][0-9]*\\.jpg$", "description": "stills/<n>.jpg" },
         "said": { "type": "string", "description": "Words transcribed while this was the latest mark; may be empty." },
-        "typed": { "type": "string", "description": "Label text (label)." },
+        "typed": { "type": "string", "description": "Words typed into the mark: a click or drawing mark's input, or a label's text. Required for label (older packages; the app no longer writes label marks)." },
         "fix": { "type": "string", "description": "The desired fix. Missing means typed, else said." }
       },
       "allOf": [

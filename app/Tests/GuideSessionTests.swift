@@ -30,13 +30,13 @@ final class GuideSessionTests: XCTestCase {
         XCTAssertEqual(s.number(of: b.id), 2)
         s.undo()
         XCTAssertEqual(s.marks.map(\.id), [a.id])
-        let c = s.addLabel(CGPoint(x: 400, y: 400), target: window)
+        let c = s.addPoint(CGPoint(x: 400, y: 400), target: window)
         XCTAssertEqual(s.number(of: c.id), 2, "numbering continues from the marks left after undo")
-        XCTAssertEqual(c.accessibilityLabel(2), "Mark 2, label")
         XCTAssertEqual(b.accessibilityLabel(2), "Mark 2, drawing")
         XCTAssertEqual(a.accessibilityLabel(1), "Mark 1, point")
         s.remove(c.id)
-        XCTAssertEqual(s.marks.count, 1, "Esc on a label being typed removes it")
+        XCTAssertEqual(s.marks.count, 1)
+        XCTAssertNil(s.input, "removing the open mark closes its input")
         XCTAssertNil(s.addDrawing([], target: window))
     }
 
@@ -46,8 +46,8 @@ final class GuideSessionTests: XCTestCase {
         let w: Double = 760 * 560 / 750, a: Double = 400 * 300 / 750
         s.addPoint(CGPoint(x: 200, y: 100), target: window)
         XCTAssertEqual(s.tokens, w, accuracy: 0.01)
-        let label = s.addLabel(CGPoint(x: 400, y: 400), target: area)
-        s.setText("Make it green", of: label.id)  // 13 characters
+        let typed = s.addPoint(CGPoint(x: 400, y: 400), target: area)
+        s.type("Make it green", of: typed.id)  // 13 characters
         XCTAssertEqual(s.tokens, w + a + 13.0 / 4, accuracy: 0.01)
         s.undo()
         XCTAssertEqual(s.tokens, w, accuracy: 0.01)
@@ -96,10 +96,12 @@ final class GuideSessionTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let s = session(probe: { _ in .init(role: "button", label: "Create account") })
-        s.addPoint(CGPoint(x: 480, y: 360), target: area)
-        s.addDrawing([CGPoint(x: 310, y: 234), CGPoint(x: 510, y: 270)], target: area)
-        let label = s.addLabel(CGPoint(x: 400, y: 300), target: area)
-        s.setText("  this cloud should be green or red when the storage service is failing  ", of: label.id)
+        let a = s.addPoint(CGPoint(x: 480, y: 360), target: area)
+        s.type("Same blue as Sign in", of: a.id)
+        let b = s.addDrawing([CGPoint(x: 310, y: 234), CGPoint(x: 510, y: 270)], target: area)!
+        s.type("Bigger", of: b.id)
+        let c = s.addPoint(CGPoint(x: 400, y: 300), target: area)
+        s.type("  this cloud should be green or red when the storage service is failing  ", of: c.id)
 
         let saved = try await s.save(root: root)
         let dir = try XCTUnwrap(saved)
@@ -109,13 +111,15 @@ final class GuideSessionTests: XCTestCase {
         let pkg = try GuidePackage.load(from: dir)
         XCTAssertEqual(pkg.manifest.kind, .guide)
         XCTAssertEqual(pkg.manifest.id, dir.lastPathComponent)
-        XCTAssertEqual(pkg.manifest.title, "This cloud should be green or red when the storage service")
+        XCTAssertEqual(pkg.manifest.title, "Same blue as Sign in")
         XCTAssertEqual(pkg.guide.target.mode, .area)
         XCTAssertEqual(pkg.guide.target.stillSize, .init(width: 400, height: 300))
-        XCTAssertEqual(pkg.guide.marks.map(\.type), [.click, .drawing, .label])
+        XCTAssertEqual(pkg.guide.marks.map(\.type), [.click, .drawing, .click], "no label marks (025)")
         XCTAssertEqual(pkg.guide.marks[0].element?.role, "button")
         XCTAssertEqual(pkg.guide.marks[1].bounds, .init(x: 10, y: 34, width: 200, height: 36))
-        XCTAssertEqual(pkg.guide.marks[2].typed, "  this cloud should be green or red when the storage service is failing  ")
+        XCTAssertEqual(pkg.guide.marks.map(\.typed), ["Same blue as Sign in", "Bigger",
+                                                      "this cloud should be green or red when the storage service is failing"],
+                       "typed on click and drawing marks, trimmed")
         XCTAssertEqual(pkg.guide.marks[2].point, Guide.Point(x: 100, y: 100))
         for n in 1...3 { XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("stills/\(n).jpg").path)) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("strokes/2.json").path))
@@ -192,23 +196,19 @@ final class GuideSessionTests: XCTestCase {
         let s = session(transcribe: { _ in heard[await count.next()] })
         let w: Double = 760 * 560 / 750
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        let label = s.addLabel(CGPoint(x: 300, y: 100), target: window)
-        s.setText("Label text", of: label.id)
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.type("Typed text", of: b.id)
         XCTAssertNil(s.marks[0].said, "no words while listening, or before the transcript is ready")
         s.stop()
         await s.transcripts()
         XCTAssertEqual(s.marks[0].said, "Make the cloud green")
         XCTAssertEqual(s.marks[0].fix, "Make the cloud green", "fix defaults to said")
         XCTAssertEqual(s.marks[1].said, "")
-        XCTAssertEqual(s.marks[1].fix, "Label text", "fix defaults to typed first")
-        XCTAssertEqual(s.tokens, 2 * w + Double("Make the cloud green".count + "Label text".count) / 4, accuracy: 0.01,
+        XCTAssertEqual(s.marks[1].fix, "Typed text", "typed wins")
+        XCTAssertEqual(s.tokens, 2 * w + Double("Make the cloud green".count + "Typed text".count) / 4, accuracy: 0.01,
                        "tokens add each mark's words")
 
-        // Edit: retyped words win; said again, the new words replace them.
-        s.listen(to: a.id)
-        s.retype("Make it red", of: a.id)
-        XCTAssertNil(s.listening, "typing wins over the take")
-        XCTAssertEqual(s.marks[0].fix, "Make it red")
+        // Said again (Edit, Speak): the new words replace the old ones.
         s.listen(to: a.id)
         s.stop()
         await s.transcripts()
@@ -221,7 +221,7 @@ final class GuideSessionTests: XCTestCase {
         let dir = try XCTUnwrap(saved)
         let pkg = try GuidePackage.load(from: dir)
         XCTAssertEqual(pkg.guide.marks.map(\.said), ["Drop Unknown", ""])
-        XCTAssertEqual(pkg.guide.marks.map(\.fix), ["Drop Unknown", "Label text"])
+        XCTAssertEqual(pkg.guide.marks.map(\.fix), ["Drop Unknown", "Typed text"])
         XCTAssertEqual(pkg.manifest.title, "Drop Unknown")
         try validate(dir)
     }

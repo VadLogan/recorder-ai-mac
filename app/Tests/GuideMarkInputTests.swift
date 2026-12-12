@@ -1,0 +1,244 @@
+import XCTest
+@testable import Recorder
+
+/// Spec 025: the mark input, marks with no note, Done straight to Ready, stills with their mark, the full-screen view.
+@MainActor
+extension GuideSessionTests {
+    private func esc() -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                         characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+    }
+
+    private func guiding(_ s: GuideSession) -> (PickerModel, () -> PickOutcome??) {
+        let p = PickerModel(screen: NSScreen.screens[0])
+        p.guide = s
+        var outcome: PickOutcome??
+        p.finish = { outcome = .some($0) }
+        return (p, { outcome })
+    }
+
+    // MARK: Input
+
+    func testInputStatePerMark() {
+        let s = session()
+        let (p, _) = guiding(s)
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertEqual(s.input, a.id, "a new mark opens its input")
+        XCTAssertEqual(s.listening, a.id, "and listens")
+        // Typing doesn't stop listening; typed is the mark's typed and fix.
+        s.type("Make it blue", of: a.id)
+        XCTAssertEqual(s.listening, a.id)
+        XCTAssertEqual(s.marks[0].typed, "Make it blue")
+        XCTAssertEqual(s.marks[0].fix, "Make it blue")
+
+        // A new mark finishes the previous one and closes its input; only the latest has one.
+        let b = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)!
+        XCTAssertEqual(s.input, b.id)
+        XCTAssertEqual(s.listening, b.id)
+
+        // ↵ (onSubmit) and the green mic are Stop: finished, input closed.
+        p.stopListening()
+        XCTAssertNil(s.input)
+        XCTAssertNil(s.listening)
+        XCTAssertFalse(mic.running)
+
+        // Speak (and Add a note): the input opens and the mark listens again.
+        p.edit(b.id)
+        XCTAssertEqual(s.input, b.id)
+        XCTAssertEqual(s.listening, b.id)
+        XCTAssertTrue(mic.running)
+
+        // Esc finishes it too.
+        XCTAssertTrue(p.key(esc()))
+        XCTAssertNil(s.input)
+        XCTAssertNil(p.leaving, "Esc with an input open finishes the mark, it doesn't leave")
+    }
+
+    func testToolbarHasNoLabelTool() {
+        XCTAssertEqual(GuideTool.allCases.map(\.rawValue), ["Point", "Draw"])
+        let p = PickerModel(screen: NSScreen.screens[0])
+        p.guide = session()
+        let l = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                 characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37)!
+        XCTAssertFalse(p.key(l), "no L key")
+        XCTAssertEqual(p.tool, .point)
+    }
+
+    func testMicThatDoesNotStartLeavesTheInputOpenToSpeak() async {
+        let s = GuideSession(snap: { _ in throw CancellationError() }, probe: { _ in nil }, mic: BrokenMic())
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertEqual(s.input, a.id)
+        XCTAssertNil(s.listening, "not listening: the mic offers Speak")
+        s.stop()
+        await s.transcripts()
+        XCTAssertEqual(s.marks[0].said, "", "nothing heard")
+        XCTAssertTrue(s.noNote(s.marks[0]))
+    }
+
+    func testInputPlacementBesideTheMarkInsideTheTarget() {
+        let size = MarkInput.size
+        let target = CGRect(x: 100, y: 100, width: 800, height: 600)
+        let pin = CGRect(x: 300, y: 300, width: 28, height: 28)
+        let right = GuideMarksLayer.inputFrame(around: pin, size: size, in: target)
+        XCTAssertEqual(right.minX, pin.maxX + 8)
+        XCTAssertFalse(right.intersects(pin))
+        XCTAssertTrue(target.contains(right))
+        // At the right edge: left of the mark.
+        let edge = CGRect(x: 850, y: 300, width: 28, height: 28)
+        let left = GuideMarksLayer.inputFrame(around: edge, size: size, in: target)
+        XCTAssertEqual(left.maxX, edge.minX - 8)
+        XCTAssertTrue(target.contains(left))
+        // A wide stroke: below it, never over it.
+        let stroke = CGRect(x: 110, y: 200, width: 780, height: 60)
+        let below = GuideMarksLayer.inputFrame(around: stroke, size: size, in: target)
+        XCTAssertFalse(below.intersects(stroke))
+        XCTAssertTrue(target.contains(below))
+    }
+
+    // MARK: No note
+
+    func testNoNoteRule() async {
+        let heard = ["", "", "Make it red"]
+        let count = Counter()
+        let s = session(transcribe: { _ in heard[await count.next()] })
+        let silent = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let typed = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.type("Blue", of: typed.id)
+        XCTAssertFalse(s.noNote(s.marks[0]), "not before its transcript is in")
+        s.stop()
+        await s.transcripts()
+        XCTAssertTrue(s.noNote(s.marks[0]), "no speech and no typing: no note")
+        XCTAssertFalse(s.noNote(s.marks[1]), "typing is a note")
+        s.type("   ", of: typed.id)
+        XCTAssertTrue(s.noNote(s.marks[1]), "only spaces is no note")
+
+        // Add a note: the input reopens and listens; once it has words it is a note again.
+        let (p, _) = guiding(s)
+        p.edit(silent.id)
+        XCTAssertEqual(s.input, silent.id)
+        XCTAssertEqual(s.listening, silent.id)
+        XCTAssertFalse(s.noNote(s.marks[0]), "open again: not shown as skipped")
+        s.stop()
+        await s.transcripts()
+        XCTAssertEqual(s.marks[0].said, "Make it red")
+        XCTAssertFalse(s.noNote(s.marks[0]))
+    }
+
+    func testDoneLeavesOutMarksWithoutANote() async throws {
+        let s = session()
+        let (p, outcome) = guiding(s)
+        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.type("Make it blue", of: b.id)
+        s.addPoint(CGPoint(x: 400, y: 100), target: window)
+        await p.done()
+        XCTAssertFalse(mic.running, "Done stops the microphone")
+        guard case .guide(let saved)?? = outcome() else { return XCTFail("Done goes straight to saving the guide") }
+        XCTAssertEqual(saved.marks.map(\.id), [b.id], "marks without a note are left out")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let written = try await saved.save(root: root)
+        let dir = try XCTUnwrap(written)
+        XCTAssertEqual(try GuidePackage.load(from: dir).guide.marks.map(\.n), [1], "renumbered")
+        try validate(dir)
+    }
+
+    func testDoneWithOnlyNoNoteMarksSavesNothing() async throws {
+        let s = session()
+        let (p, outcome) = guiding(s)
+        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)
+        await p.done()
+        XCTAssertTrue(outcome() == nil, "nothing saved")
+        XCTAssertTrue(p.nothingToSave, "Nothing to save: no mark has a note.")
+        XCTAssertNotNil(p.guide, "guiding goes on")
+        XCTAssertEqual(s.marks.count, 2, "the marks stay, to add a note")
+        p.mode = .area
+        p.place(at: CGPoint(x: p.rect.midX, y: p.rect.midY))
+        XCTAssertFalse(p.nothingToSave, "the next mark clears the notification")
+
+        // Saving from the leave alert leaves them out too: nothing written.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = try await s.save(root: root)
+        XCTAssertNil(saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path), "nothing written")
+    }
+
+    func testHotKeyIsDone() async {
+        let s = session()
+        let (p, outcome) = guiding(s)
+        s.type("Blue", of: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
+        p.hotKey()
+        for _ in 0..<50 where outcome() == nil { await Task.yield() }
+        guard case .guide?? = outcome() else { return XCTFail("⌃⌥R saves and opens Ready") }
+    }
+
+    // MARK: Stills
+
+    func testMarkGeometryOnAStillOfADifferentPixelSize() {
+        // A 760 × 560 pt target, its still 1520 × 1120 px, shown in Ready's 160 × 100 thumbnail.
+        let size = CGSize(width: 760, height: 560)
+        let rect = StillGeometry.fit(CGSize(width: 1520, height: 1120), in: CGSize(width: 160, height: 100))
+        XCTAssertEqual(rect.height, 100, accuracy: 0.001)
+        XCTAssertEqual(rect.width, 100 * 760 / 560, accuracy: 0.001)
+        XCTAssertEqual(rect.minX, (160 - rect.width) / 2, accuracy: 0.001)
+        let p = StillGeometry.map(CGPoint(x: 380, y: 310), from: size, onto: rect)
+        XCTAssertEqual(p.x, 80, accuracy: 0.001, "the exact point, centred")
+        XCTAssertEqual(p.y, 310.0 / 560 * 100, accuracy: 0.001)
+        // A stroke maps point by point.
+        let stroke = [CGPoint(x: 0, y: 0), CGPoint(x: 760, y: 560)].map { StillGeometry.map($0, from: size, onto: rect) }
+        XCTAssertEqual(stroke[0], rect.origin)
+        XCTAssertEqual(stroke[1].x, rect.maxX, accuracy: 0.001)
+        XCTAssertEqual(stroke[1].y, rect.maxY, accuracy: 0.001)
+        // The badge sits beside the click, not on it, inside the still.
+        let mark = StillMark(n: 1, kind: .click, point: CGPoint(x: 380, y: 310), size: size)
+        let badge = try! XCTUnwrap(StillGeometry.badgeCentre(mark, in: rect))
+        XCTAssertGreaterThan(hypot(badge.x - p.x, badge.y - p.y), StillGeometry.ring(rect.width) / 2)
+        XCTAssertTrue(rect.contains(badge))
+    }
+
+    func testReadyItemsCarryTheExactPointAndStroke() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let s = session()
+        s.type("Blue", of: s.addPoint(CGPoint(x: 480, y: 360), target: window).id)
+        let stroke = [CGPoint(x: 310, y: 434), CGPoint(x: 510, y: 470)]
+        s.type("Legend", of: s.addDrawing(stroke, target: window)!.id)
+        let job = GuideJob(session: s)
+        XCTAssertEqual(job.items.map(\.mark.point), [CGPoint(x: 380, y: 310), nil])
+        await job.run(root: root)
+        XCTAssertTrue(job.isReady)
+        XCTAssertEqual(job.items[0].mark.point, CGPoint(x: 380, y: 310), "from guide.json")
+        XCTAssertEqual(job.items[1].mark.strokes, [[CGPoint(x: 210, y: 384), CGPoint(x: 410, y: 420)]], "from strokes/2.json")
+        let library = Library(root: root)
+        library.refreshGuides()
+        let reopened = GuideJob(item: try XCTUnwrap(library.guides.first))
+        XCTAssertEqual(reopened.items[1].mark.strokes, job.items[1].mark.strokes)
+    }
+
+    func testFullScreenSelection() {
+        let s = session()
+        for x in [100.0, 200, 300] { s.addPoint(CGPoint(x: x, y: 100), target: window) }
+        let job = GuideJob(session: s)
+        XCTAssertEqual(job.selected, 1)
+        job.openFullScreen(2)
+        XCTAssertTrue(job.fullScreen)
+        XCTAssertEqual(job.selected, 2)
+        job.next(); XCTAssertEqual(job.selected, 3)
+        job.next(); XCTAssertEqual(job.selected, 1, "wraps at the end")
+        job.previous(); XCTAssertEqual(job.selected, 3, "wraps at the start")
+        job.select(2)
+        job.closeFullScreen()
+        XCTAssertFalse(job.fullScreen)
+        XCTAssertEqual(job.selected, 2, "Ready keeps the still last shown")
+    }
+}
+
+@MainActor
+final class BrokenMic: GuideMic {
+    var voice: Set<VoiceProblem> = []
+    func start(_ file: URL) throws { throw CocoaError(.featureUnsupported) }
+    func stop() {}
+}
