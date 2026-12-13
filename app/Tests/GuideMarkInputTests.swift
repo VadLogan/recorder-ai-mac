@@ -23,35 +23,72 @@ extension GuideSessionTests {
         let s = session()
         let (p, _) = guiding(s)
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        XCTAssertEqual(s.input, a.id, "a new mark opens its input")
-        XCTAssertEqual(s.listening, a.id, "and listens")
-        // Typing doesn't stop listening; typed is the mark's typed and fix.
+        XCTAssertEqual(s.input, a.id, "a Point opens its input")
+        XCTAssertNil(s.listening, "not listening: the mic is off until Speak (B-031)")
+        XCTAssertFalse(mic.running, "nothing recorded, no microphone permission asked")
+
+        // Speak listens; typing doesn't stop listening; typed is the mark's typed and fix.
+        p.speak(a.id)
+        XCTAssertEqual(s.listening, a.id)
+        XCTAssertTrue(mic.running)
         s.type("Make it blue", of: a.id)
         XCTAssertEqual(s.listening, a.id)
         XCTAssertEqual(s.marks[0].typed, "Make it blue")
         XCTAssertEqual(s.marks[0].fix, "Make it blue")
 
-        // A new mark finishes the previous one and closes its input; only the latest has one.
-        let b = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)!
-        XCTAssertEqual(s.input, b.id)
-        XCTAssertEqual(s.listening, b.id)
-
-        // ↵ (onSubmit) and the green mic are Stop: finished, input closed.
+        // Stop listening: the mic goes off, the input stays open.
         p.stopListening()
+        XCTAssertNil(s.listening)
+        XCTAssertFalse(mic.running)
+        XCTAssertEqual(s.input, a.id, "Stop listening keeps the input open")
+
+        // ↵ (onSubmit) finishes the mark and closes the input.
+        p.speak(a.id)
+        p.finishMark()
         XCTAssertNil(s.input)
         XCTAssertNil(s.listening)
         XCTAssertFalse(mic.running)
 
-        // Speak (and Add a note): the input opens and the mark listens again.
-        p.edit(b.id)
-        XCTAssertEqual(s.input, b.id)
-        XCTAssertEqual(s.listening, b.id)
-        XCTAssertTrue(mic.running)
+        // A new mark finishes the previous one; only the latest has an input.
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        p.speak(b.id)
+        let c = s.addPoint(CGPoint(x: 400, y: 100), target: window)
+        XCTAssertEqual(s.input, c.id)
+        XCTAssertNil(s.listening, "the new mark opens not listening")
+        XCTAssertFalse(mic.running)
 
         // Esc finishes it too.
         XCTAssertTrue(p.key(esc()))
         XCTAssertNil(s.input)
         XCTAssertNil(p.leaving, "Esc with an input open finishes the mark, it doesn't leave")
+    }
+
+    /// B-031: a Draw stroke opens no input; its pin does, not listening.
+    func testDrawOpensNoInputUntilItsPinIsClicked() {
+        let s = session()
+        let (p, _) = guiding(s)
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let d = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)!
+        XCTAssertNil(s.input, "finishing a stroke opens no input, and finishes the Point before it")
+        XCTAssertNil(s.listening)
+        XCTAssertTrue(s.noNote(s.marks[1]), "a Draw never opened has no note")
+        XCTAssertNil(p.card)
+
+        p.tapPin(d.id)
+        XCTAssertEqual(s.input, d.id, "clicking a Draw pin opens its input")
+        XCTAssertNil(s.listening, "not listening")
+        XCTAssertFalse(s.noNote(s.marks[1]), "open: not shown as skipped")
+        s.type("Make it bigger", of: d.id)
+        p.finishMark()
+        XCTAssertFalse(s.noNote(s.marks[1]), "with a description the pin turns orange")
+
+        // A Point pin opens its card, as before.
+        p.tapPin(a.id)
+        XCTAssertEqual(p.card, a.id)
+        XCTAssertNil(s.input)
+        XCTAssertEqual(GuideMarksLayer.pinHelp(s.marks[0], 1, noNote: false), "Mark 1 · Point")
+        XCTAssertEqual(GuideMarksLayer.pinHelp(s.marks[1], 2, noNote: false), "Mark 2 · Draw")
+        XCTAssertEqual(GuideMarksLayer.pinHelp(s.marks[1], 2, noNote: true), "Click on me to add description")
     }
 
     func testToolbarHasNoLabelTool() {
@@ -67,12 +104,12 @@ extension GuideSessionTests {
     func testMicThatDoesNotStartLeavesTheInputOpenToSpeak() async {
         let s = GuideSession(snap: { _ in throw CancellationError() }, probe: { _ in nil }, mic: BrokenMic())
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.listen(to: a.id)
         XCTAssertEqual(s.input, a.id)
         XCTAssertNil(s.listening, "not listening: the mic offers Speak")
         s.stop()
         await s.transcripts()
-        XCTAssertEqual(s.marks[0].said, "", "nothing heard")
-        XCTAssertTrue(s.noNote(s.marks[0]))
+        XCTAssertTrue(s.noNote(s.marks[0]), "nothing heard")
     }
 
     func testInputPlacementBesideTheMarkInsideTheTarget() {
@@ -102,7 +139,9 @@ extension GuideSessionTests {
         let count = Counter()
         let s = session(transcribe: { _ in heard[await count.next()] })
         let silent = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.listen(to: silent.id)
         let typed = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.listen(to: typed.id)
         s.type("Blue", of: typed.id)
         XCTAssertFalse(s.noNote(s.marks[0]), "not before its transcript is in")
         s.stop()
@@ -112,12 +151,14 @@ extension GuideSessionTests {
         s.type("   ", of: typed.id)
         XCTAssertTrue(s.noNote(s.marks[1]), "only spaces is no note")
 
-        // Add a note: the input reopens and listens; once it has words it is a note again.
+        // Add a note: the input reopens, not listening; once it has words it is a note again.
         let (p, _) = guiding(s)
         p.edit(silent.id)
         XCTAssertEqual(s.input, silent.id)
-        XCTAssertEqual(s.listening, silent.id)
+        XCTAssertNil(s.listening, "Add a note opens with the mic off")
+        XCTAssertFalse(mic.running)
         XCTAssertFalse(s.noNote(s.marks[0]), "open again: not shown as skipped")
+        p.speak(silent.id)
         s.stop()
         await s.transcripts()
         XCTAssertEqual(s.marks[0].said, "Make it red")
@@ -136,6 +177,7 @@ extension GuideSessionTests {
         for row in rows {
             let s = session(transcribe: { _ in row.heard })
             let mark = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+            s.listen(to: mark.id)
             if let typed = row.typed { s.type(typed, of: mark.id) }
             s.stop()
             await s.transcripts()

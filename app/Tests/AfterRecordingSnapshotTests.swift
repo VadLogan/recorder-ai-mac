@@ -67,8 +67,8 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         let session = GuideSession(snap: { _ in image }, probe: { _ in .init(role: "button", label: "Storage") }, mic: FakeMic(),
                                    transcribe: { _ in "This colour should be green or red, not grey" })
         let target = CaptureTarget(mode: .window, displayID: 1, rect: CGRect(x: 0, y: 0, width: 1280, height: 800), appName: "Cloud Console")
-        session.addPoint(CGPoint(x: 640, y: 300), target: target)
-        session.addDrawing([CGPoint(x: 200, y: 600), CGPoint(x: 500, y: 640)], target: target)
+        session.listen(to: session.addPoint(CGPoint(x: 640, y: 300), target: target).id)
+        session.listen(to: session.addDrawing([CGPoint(x: 200, y: 600), CGPoint(x: 500, y: 640)], target: target)!.id)
         session.stop()
         let job = GuideJob(session: session)
         capture.showGuide(job)

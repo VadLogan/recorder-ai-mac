@@ -376,11 +376,27 @@ final class PickerModel {
 
     // MARK: Listening and the mark input (016, 025)
 
-    /// The green mic, ↵ or Esc in the input: the mark is finished and its input closes.
-    func stopListening() { guide?.stop() }
+    /// ↵ or Esc in the input: the mark is finished and its input closes.
+    func finishMark() { guide?.stop() }
 
-    /// Add a note or Edit on a finished mark's card, or Speak in the input: its input opens and it listens again.
-    func edit(_ id: UUID) { guide?.listen(to: id) }
+    /// The green mic (Stop listening): the mic goes off, the input stays open.
+    func stopListening() { guide?.stopListening() }
+
+    /// Speak in the input: the mark listens.
+    func speak(_ id: UUID) { guide?.listen(to: id) }
+
+    /// Add a note or Edit on a finished mark's card: its input opens, the mic off (B-031).
+    func edit(_ id: UUID) { guide?.open(id) }
+
+    /// A finished pin clicked: a Draw pin opens its input (B-031); a Point pin opens or closes its card (016).
+    func tapPin(_ id: UUID) {
+        if guide?.marks.first(where: { $0.id == id })?.kind == .drawing {
+            card = nil
+            edit(id)
+        } else {
+            card = card == id ? nil : id
+        }
+    }
 
     func delete(_ id: UUID) { guide?.remove(id) }
 
@@ -419,7 +435,7 @@ final class PickerModel {
         if saving { return true }
         // Esc: finishes the open mark (016, 025), else leaves the guide (017 asks first if there is a draft).
         if event.keyCode == 53 {
-            if guide?.input != nil || guide?.listening != nil { stopListening() } else { leave(.cancel) }
+            if guide?.input != nil || guide?.listening != nil { finishMark() } else { leave(.cancel) }
             return true
         }
         if mods == .command, char == "z" { undo(); return true }

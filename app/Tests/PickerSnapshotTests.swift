@@ -41,10 +41,12 @@ final class PickerSnapshotTests: XCTestCase {
                 guide.addPoint(CGPoint(x: r.minX + 80, y: r.minY + 90), target: target)
                 let d = guide.addDrawing([CGPoint(x: r.midX - 60, y: r.midY), CGPoint(x: r.midX, y: r.midY - 40), CGPoint(x: r.midX + 60, y: r.midY)],
                                          target: target)
-                guide.stop()
-                if let d { guide.type("Bigger", of: d.id) }
+                if let d { guide.open(d.id); guide.type("Bigger", of: d.id); guide.stop() }
+                // A second Draw never opened: no note (B-031).
+                guide.addDrawing([CGPoint(x: r.maxX - 160, y: r.minY + 60), CGPoint(x: r.maxX - 80, y: r.minY + 100)], target: target)
                 let c = guide.addPoint(CGPoint(x: r.minX + 120, y: r.maxY - 80), target: target)
                 guide.type(typed, of: c.id)
+                if typed.isEmpty { guide.listen(to: c.id) }
             }
             return m
         }
