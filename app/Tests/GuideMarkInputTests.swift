@@ -124,6 +124,26 @@ extension GuideSessionTests {
         XCTAssertFalse(s.noNote(s.marks[0]))
     }
 
+    /// B-029: what Whisper hears in silence or noise is not a note; real words and typing always are.
+    func testFillerTranscriptIsNoNote() async {
+        let rows: [(heard: String, typed: String?, note: Bool)] = [
+            ("Thank you.", nil, false), ("  you ", nil, false), ("[BLANK_AUDIO]", nil, false), ("(music)", nil, false),
+            ("…", nil, false), ("...", nil, false), ("?!", nil, false), ("[Music] (coughs)", nil, false),
+            ("Thanks for watching!", nil, false), ("THANK YOU", nil, false), ("*sighs*", nil, false),
+            ("Make it red", nil, true), ("Thank you, make it bigger", nil, true), ("No", nil, true), ("OK.", nil, true),
+            ("Thank you.", "Thank you.", true), ("", "you", true),
+        ]
+        for row in rows {
+            let s = session(transcribe: { _ in row.heard })
+            let mark = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+            if let typed = row.typed { s.type(typed, of: mark.id) }
+            s.stop()
+            await s.transcripts()
+            XCTAssertEqual(s.marks[0].hasNote, row.note, "heard \(row.heard.debugDescription), typed \(String(describing: row.typed))")
+            XCTAssertEqual(s.noNote(s.marks[0]), !row.note, "heard \(row.heard.debugDescription)")
+        }
+    }
+
     func testDoneLeavesOutMarksWithoutANote() async throws {
         let s = session()
         let (p, outcome) = guiding(s)
