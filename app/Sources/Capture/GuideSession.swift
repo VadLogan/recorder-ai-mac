@@ -111,8 +111,9 @@ final class GuideSession {
         return marks.filter { $0.target.isSame(as: target) }
     }
 
-    /// Finished, transcribed, and nothing said or typed (025): Claude would skip it.
-    func noNote(_ mark: Mark) -> Bool { input != mark.id && mark.said != nil && !mark.hasNote }
+    /// Not open, no words, and nothing left to transcribe (025): Claude would skip it. A mark that never listened, such as
+    /// a Draw never opened (B-031), has nothing to wait for.
+    func noNote(_ mark: Mark) -> Bool { input != mark.id && !mark.hasNote && (mark.said != nil || mark.takes == 0) }
 
     /// After Done's transcripts: marks without a note are left out of the guide.
     func dropNoNotes() { marks.removeAll { !$0.hasNote } }
@@ -160,12 +161,19 @@ final class GuideSession {
 
     // MARK: Listening (spec 016)
 
-    /// The mark's input opens and it listens: a new mark, Add a note, or Speak. The mark open before is finished.
-    func listen(to id: UUID) {
-        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+    /// The mark's input opens with the mic off (B-031): a Point placed, a Draw pin clicked, Add a note or Edit. The mark
+    /// open before is finished.
+    func open(_ id: UUID) {
+        guard marks.contains(where: { $0.id == id }) else { return }
         endTake(transcribe: true)
         notice = nil
         input = id
+    }
+
+    /// Speak: the mark's input opens if it isn't, and the mark listens. The mic (and its permission) starts only here.
+    func listen(to id: UUID) {
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        if input != id || listening != nil { open(id) }
         let url = FileManager.default.temporaryDirectory.appending(path: "guide-\(UUID().uuidString).caf")
         do {
             try mic.start(url)
@@ -186,12 +194,14 @@ final class GuideSession {
         }
     }
 
-    /// Stop on the mic, ↵ or Esc in the input: the mark is finished, its input closes, nothing listens until the next mark.
+    /// Stop listening on the mic: the mic goes off, the input stays open for typing.
+    func stopListening() { endTake(transcribe: true) }
+
+    /// ↵ or Esc in the input: the mark is finished, its input closes, nothing listens.
     func stop() {
         guard let id = input ?? listening else { return }
         endTake(transcribe: true)
         input = nil
-        if let i = marks.firstIndex(where: { $0.id == id }), marks[i].said == nil, marks[i].takes == 0 { marks[i].said = "" }
         notice = id
     }
 
@@ -270,9 +280,16 @@ final class GuideSession {
                     app: target.appName ?? target.windowIDs.first.flatMap(ElementProbe.appName), still: Task { try await snap(target) })
     }
 
+    /// A Point opens its input; a Draw opens none until its pin is clicked (B-031). Either finishes the mark open before.
     private func append(_ mark: Mark) -> Mark {
         marks.append(mark)
-        listen(to: mark.id)
+        if mark.kind == .click {
+            open(mark.id)
+        } else {
+            endTake(transcribe: true)
+            input = nil
+            notice = nil
+        }
         return marks[marks.count - 1]
     }
 

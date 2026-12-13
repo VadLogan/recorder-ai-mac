@@ -161,9 +161,12 @@ final class GuideSessionTests: XCTestCase {
         let s = session()
         XCTAssertNil(s.listening, "no mark: not listening")
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        XCTAssertEqual(s.listening, a.id, "mark 1 listens")
-        let b = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: window)!
-        XCTAssertEqual(s.listening, b.id, "a new mark finishes mark 1 and listens")
+        XCTAssertNil(s.listening, "a new mark doesn't listen until Speak (B-031)")
+        s.listen(to: a.id)
+        XCTAssertEqual(s.listening, a.id, "Speak: mark 1 listens")
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        XCTAssertNil(s.listening, "a new mark finishes mark 1")
+        s.listen(to: b.id)
         s.stop()
         XCTAssertNil(s.listening)
         XCTAssertEqual(s.notice, b.id, "Stop shows the next-still notification for mark 2")
@@ -178,6 +181,7 @@ final class GuideSessionTests: XCTestCase {
         var finished = false
         picker.finish = { _ in finished = true }
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.listen(to: a.id)
         XCTAssertEqual(s.listening, a.id)
         let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
@@ -207,9 +211,13 @@ final class GuideSessionTests: XCTestCase {
         let s = session()
         XCTAssertFalse(mic.running, "no audio before the first mark")
         XCTAssertEqual(mic.files.count, 0)
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        XCTAssertFalse(mic.running, "a new mark doesn't record until Speak (B-031)")
+        s.listen(to: a.id)
         XCTAssertTrue(mic.running)
-        s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        XCTAssertFalse(mic.running)
+        s.listen(to: b.id)
         XCTAssertTrue(mic.running)
         XCTAssertEqual(mic.files.count, 2, "one take per mark")
         s.stop()
@@ -224,7 +232,9 @@ final class GuideSessionTests: XCTestCase {
         let s = session(transcribe: { _ in heard[await count.next()] })
         let w: Double = 760 * 560 / 750
         let a = s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.listen(to: a.id)
         let b = s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.listen(to: b.id)
         s.type("Typed text", of: b.id)
         XCTAssertNil(s.marks[0].said, "no words while listening, or before the transcript is ready")
         s.stop()
@@ -259,7 +269,7 @@ final class GuideSessionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             return "Make the button blue"
         })
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
+        s.listen(to: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
         XCTAssertNotNil(s.listening)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

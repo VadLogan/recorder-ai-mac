@@ -63,13 +63,23 @@ struct GuideMarksLayer: View {
                 let f = Self.inputFrame(around: area(of: mark), size: MarkInput.size, in: target)
                 MarkInput(n: n, listening: guide.listening == id, voice: guide.voice,
                           text: Binding(get: { mark.typed ?? "" }, set: { guide.type($0, of: id) }),
-                          finish: model.stopListening, speak: { model.edit(id) })
+                          finish: model.finishMark, stopListening: model.stopListening, speak: { model.speak(id) })
                     .id(id)
                     .offset(x: f.minX, y: f.minY)
             }
             if let id = card, let n = guide.number(of: id), let mark = shown.first(where: { $0.id == id }) {
                 Group {
-                    if guide.noNote(mark) {
+                    if guide.noNote(mark), mark.kind == .drawing, focused != id {
+                        // B-031: a Draw pin takes its description when clicked.
+                        Text(Self.pinHelp(mark, n, noNote: true))
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(GuideStyle.ink)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                            .shadow(color: .black.opacity(0.3), radius: 10, y: 6)
+                            .environment(\.colorScheme, .light)
+                            .fixedSize()
+                            .allowsHitTesting(false)
+                    } else if guide.noNote(mark) {
                         NoNoteCard(n: n, addNote: { close(); model.edit(id) }, delete: { close(); model.delete(id) })
                     } else {
                         MarkCard(mark: mark, n: n, edit: { close(); model.edit(id) }, delete: { close(); model.delete(id) })
@@ -140,24 +150,32 @@ struct GuideMarksLayer: View {
         .allowsHitTesting(false)
     }
 
-    /// Numbered pin: orange, or white with a grey dashed ring when the mark has no note (025). A finished pin opens its
-    /// card, hovered, focused or clicked (016).
+    /// The pin's help: its number and tool (B-030); a Draw pin with no description asks for a click (B-031).
+    nonisolated static func pinHelp(_ mark: GuideSession.Mark, _ n: Int, noNote: Bool) -> String {
+        mark.kind == .drawing ? (noNote ? "Click on me to add description" : "Mark \(n) · Draw") : "Mark \(n) · Point"
+    }
+
+    /// Numbered pin: a circle for Point, a rounded square for Draw (B-030). Orange, or white with a grey dashed border when
+    /// the mark has no note (025). A finished pin opens its card, hovered, focused or clicked (016); a Draw pin's click
+    /// opens its input (B-031).
     private func pin(_ mark: GuideSession.Mark, _ n: Int) -> some View {
         let finished = guide.input != mark.id
         let noNote = guide.noNote(mark)
+        let shape = mark.kind == .drawing ? AnyShape(RoundedRectangle(cornerRadius: 6)) : AnyShape(Circle())
+        let halo = mark.kind == .drawing ? AnyShape(RoundedRectangle(cornerRadius: 9)) : AnyShape(Circle())
         return Text("\(n)")
             .font(.caption.weight(.bold)).foregroundStyle(noNote ? Color(white: 0.29) : .white)
             .frame(width: 24, height: 24)
-            .background(noNote ? Color.white : GuideStyle.orange, in: Circle())
+            .background(noNote ? Color.white : GuideStyle.orange, in: shape)
             .overlay {
                 if noNote {
-                    Circle().strokeBorder(GuideStyle.grey, style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                    shape.stroke(GuideStyle.grey, style: StrokeStyle(lineWidth: 2, dash: [3, 2])).padding(1)
                 } else {
-                    Circle().strokeBorder(.white, lineWidth: 2)
+                    shape.stroke(.white, lineWidth: 2).padding(1)
                 }
             }
-            .background(Circle().fill((noNote ? GuideStyle.grey : GuideStyle.orange).opacity(0.3)).padding(-4))
-            .contentShape(Circle())
+            .background(halo.fill((noNote ? GuideStyle.grey : GuideStyle.orange).opacity(0.3)).padding(-4))
+            .contentShape(shape)
             .onHover { inside in
                 if inside { hovered = mark.id } else {
                     // Time to reach the card, which starts at the pin.
@@ -167,23 +185,24 @@ struct GuideMarksLayer: View {
                     }
                 }
             }
-            .onTapGesture { model.card = model.card == mark.id ? nil : mark.id }
+            .onTapGesture { model.tapPin(mark.id) }
             .focusable(finished)
             .focused($focused, equals: mark.id)
             .focusEffectDisabled()
             .allowsHitTesting(finished)
-            .help(noNote ? "Mark \(n) · No note" : finished ? "Mark \(n) · Done" : "Mark \(n) · Listening")
+            .help(Self.pinHelp(mark, n, noNote: noNote))
             .offset(x: mark.displayPoint.x - 12, y: mark.displayPoint.y - 12)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(noNote ? "Mark \(n), no note: Claude will skip it" : mark.accessibilityLabel(n))
-            .accessibilityValue(noNote ? "" : finished ? "Done. \(mark.fix)" : "Listening")
+            .accessibilityValue(noNote ? "" : finished ? "Done. \(mark.fix)" : guide.listening == mark.id ? "Listening" : "Open")
             .accessibilityAddTraits(finished ? .isButton : [])
-            .accessibilityAction { if finished { model.card = mark.id } }
+            .accessibilityAction { if finished { if mark.kind == .drawing { model.tapPin(mark.id) } else { model.card = mark.id } } }
     }
 }
 
 /// Design Flow5, Flow6, FlowLabel (025): the latest mark's input. 011's bot head (green light while listening, voice
-/// check colours, grey otherwise), the words, and the mic: Stop listening, or Speak. ↵ and Esc finish the mark.
+/// check colours, grey otherwise), the words, and the mic: Speak, or Stop listening (the input stays). It opens with the
+/// mic off (B-031). ↵ and Esc finish the mark.
 struct MarkInput: View {
     static let size = CGSize(width: 290, height: 42)
     let n: Int
@@ -191,6 +210,7 @@ struct MarkInput: View {
     let voice: Set<VoiceProblem>
     @Binding var text: String
     let finish: () -> Void
+    let stopListening: () -> Void
     let speak: () -> Void
     @FocusState private var typing: Bool
 
@@ -213,7 +233,7 @@ struct MarkInput: View {
             .frame(width: 30, height: 30)
             .help(listening ? (status.poorVoice ? status.help : "Listening") : "Not listening")
             // No live words while listening (016): "Listening…" until something is typed.
-            TextField("", text: $text, prompt: Text(listening ? "Listening…" : "Say it, or type…").foregroundStyle(Color(white: 0.45)))
+            TextField("", text: $text, prompt: Text(listening ? "Listening…" : "Type or say what to change").foregroundStyle(Color(white: 0.45)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(GuideStyle.ink)
@@ -221,7 +241,7 @@ struct MarkInput: View {
                 .onSubmit(finish)
                 .onExitCommand(perform: finish)
                 .accessibilityLabel("What to change at mark \(n)")
-            Button(action: listening ? finish : speak) {
+            Button(action: listening ? stopListening : speak) {
                 Image(systemName: listening ? "mic.fill" : "mic")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(listening ? .white : Color(white: 0.3))
@@ -231,7 +251,7 @@ struct MarkInput: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(listening ? "Stop listening" : "Speak")
-            .help(listening ? "Stop listening and finish this mark (↵ or Esc)" : "Speak: listen again")
+            .help(listening ? "Stop listening (↵ or Esc finishes the mark)" : "Speak")
         }
         .padding(4)
         .frame(width: Self.size.width, height: Self.size.height)
@@ -311,7 +331,7 @@ struct NoNoteCard: View {
                         .background(GuideStyle.blue, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
-                .help("Open its input and listen again")
+                .help("Open its input to type or speak")
                 Button(action: delete) {
                     Text("Delete").font(.system(size: 12, weight: .semibold)).foregroundStyle(GuideStyle.red)
                         .padding(.vertical, 7).padding(.horizontal, 10)

@@ -42,7 +42,7 @@ extension GuideSessionTests {
         for how in [GuideLeave.video, .cancel, .quit, .targetClosed] {
             let s = session()
             let (p, box) = picker(s)
-            s.addPoint(CGPoint(x: 200, y: 100), target: window)
+            s.listen(to: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
             XCTAssertTrue(mic.running)
             p.leave(how)
             XCTAssertEqual(p.leaving, how)
@@ -110,8 +110,8 @@ extension GuideSessionTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let s = session(transcribe: { _ in "Make the cloud green" })
-        s.addPoint(CGPoint(x: 200, y: 100), target: window)
-        s.addPoint(CGPoint(x: 300, y: 100), target: window)
+        s.listen(to: s.addPoint(CGPoint(x: 200, y: 100), target: window).id)
+        s.listen(to: s.addPoint(CGPoint(x: 300, y: 100), target: window).id)
         let job = GuideJob(session: s)
         XCTAssertFalse(job.isReady)
         XCTAssertEqual(job.header, "Step 1 of 4")
