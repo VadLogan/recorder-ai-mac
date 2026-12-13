@@ -83,7 +83,13 @@ final class GuideSessionTests: XCTestCase {
         chrome.windowIDs = [11, 12]
         XCTAssertEqual(RecordingSession.configuration(for: chrome).sourceRect, chrome.rect)
         chrome.windowIDs = [11]
-        XCTAssertEqual(RecordingSession.configuration(for: chrome).sourceRect.isEmpty, true, "one window: captured on its own, no crop")
+        XCTAssertEqual(RecordingSession.configuration(for: chrome).sourceRect, chrome.rect, "one window: cropped too, so panels over it show (B-032)")
+    }
+
+    /// B-032: window mode hides other apps' normal windows but keeps their floating panels (a grammar tip over the window).
+    func testWindowModeHidesOnlyOtherNormalWindows() {
+        let windows: [(id: CGWindowID, layer: Int)] = [(11, 0), (20, 0), (30, 3), (31, 25), (40, -2147483624)]
+        XCTAssertEqual(RecordingSession.coveringWindows(windows, picked: [11]), [20])
     }
 
     func testNoMarksSavesNothing() async throws {

@@ -30,6 +30,8 @@ final class RecordingSession {
     @ObservationIgnored private var ticker: Timer?
     /// Area in Quartz global points at the start (window mode: the window's frame then).
     @ObservationIgnored private let globalRect: CGRect
+    /// Window mode: the stream's configuration, whose crop moves with the window (`followWindow`).
+    @ObservationIgnored private let config: SCStreamConfiguration
 
     var level: LengthLevel { LengthLevel(seconds: elapsed) }
     var status: RecordingStatus { RecordingStatus(length: level, voice: voice) }
@@ -54,6 +56,7 @@ final class RecordingSession {
         }
 
         let config = Self.configuration(for: target)
+        self.config = config
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.captureMicrophone = true
@@ -83,39 +86,59 @@ final class RecordingSession {
                 self.micLevel = self.sink.level
                 let voice = self.sink.voice
                 if voice != self.voice { self.voice = voice }
+                self.followWindow()
             }
         }
         log.info("Recording \(self.id, privacy: .public) into \(self.dir.path, privacy: .public)")
     }
 
-    /// The window alone in window mode; otherwise the display without the app's own windows (HUD, frame, label, guide marks).
+    /// The display without the app's own windows (HUD, frame, label, guide marks). Window mode, cropped to the window
+    /// (`configuration`), also hides every other app's normal window, so the picked window shows as it is on screen:
+    /// with the floating panels other apps put over it (a grammar tip, a popover), not covered by other windows (B-032).
     static func filter(for target: CaptureTarget, content: SCShareableContent) throws -> SCContentFilter {
-        if target.mode == .window, target.windowIDs.count == 1, let windowID = target.windowIDs.first {
-            guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
-            return SCContentFilter(desktopIndependentWindow: window)
-        }
         guard let display = content.displays.first(where: { $0.displayID == target.displayID }) else {
             throw CaptureError.notFound("display")
         }
-        if target.mode == .window, !target.windowIDs.isEmpty {
-            // One visible window drawn from several (B-017): just those windows, cropped to their joint frame (`configuration`).
-            // ponytail: the crop stays where the window was at the start; follow it if apps like this get moved mid-recording.
-            let windows = content.windows.filter { target.windowIDs.contains($0.windowID) }
-            guard windows.count == target.windowIDs.count else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
-            return SCContentFilter(display: display, including: windows)
+        guard target.mode == .window, !target.windowIDs.isEmpty else {
+            let ourApp = content.applications.filter { $0.processID == getpid() }
+            return SCContentFilter(display: display, excludingApplications: ourApp, exceptingWindows: [])
         }
-        let ourApp = content.applications.filter { $0.processID == getpid() }
-        return SCContentFilter(display: display, excludingApplications: ourApp, exceptingWindows: [])
+        let otherApps = content.applications.filter { $0.processID != getpid() }
+        let picked = content.windows.filter { target.windowIDs.contains($0.windowID) }
+        guard picked.count == target.windowIDs.count else { throw CaptureError.notFound(target.appName.map { "\($0) window" } ?? "window") }
+        let covering = Set(coveringWindows(content.windows.map { ($0.windowID, $0.windowLayer) }, picked: target.windowIDs))
+        // ponytail: normal windows opened after the start aren't hidden; refresh the filter (updateContentFilter) if that bites.
+        return SCContentFilter(display: display, including: otherApps,
+                               exceptingWindows: content.windows.filter { covering.contains($0.windowID) })
     }
 
-    /// Output size (long side ≤ 1280) and, in area mode or for a window drawn from several, the part of the display to capture.
+    /// Other windows at the normal level (0): the ones that could cover the picked window. Panels, menus and the desktop sit on other levels.
+    static func coveringWindows(_ windows: [(id: CGWindowID, layer: Int)], picked: [CGWindowID]) -> [CGWindowID] {
+        windows.filter { $0.layer == 0 && !picked.contains($0.id) }.map(\.id)
+    }
+
+    /// Output size (long side ≤ 1280) and, in area and window mode, the part of the display to capture.
     static func configuration(for target: CaptureTarget) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         let frame = TokenEstimator.frameSize(for: target.rect.size)
         config.width = Int(frame.width)
         config.height = Int(frame.height)
-        if target.mode == .area || target.windowIDs.count > 1 { config.sourceRect = target.rect }
+        if target.mode != .screen { config.sourceRect = target.rect }
         return config
+    }
+
+    /// Window mode records the window and follows it if it moves: the crop goes where the window is now.
+    /// ponytail: position only, size stays as at the start; a window dragged to another display stays cropped on the first.
+    private func followWindow() {
+        guard target.mode == .window, target.windowIDs.count == 1, let id = target.windowIDs.first,
+              let frame = Self.windowFrame(id) else { return }
+        let origin = CGDisplayBounds(target.displayID).origin
+        let rect = CGRect(origin: CGPoint(x: frame.minX - origin.x, y: frame.minY - origin.y), size: target.rect.size)
+        guard rect != config.sourceRect else { return }
+        config.sourceRect = rect
+        stream.updateConfiguration(config) { error in
+            if let error { log.error("Following the window: \(error.localizedDescription, privacy: .public)") }
+        }
     }
 
     static func windowFrame(_ id: CGWindowID) -> CGRect? {
