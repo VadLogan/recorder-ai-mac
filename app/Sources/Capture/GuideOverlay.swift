@@ -52,14 +52,14 @@ struct GuideMarksLayer: View {
                 .offset(x: target.minX - 3, y: max(0, target.minY - 25))
                 .allowsHitTesting(false)
 
-            ForEach(guide.marks) { mark in
+            ForEach(shown) { mark in
                 strokePath(mark.strokes.map { $0.map { offset($0, mark) } })
             }
             strokePath([model.stroke])
-            ForEach(Array(guide.marks.enumerated()), id: \.element.id) { i, mark in
-                pin(mark, i + 1)
+            ForEach(shown) { mark in
+                if let n = guide.number(of: mark.id) { pin(mark, n) }
             }
-            if let id = guide.input, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
+            if let id = guide.input, let n = guide.number(of: id), let mark = shown.first(where: { $0.id == id }) {
                 let f = Self.inputFrame(around: area(of: mark), size: MarkInput.size, in: target)
                 MarkInput(n: n, listening: guide.listening == id, voice: guide.voice,
                           text: Binding(get: { mark.typed ?? "" }, set: { guide.type($0, of: id) }),
@@ -67,7 +67,7 @@ struct GuideMarksLayer: View {
                     .id(id)
                     .offset(x: f.minX, y: f.minY)
             }
-            if let id = card, let n = guide.number(of: id), let mark = guide.marks.first(where: { $0.id == id }) {
+            if let id = card, let n = guide.number(of: id), let mark = shown.first(where: { $0.id == id }) {
                 Group {
                     if guide.noNote(mark) {
                         NoNoteCard(n: n, addNote: { close(); model.edit(id) }, delete: { close(); model.delete(id) })
@@ -81,6 +81,9 @@ struct GuideMarksLayer: View {
         }
         .onChange(of: guide.marks.count) { close() }
     }
+
+    /// Marks made on the current target (B-028); numbers stay global to the guide.
+    private var shown: [GuideSession.Mark] { guide.marks(on: model.target) }
 
     /// The card shown: a clicked pin's, else a hovered or focused one's. Never for the mark with its input open.
     private var card: UUID? {

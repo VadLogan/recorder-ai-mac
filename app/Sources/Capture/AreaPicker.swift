@@ -15,6 +15,13 @@ struct CaptureTarget {
     var barAnchor: CGRect? {
         mode == .screen || rect.isEmpty ? nil : rect
     }
+
+    /// Guide marks show only on their own target (B-028): the same window wherever it moved, else the same display and rect.
+    func isSame(as other: CaptureTarget) -> Bool {
+        guard mode == other.mode else { return false }
+        return mode == .window ? Set(windowIDs) == Set(other.windowIDs) && !windowIDs.isEmpty
+                               : displayID == other.displayID && rect == other.rect
+    }
 }
 
 /// What the capture bar calls each mode (B-018: "Whole screen" read as every monitor, "Window" as this screen).
