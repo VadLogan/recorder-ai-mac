@@ -222,7 +222,7 @@ final class GuideSession {
             await previous?.value
             var text = ""
             if !Task.isCancelled {
-                do { text = try await run(url).trimmingCharacters(in: .whitespacesAndNewlines) } catch {
+                do { text = Self.words(try await run(url)) } catch {
                     log.error("Transcription of a mark failed: \(error.localizedDescription, privacy: .public)")
                 }
             }
@@ -230,6 +230,20 @@ final class GuideSession {
             self.setSaid(text, of: id)
         }
     }
+
+    /// The transcript trimmed, or "" when Whisper heard only silence or noise (B-029): [BLANK_AUDIO], (music), *sighs*,
+    /// punctuation, or a phrase it makes up in silence. Whisper's own no-speech skip (on by default) misses these.
+    static func words(_ transcript: String) -> String {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = text.replacing(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*/, with: " ")
+            .lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }
+        let said = String(spoken).split(separator: " ").joined(separator: " ")
+        return said.isEmpty || silencePhrases.contains(said) ? "" : text
+    }
+
+    // ponytail: fixed list of Whisper's silence hallucinations (English), whole transcript only; extend as new ones show up.
+    private static let silencePhrases: Set = ["you", "thank you", "thank you very much", "thanks", "thanks for watching",
+                                              "thank you for watching", "bye", "uh", "um", "hmm", "mm"]
 
     /// Said again (Add a note, Speak) and heard: the new words replace the old ones. Silence keeps the old ones.
     private func setSaid(_ text: String, of id: UUID) {
