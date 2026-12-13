@@ -226,8 +226,9 @@ export async function lastGuide(root = recordingsDir()): Promise<Guide | undefin
 export function checkMarks(g: Guide, marks: number[]) {
   const known = new Set(g.guide.marks.map((m) => m.n));
   const unknown = marks.filter((n) => !known.has(n));
+  const all = g.guide.marks.length;
   if (unknown.length) {
-    throw new Error(`Guide ${g.manifest.id} has no mark ${unknown.join(", ")}; it has marks 1–${g.guide.marks.length}`);
+    throw new RecordingError(`guide ${g.manifest.id} has no mark ${unknown.join(", ")}; it has marks 1–${all}`, `Pick marks from 1 to ${all}.`);
   }
 }
 

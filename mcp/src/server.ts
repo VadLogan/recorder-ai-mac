@@ -58,6 +58,14 @@ export function header(r: Recording, shown: number): string {
   return [`🤖 Recorder · “${oneLine(m.title)}”`, [clock(m.durationSec), frames, clicks, voice].join(" · ")].join("\n");
 }
 
+/** The tool's error: exactly two lines, `what` being "recording" or "guide" (020, B-026). */
+function failure(what: string, e: unknown) {
+  const [reason, todo] =
+    e instanceof RecordingError ? [e.reason, e.todo] : ["unexpected error", String((e as Error)?.message ?? e)];
+  const text = `🤖 Recorder · couldn't load the ${what}: ${oneLine(reason)}\n${oneLine(todo)}`;
+  return { content: [{ type: "text" as const, text }], isError: true };
+}
+
 function describe(r: Recording, shown: number): string {
   const m = r.manifest;
   const { rect, frameSize, mode } = m.capture;
@@ -94,14 +102,20 @@ function where(m: Mark): string {
   return `${m.type} at (${m.point?.x}, ${m.point?.y})${el}`;
 }
 
+/** Two plain-text lines that open get_guide, like header() for get_recording (B-026). */
+export function guideHeader(g: Pick<Guide, "manifest" | "guide" | "progress">): string {
+  const all = g.guide.marks.length;
+  return [`🤖 Recorder guide · “${oneLine(g.manifest.title)}”`, `${all} mark${all === 1 ? "" : "s"} · ${progressLine(g)}`].join("\n");
+}
+
 function describeGuide(g: Guide, marks: Mark[]): string {
   const m = g.manifest;
   const { mode, app, size, stillSize } = g.guide.target;
   const scale = (stillSize.width / size.width).toFixed(3);
   const all = g.guide.marks.length;
   return [
-    `# ${m.title}`,
-    `Guide ${m.id}, made ${m.createdAt}, ${all} mark${all === 1 ? "" : "s"}, ${progressLine(g)}`,
+    guideHeader(g),
+    `Guide ${m.id}, made ${m.createdAt}`,
     `Target: ${mode}${app ? ` of ${app}` : ""}, ${size.width}×${size.height} pt; each still shows the whole target as ${stillSize.width}×${stillSize.height} px (${scale} px per pt).`,
     `Coordinates are points from the target's top-left; multiply by ${scale} to place them on a still.`,
     marks.length < all ? `Showing mark${marks.length === 1 ? "" : "s"} ${marks.map((k) => k.n).join(", ")} of ${all}.` : `All ${all} marks follow.`,
@@ -193,10 +207,7 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
       try {
         return await getRecording(id);
       } catch (e) {
-        const [reason, todo] =
-          e instanceof RecordingError ? [e.reason, e.todo] : ["unexpected error", String((e as Error)?.message ?? e)];
-        const text = `🤖 Recorder · couldn't load the recording: ${oneLine(reason)}\n${oneLine(todo)}`;
-        return { content: [{ type: "text" as const, text }], isError: true };
+        return failure("recording", e);
       }
     },
   );
@@ -258,22 +269,30 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ id, marks }) => {
-      const g = id ? await loadGuide(id, root) : await lastGuide(root);
-      if (!g) return { content: [{ type: "text", text: "No guides yet. Make one with Recorder." }], isError: true };
-      if (marks?.length) checkMarks(g, marks);
-      const chosen = marks?.length ? g.guide.marks.filter((m) => marks.includes(m.n)) : g.guide.marks;
-      const stills = await Promise.all(chosen.map((m) => readFile(join(g.dir, m.still))));
-      return {
-        content: [
-          { type: "text", text: describeGuide(g, chosen) },
-          ...chosen.flatMap((m, i) => [
-            { type: "text" as const, text: `Mark ${m.n} still (${m.type} at ${time(m.at)})` },
-            { type: "image" as const, data: stills[i]!.toString("base64"), mimeType: "image/jpeg" },
-          ]),
-        ],
-      };
+      try {
+        return await getGuide(id, marks);
+      } catch (e) {
+        return failure("guide", e);
+      }
     },
   );
+
+  async function getGuide(id: string | undefined, marks: number[] | undefined) {
+    const g = id ? await loadGuide(id, root) : await lastGuide(root);
+    if (!g) throw new RecordingError("no guides yet", "Make one with Recorder.");
+    if (marks?.length) checkMarks(g, marks);
+    const chosen = marks?.length ? g.guide.marks.filter((m) => marks.includes(m.n)) : g.guide.marks;
+    const stills = await Promise.all(chosen.map((m) => readFile(join(g.dir, m.still)).catch(() => Promise.reject(damaged(m.still)))));
+    return {
+      content: [
+        { type: "text" as const, text: describeGuide(g, chosen) },
+        ...chosen.flatMap((m, i) => [
+          { type: "text" as const, text: `Mark ${m.n} still (${m.type} at ${time(m.at)})` },
+          { type: "image" as const, data: stills[i]!.toString("base64"), mimeType: "image/jpeg" },
+        ]),
+      ],
+    };
+  }
 
   server.registerTool(
     "mark_guide_done",
