@@ -105,6 +105,12 @@ final class GuideSession {
 
     func number(of id: UUID) -> Int? { marks.firstIndex { $0.id == id }.map { $0 + 1 } }
 
+    /// The marks to show while `target` is the current one: only those made on it (B-028).
+    func marks(on target: CaptureTarget?) -> [Mark] {
+        guard let target else { return [] }
+        return marks.filter { $0.target.isSame(as: target) }
+    }
+
     /// Finished, transcribed, and nothing said or typed (025): Claude would skip it.
     func noNote(_ mark: Mark) -> Bool { input != mark.id && mark.said != nil && !mark.hasNote }
 

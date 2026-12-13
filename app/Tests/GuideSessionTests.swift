@@ -40,6 +40,28 @@ final class GuideSessionTests: XCTestCase {
         XCTAssertNil(s.addDrawing([], target: window))
     }
 
+    /// B-028: marks show only on their own target; numbers stay global.
+    func testMarksShowOnlyOnTheirOwnTarget() {
+        let s = session()
+        let windowA = CaptureTarget(mode: .window, displayID: 1, rect: window.rect, windowIDs: [7])
+        let windowB = CaptureTarget(mode: .window, displayID: 1, rect: window.rect, windowIDs: [8])
+        let movedA = CaptureTarget(mode: .window, displayID: 2, rect: CGRect(x: 0, y: 0, width: 760, height: 560), windowIDs: [7])
+        let otherDisplay = CaptureTarget(mode: .area, displayID: 2, rect: area.rect)
+        let a = s.addPoint(CGPoint(x: 200, y: 100), target: windowA)
+        let d = s.addDrawing([CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 320)], target: windowA)!
+        XCTAssertTrue(s.marks(on: windowB).isEmpty, "window A's marks don't show over window B")
+        XCTAssertTrue(s.marks(on: otherDisplay).isEmpty)
+        let c = s.addPoint(CGPoint(x: 10, y: 10), target: windowB)
+        XCTAssertEqual(s.marks(on: windowB).map(\.id), [c.id])
+        XCTAssertEqual(s.number(of: c.id), 3, "numbers stay global to the guide")
+        XCTAssertEqual(s.marks(on: windowA).map(\.id), [a.id, d.id], "switching back shows them again")
+        XCTAssertEqual(s.marks(on: movedA).map(\.id), [a.id, d.id], "same window wherever it moved")
+        let b = s.addPoint(CGPoint(x: 10, y: 10), target: area)
+        XCTAssertEqual(s.marks(on: area).map(\.id), [b.id])
+        XCTAssertTrue(s.marks(on: otherDisplay).isEmpty, "same rect on another display is another target")
+        XCTAssertTrue(s.marks(on: nil).isEmpty)
+    }
+
     func testTokenEstimateIncludingUndo() {
         let s = session()
         XCTAssertEqual(s.tokens, 0)
