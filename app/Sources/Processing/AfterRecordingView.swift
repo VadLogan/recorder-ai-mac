@@ -641,13 +641,13 @@ struct StepsCard: View {
         switch state { case .done: "done"; case .current: "in progress"; case .pending: "waiting"; case .failed: "failed" }
     }
 
-    /// Index of the running (or failed) step; 4 once ready. Step 0, the video, is done when the window opens.
+    /// Index of the running (or failed) step; 5 once ready. Step 0, the video, is done when the window opens.
     static func current(_ job: ProcessingJob) -> Int {
-        job.isReady ? 4 : (job.step?.rawValue ?? 0) + 1
+        job.isReady ? 5 : (job.step?.rawValue ?? 0) + 1
     }
 
     static func header(_ job: ProcessingJob) -> String {
-        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 4"
+        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 5"
     }
 
     static func rows(_ job: ProcessingJob) -> [Row] {
@@ -656,8 +656,17 @@ struct StepsCard: View {
             ("Video saved", "", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
             ("Picking key frames", "One around each click", "\(job.frames?.count ?? 0) frames around your clicks"),
             ("Transcribing voice", "On-device speech recognition", "\(words ?? 0) words"),
+            ("Matching words to marks", "What you said after each mark", Self.marksDetail(job)),
             ("Packaging for the agent", "Transcript, frames and click log", "Available to the recorder MCP server"),
         ], at: current(job), error: job.error)
+    }
+
+    /// "2 marks kept, 1 empty one dropped".
+    static func marksDetail(_ job: ProcessingJob) -> String {
+        let made = job.marks.count, kept = job.keptMarks ?? made
+        guard made > 0 else { return "No marks" }
+        let dropped = made - kept
+        return "\(kept) \(kept == 1 ? "mark" : "marks") kept" + (dropped == 0 ? "" : ", \(dropped) empty \(dropped == 1 ? "one" : "ones") dropped")
     }
 
     /// (title, detail while pending or running, detail once done) per step; `at` is the running or failed step.

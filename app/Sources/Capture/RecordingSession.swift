@@ -24,6 +24,12 @@ final class RecordingSession {
     private(set) var micLevel: Float = 0
     private(set) var voice: Set<VoiceProblem> = []
     let input: InputRecorder
+    /// Point and Draw marks (033).
+    let marks = RecordingMarks()
+    /// Capture area in Quartz global points now (window mode: where the window is).
+    @ObservationIgnored let area: () -> CGRect?
+    /// Called on every tick (10 Hz), after the crop has followed the window.
+    @ObservationIgnored var tick: (() -> Void)?
 
     @ObservationIgnored private let stream: SCStream
     @ObservationIgnored private let sink: StreamSink
@@ -35,7 +41,12 @@ final class RecordingSession {
 
     var level: LengthLevel { LengthLevel(seconds: elapsed) }
     var status: RecordingStatus { RecordingStatus(length: level, voice: voice) }
-    var tokens: Double { TokenEstimator.projected(seconds: elapsed, area: target.rect.size) }
+    /// The projection plus one still per mark (033).
+    var tokens: Double {
+        TokenEstimator.projected(seconds: elapsed, area: target.rect.size) + Double(marks.marks.count) * TokenEstimator.frameTokens(target.rect.size)
+    }
+    /// Seconds from the start, as clicks are timed.
+    var now: Double { (Date().timeIntervalSince(start) * 100).rounded() / 100 }
 
     init(target: CaptureTarget, root: URL) async throws {
         self.target = target
@@ -54,6 +65,7 @@ final class RecordingSession {
         } else {
             area = { globalRect }
         }
+        self.area = area
 
         let config = Self.configuration(for: target)
         self.config = config
@@ -78,6 +90,9 @@ final class RecordingSession {
             try? FileManager.default.removeItem(at: dir)
             throw error
         }
+        input.onClick = { [marks] click, global, own in
+            marks.click(click, onOwnWindow: own) { ElementProbe.element(at: global) }
+        }
         input.begin()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -86,7 +101,9 @@ final class RecordingSession {
                 self.micLevel = self.sink.level
                 let voice = self.sink.voice
                 if voice != self.voice { self.voice = voice }
+                if let heard = self.sink.heardAt { self.marks.heard(at: heard) }
                 self.followWindow()
+                self.tick?()
             }
         }
         log.info("Recording \(self.id, privacy: .public) into \(self.dir.path, privacy: .public)")
@@ -206,11 +223,14 @@ private final class StreamSink: NSObject, SCStreamOutput, SCRecordingOutputDeleg
     private var _level: Float = 0
     private var check = VoiceCheck()
     private var _voice: Set<VoiceProblem> = []
+    private var _heardAt: Double?
     private var result: Result<Void, Error>?
     private var waiter: CheckedContinuation<Void, Error>?
 
     var level: Float { lock.withLock { _level } }
     var voice: Set<VoiceProblem> { lock.withLock { _voice } }
+    /// Last time the mic heard speech above 011's "too quiet" level (a mark after it is live).
+    var heardAt: Double? { lock.withLock { _heardAt } }
 
     init(start: Date) { self.start = start }
 
@@ -227,6 +247,7 @@ private final class StreamSink: NSObject, SCStreamOutput, SCRecordingOutputDeleg
         lock.withLock {
             _level = min(1, max(0, (rms + 50) / 50))
             _voice = check.add(time: time, rmsDb: rms, peakDb: peak)
+            if rms >= VoiceCheck.voiceDb { _heardAt = time }
         }
     }
 

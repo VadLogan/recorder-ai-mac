@@ -12,6 +12,8 @@ final class InputRecorder {
     @ObservationIgnored private let area: () -> CGRect?
     @ObservationIgnored private var monitor: Any?
     @ObservationIgnored private var timer: Timer?
+    /// Each click kept (inside the area), with its Quartz global point and whether it hit one of Recorder's windows (033 marks).
+    @ObservationIgnored var onClick: ((Click, _ global: CGPoint, _ onOwnWindow: Bool) -> Void)?
 
     init(start: Date, area: @escaping () -> CGRect?) {
         self.start = start
@@ -25,7 +27,8 @@ final class InputRecorder {
             case .rightMouseDown: .right
             default: .other
             }
-            MainActor.assumeIsolated { self?.recordClick(button) }
+            let own = event.cgEvent.map(OwnWindows.hit) ?? false
+            MainActor.assumeIsolated { self?.record(button, at: Self.mouse, onOwnWindow: own) }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sampleCursor() }
@@ -41,16 +44,22 @@ final class InputRecorder {
 
     private var now: Double { (Date().timeIntervalSince(start) * 100).rounded() / 100 }
 
-    /// Pointer position relative to the area, or nil when it is outside (dropped).
-    private func areaPoint() -> CGPoint? {
-        guard let area = area() else { return nil }
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        return AreaGeometry.areaPoint(AreaGeometry.cocoaToQuartz(NSEvent.mouseLocation, primaryHeight: primaryHeight), area: area)
+    /// The pointer in Quartz global points.
+    private static var mouse: CGPoint {
+        AreaGeometry.cocoaToQuartz(NSEvent.mouseLocation, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
     }
 
-    private func recordClick(_ button: Click.Button) {
-        guard let p = areaPoint() else { return }
-        clicks.append(Click(t: now, x: p.x.rounded(), y: p.y.rounded(), button: button))
+    /// Pointer position relative to the area, or nil when it is outside (dropped).
+    private func areaPoint(_ global: CGPoint = mouse) -> CGPoint? {
+        guard let area = area() else { return nil }
+        return AreaGeometry.areaPoint(global, area: area)
+    }
+
+    func record(_ button: Click.Button, at global: CGPoint, onOwnWindow: Bool = false) {
+        guard let p = areaPoint(global) else { return }
+        let click = Click(t: now, x: p.x.rounded(), y: p.y.rounded(), button: button)
+        clicks.append(click)
+        onClick?(click, global, onOwnWindow)
     }
 
     private func sampleCursor() {

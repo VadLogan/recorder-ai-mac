@@ -94,9 +94,9 @@ final class ProcessingTests: XCTestCase {
         let steps = seen.compactMap { e -> (PackageWriter.Step, Bool, Bool)? in
             if case .step(let s) = e.0 { (s, e.frames, e.transcript) } else { nil }
         }
-        XCTAssertEqual(steps.map(\.0), [.frames, .transcript, .package])
-        XCTAssertEqual(steps.map(\.1), [false, true, true], "frames arrive before the transcript step")
-        XCTAssertEqual(steps.map(\.2), [false, false, true], "transcript arrives before the package step")
+        XCTAssertEqual(steps.map(\.0), [.frames, .transcript, .matching, .package])
+        XCTAssertEqual(steps.map(\.1), [false, true, true, true], "frames arrive before the transcript step")
+        XCTAssertEqual(steps.map(\.2), [false, false, true, true], "transcript arrives before the matching step")
         XCTAssertEqual(job.transcript, transcript)
         XCTAssertEqual(job.frames, try RecordingPackage.load(from: final).frames)
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(job.frames![0].file).path) == false,
@@ -122,6 +122,73 @@ final class ProcessingTests: XCTestCase {
         XCTAssertNotNil(failed.error)
         XCTAssertEqual(failed.url?.lastPathComponent, id2)
         XCTAssertNotNil(failed.frames, "frames picked before the failure stay visible")
+    }
+
+    /// 033: marks made while recording are matched to words and written per 032; the package validates.
+    @MainActor
+    func testPackageWithMarksValidates() async throws {
+        let (dir, _) = try makePartial()
+        let transcript = try JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: fixture.appendingPathComponent("transcript.json")))
+        let marks = RecordingMarks()
+        marks.click(Click(t: 8.9, x: 380, y: 310, button: .left), onOwnWindow: false)   // nothing said: typed below
+        marks.click(Click(t: 12.4, x: 300, y: 172, button: .left), onOwnWindow: false)  // said: "Right here…"
+        marks.addDrawing([CGPoint(x: 210, y: 400), CGPoint(x: 410, y: 384), CGPoint(x: 300, y: 420)], t: 15.6)
+        marks.type("Show the length rule under the password field", of: marks.marks[0].id)
+        let job = ProcessingJob(partial: dir, marks: marks.marks)
+        await job.run(transcribe: { _, _ in transcript })
+        XCTAssertTrue(job.isReady, job.error ?? "")
+        let final = try XCTUnwrap(job.url)
+        let pkg = try RecordingPackage.load(from: final)
+        XCTAssertEqual(pkg.marks.map(\.n), [1, 2, 3])
+        XCTAssertEqual(pkg.marks.map(\.type), [.click, .click, .drawing])
+        XCTAssertEqual(pkg.marks[1].said, "Right here, under the button, it just says undefined.")
+        XCTAssertEqual(pkg.marks[0].fix, "Show the length rule under the password field")
+        XCTAssertEqual(pkg.marks[2].path, "strokes/3.json")
+        XCTAssertEqual(pkg.manifest.counts.marks, 3)
+        XCTAssertEqual(job.keptMarks, 3)
+        XCTAssertEqual(StepsCard.marksDetail(job), "3 marks kept")
+        let chars = transcript.reduce(0) { $0 + $1.text.count }
+        XCTAssertEqual(pkg.manifest.tokenEstimate, Int((Double(pkg.frames.count + 3) * 760 * 560 / 750 + Double(chars) / 4).rounded()),
+                       "the estimate counts the stills")
+        let still = try XCTUnwrap(NSImage(contentsOf: final.appendingPathComponent("stills/1.jpg")))
+        XCTAssertEqual(still.representations.first?.pixelsWide, 760)
+        try validate(final)
+    }
+
+    @MainActor
+    func testAllMarksDroppedLeavesNoMarks() async throws {
+        let (dir, _) = try makePartial()
+        let marks = RecordingMarks()
+        marks.click(Click(t: 8.9, x: 380, y: 310, button: .left), onOwnWindow: false)
+        let job = ProcessingJob(partial: dir, marks: marks.marks)
+        await job.run(transcribe: { _, _ in [TranscriptSegment(start: 10, end: 11, text: "Thanks for watching!")] })
+        let final = try XCTUnwrap(job.url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: final.appendingPathComponent("marks.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: final.appendingPathComponent("stills").path))
+        XCTAssertNil(try RecordingPackage.load(from: final).manifest.counts.marks)
+        XCTAssertEqual(StepsCard.marksDetail(job), "0 marks kept, 1 empty one dropped")
+        try validate(final)
+    }
+
+    /// `python3 schema/validate.py <package>` passes.
+    func validate(_ pkg: URL) throws {
+        let p = Process()
+        let script = fixture.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("validate.py").path
+        // validate.py needs jsonschema; uv brings it along when the system Python lacks it.
+        if let uv = ["/opt/homebrew/bin/uv", "/usr/local/bin/uv"].first(where: FileManager.default.isExecutableFile) {
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "-q", "--with", "jsonschema", "python3", script, pkg.path]
+        } else {
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            p.arguments = ["python3", script, pkg.path]
+        }
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        try p.run()
+        p.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertEqual(p.terminationStatus, 0, text)
     }
 
     func testFailureMarksPackageFailedAndStillRenames() async throws {
@@ -269,18 +336,22 @@ final class AfterRecordingWindowTests: XCTestCase {
 
     func testStepsFollowThePipeline() throws {
         let job = ProcessingJob(partial: URL(fileURLWithPath: "/nonexistent/.x.partial"))
-        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .current, .pending, .pending])
-        XCTAssertEqual(StepsCard.header(job), "Step 2 of 4")
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .current, .pending, .pending, .pending])
+        XCTAssertEqual(StepsCard.header(job), "Step 2 of 5")
         job.apply(.step(.frames))
         job.apply(.frames([KeyFrame(file: "frames/0001.jpg", t: 0, reason: .interval), KeyFrame(file: "frames/0002.jpg", t: 1, reason: .click)]))
         job.apply(.step(.transcript))
-        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .done, .current, .pending])
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .done, .current, .pending, .pending])
         XCTAssertEqual(StepsCard.rows(job)[1].detail, "2 frames around your clicks")
-        XCTAssertEqual(StepsCard.header(job), "Step 3 of 4")
+        XCTAssertEqual(StepsCard.header(job), "Step 3 of 5")
         job.apply(.transcript([TranscriptSegment(start: 0, end: 1, text: "two words")]))
+        job.apply(.step(.matching))
+        XCTAssertEqual(StepsCard.rows(job)[3].title, "Matching words to marks")
+        XCTAssertEqual(StepsCard.header(job), "Step 4 of 5")
         job.apply(.step(.package))
         XCTAssertEqual(StepsCard.rows(job)[2].detail, "2 words")
-        XCTAssertEqual(StepsCard.header(job), "Step 4 of 4")
+        XCTAssertEqual(StepsCard.rows(job)[3].detail, "No marks")
+        XCTAssertEqual(StepsCard.header(job), "Step 5 of 5")
         XCTAssertEqual(FrameStrip.clickNumbers([KeyFrame(file: "", t: 0, reason: .interval), KeyFrame(file: "", t: 1, reason: .click),
                                                 KeyFrame(file: "", t: 2, reason: .scene), KeyFrame(file: "", t: 3, reason: .click)]),
                        [nil, 1, nil, 2])
@@ -292,7 +363,7 @@ final class AfterRecordingWindowTests: XCTestCase {
         await job.run(transcribe: { _, _ in [] })
         XCTAssertEqual(StepsCard.header(job), "Failed")
         let rows = StepsCard.rows(job)
-        XCTAssertEqual(rows.map(\.state), [.done, .failed, .pending, .pending])
+        XCTAssertEqual(rows.map(\.state), [.done, .failed, .pending, .pending, .pending])
         XCTAssertEqual(rows[1].detail, job.error)
         XCTAssertFalse(job.isReady)
     }
