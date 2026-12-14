@@ -81,7 +81,7 @@ enum PackageWriter {
             try KeyFrames.writeJPEG(image, to: dir.appendingPathComponent(entry.still))
             if let path = entry.path {
                 try fm.createDirectory(at: dir.appendingPathComponent("strokes"), withIntermediateDirectories: true)
-                try writeJSON([mark.stroke.map { Guide.Point(x: $0.x, y: $0.y) }], dir, String(path.dropLast(5)))
+                try writeJSON([mark.stroke.map { RecordingMark.Point(x: $0.x, y: $0.y) }], dir, String(path.dropLast(5)))
             }
         }
         let entries = kept.map(\.entry)

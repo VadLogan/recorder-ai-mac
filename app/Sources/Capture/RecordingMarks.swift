@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -16,7 +17,7 @@ final class RecordingMarks {
         var point: CGPoint?
         /// A drawing's stroke, in the order drawn.
         var stroke: [CGPoint] = []
-        var element: Guide.Mark.Element?
+        var element: RecordingMark.Element?
         var typed = ""
         /// The microphone heard speech above 011's "too quiet" level between this mark and the next.
         var heard = false
@@ -75,7 +76,7 @@ final class RecordingMarks {
     /// A click InputRecorder kept (inside the target). With Point, a left click not on Recorder's own windows is a mark,
     /// at the click's own time and point so it matches `clicks.json`. The click itself always reaches the app.
     @discardableResult
-    func click(_ click: Click, onOwnWindow: Bool, element: () -> Guide.Mark.Element? = { nil }) -> Mark? {
+    func click(_ click: Click, onOwnWindow: Bool, element: () -> RecordingMark.Element? = { nil }) -> Mark? {
         guard tool == .point, click.button == .left, !onOwnWindow else { return nil }
         marks.append(Mark(kind: .click, t: click.t, point: CGPoint(x: click.x, y: click.y), element: element()))
         return marks.last
@@ -201,7 +202,7 @@ enum MarkWords {
             let typed = m.typedText.isEmpty ? nil : m.typedText
             var e = RecordingMark(n: n, type: m.kind, t: m.t, element: m.element, still: "stills/\(n).jpg", said: s,
                                   typed: typed, fix: typed ?? s)
-            if let p = m.point { e.point = Guide.Point(x: p.x, y: p.y) }
+            if let p = m.point { e.point = RecordingMark.Point(x: p.x, y: p.y) }
             if let b = m.bounds {
                 e.bounds = .init(x: b.minX, y: b.minY, width: b.width, height: b.height)
                 e.path = "strokes/\(n).json"
@@ -209,5 +210,40 @@ enum MarkWords {
             out.append((m, e))
         }
         return out
+    }
+}
+
+/// The accessibility element under a point, asked of the app whose window is there (not the overlay on top).
+@MainActor
+enum ElementProbe {
+    static func element(at global: CGPoint) -> RecordingMark.Element? {
+        guard AXIsProcessTrusted(), let pid = windowOwner(at: global) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        // ponytail: 0.25 s cap so a hung app can't freeze the overlay; move off the main actor if it shows up.
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(global.x), Float(global.y), &hit) == .success, let hit else { return nil }
+        func string(_ attribute: String) -> String? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(hit, attribute as CFString, &value) == .success,
+                  let s = value as? String, !s.isEmpty else { return nil }
+            return s
+        }
+        guard let role = string(kAXRoleDescriptionAttribute) ?? string(kAXRoleAttribute) else { return nil }
+        let label = string(kAXTitleAttribute) ?? string(kAXDescriptionAttribute) ?? string(kAXValueAttribute).map { String($0.prefix(80)) }
+        return .init(role: role, label: label)
+    }
+
+    /// Owner of the frontmost normal window (not ours) under a Quartz global point.
+    private static func windowOwner(at global: CGPoint) -> pid_t? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: dict), frame.contains(global) else { continue }
+            return pid
+        }
+        return nil
     }
 }

@@ -9,6 +9,8 @@ enum MarkStyle {
     static let ink = Color(red: 0x16 / 255, green: 0x18 / 255, blue: 0x1D / 255)
     static let blue = Color(red: 0x24 / 255, green: 0x57 / 255, blue: 0xD6 / 255)
     static let red = Color(red: 0xB4 / 255, green: 0x23 / 255, blue: 0x18 / 255)
+    /// Marks on the dark after-recording window: headings and seek-bar dots (034).
+    static let accent = Color(red: 0xE8 / 255, green: 0x76 / 255, blue: 0x2E / 255)
 }
 
 /// Whether a mouse event goes to one of Recorder's own windows (the HUD, a mark, an input): the window server's answer,
@@ -158,6 +160,20 @@ struct MarksLayer: View {
     let close: () -> Void
     @State private var tipSize = CGSize(width: 220, height: 34)
 
+    /// The input's frame: right of the mark, else left, else below, else above; inside the target where it fits.
+    nonisolated static func inputFrame(around mark: CGRect, size: CGSize, in target: CGRect, gap: CGFloat = 8) -> CGRect {
+        let y = min(max(mark.midY - size.height / 2, target.minY + 4), target.maxY - 4 - size.height)
+        let x = min(max(mark.midX - size.width / 2, target.minX + 4), target.maxX - 4 - size.width)
+        let candidates = [
+            CGRect(x: mark.maxX + gap, y: y, width: size.width, height: size.height),
+            CGRect(x: mark.minX - gap - size.width, y: y, width: size.width, height: size.height),
+            CGRect(x: x, y: mark.maxY + gap, width: size.width, height: size.height),
+            CGRect(x: x, y: mark.minY - gap - size.height, width: size.width, height: size.height),
+        ]
+        return candidates.first { target.contains($0) } ?? candidates.first { !$0.intersects(mark) && $0.minX >= target.minX - size.width }
+            ?? candidates[0]
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear.frame(width: size.width, height: size.height).allowsHitTesting(false)
@@ -171,14 +187,14 @@ struct MarksLayer: View {
                     .accessibilityLabel("Drawing in progress")
             }
             if let id = marks.hovered, id != marks.open, let n = marks.number(of: id), let mark = marks.marks[safe: n - 1] {
-                let f = GuideMarksLayer.inputFrame(around: Self.anchor(mark), size: tipSize, in: bounds, gap: 6)
+                let f = Self.inputFrame(around: Self.anchor(mark), size: tipSize, in: bounds, gap: 6)
                 MarkTooltip(n: n, text: mark.tooltip)
                     .onGeometryChange(for: CGSize.self, of: \.size) { tipSize = $0 }
                     .offset(x: f.minX, y: f.minY)
                     .allowsHitTesting(false)
             }
             if let id = marks.open, let n = marks.number(of: id), let mark = marks.marks[safe: n - 1] {
-                let f = GuideMarksLayer.inputFrame(around: Self.anchor(mark), size: MarkNoteInput.size, in: bounds)
+                let f = Self.inputFrame(around: Self.anchor(mark), size: MarkNoteInput.size, in: bounds)
                 MarkNoteInput(n: n, title: Self.inputTitle(mark),
                               text: Binding(get: { mark.typed }, set: { marks.type($0, of: id) }),
                               close: close, delete: { marks.remove(id); close() })

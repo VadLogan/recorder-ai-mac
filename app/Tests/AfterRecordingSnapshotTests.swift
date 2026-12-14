@@ -52,8 +52,9 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         window.close()
     }
 
-    /// 017: the window for a guide, saving and ready, drawn from the view (no Screen Recording permission needed).
-    func testGuideWindow() async throws {
+    /// 034: the window with marks (strip, What to fix, done toggle, per-mark prompt) and 025's full-screen still,
+    /// drawn from the view (no Screen Recording permission needed).
+    func testMarksWindow() async throws {
         guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
         let out = URL(fileURLWithPath: dir)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -61,41 +62,41 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let library = Library(root: root)
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
-        let still = NSImage(contentsOf: fixture.appendingPathComponent("frames").appendingPathComponent(
-            try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: fixture.appendingPathComponent("frames").path).sorted().first)))
-        let image = try XCTUnwrap(still?.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        let session = GuideSession(snap: { _ in image }, probe: { _ in .init(role: "button", label: "Storage") }, mic: FakeMic(),
-                                   transcribe: { _ in "This colour should be green or red, not grey" })
-        let target = CaptureTarget(mode: .window, displayID: 1, rect: CGRect(x: 0, y: 0, width: 1280, height: 800), appName: "Cloud Console")
-        session.listen(to: session.addPoint(CGPoint(x: 640, y: 300), target: target).id)
-        session.listen(to: session.addDrawing([CGPoint(x: 200, y: 600), CGPoint(x: 500, y: 640)], target: target)!.id)
-        session.stop()
-        let job = GuideJob(session: session)
-        capture.showGuide(job)
+        // The fixture's marks, stills, strokes and progress (mark 1 done by Claude) ride along into the package.
+        let partial = try makePartial(root)
+        for name in ["marks.json", "progress.json", "stills", "strokes"] {
+            try FileManager.default.copyItem(at: fixture.appendingPathComponent(name), to: partial.appendingPathComponent(name))
+        }
+        let transcript = try JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: fixture.appendingPathComponent("transcript.json")))
+        let job = ProcessingJob(partial: partial)
+        capture.showProcessing(job)
+        await job.run(transcribe: { _, _ in transcript })
+        library.refresh()
         let window = try XCTUnwrap(capture.afterRecording)
-        func shot(_ name: String) throws {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        window.setContentSize(NSSize(width: 1180, height: 1240))
+        // Task.sleep, not RunLoop.run: the stills load and the progress loop runs on the main actor.
+        func shot(_ name: String) async throws {
+            try await Task.sleep(for: .seconds(1.5))
             let view = try XCTUnwrap(window.contentView)
             let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: rep)
             try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent(name))
         }
-        try shot("017-10-saving.png")
-        await job.run(root: root)
-        library.refresh()
-        try shot("017-10-ready.png")
-        // 025: the full-screen still view, drawn from the view.
-        job.openFullScreen(2)
-        FullStillWindow.hide()
-        let full = NSHostingView(rootView: FullStillView(job: job))
+        try await shot("034-04-marks.png")
+        // Mark 2 selected and ticked by hand.
+        let model = try XCTUnwrap(MarksModel(dir: try XCTUnwrap(job.url), size: CGSize(width: 1280, height: 800)))
+        try MarkProgress.set([2], done: true, in: model.dir)
+        try await shot("034-04-marks-done.png")
+        // 025: the full-screen still view.
+        model.openFullScreen(2)
+        let full = NSHostingView(rootView: FullStillView(model: model))
         full.frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let host = NSWindow(contentRect: full.frame, styleMask: .borderless, backing: .buffered, defer: false)
         host.contentView = full
         try await Task.sleep(for: .seconds(0.8))
         let rep = try XCTUnwrap(full.bitmapImageRepForCachingDisplay(in: full.bounds))
         full.cacheDisplay(in: full.bounds, to: rep)
-        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("025-full-screen.png"))
-        job.closeFullScreen()
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("034-full-screen.png"))
         window.close()
     }
 

@@ -109,7 +109,7 @@ final class RecordingSession {
         log.info("Recording \(self.id, privacy: .public) into \(self.dir.path, privacy: .public)")
     }
 
-    /// The display without the app's own windows (HUD, frame, label, guide marks). Window mode, cropped to the window
+    /// The display without the app's own windows (HUD, frame, label, marks). Window mode, cropped to the window
     /// (`configuration`), also hides every other app's normal window, so the picked window shows as it is on screen:
     /// with the floating panels other apps put over it (a grammar tip, a popover), not covered by other windows (B-032).
     static func filter(for target: CaptureTarget, content: SCShareableContent) throws -> SCContentFilter {

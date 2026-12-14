@@ -4,6 +4,10 @@ struct Recording: Identifiable, Equatable {
     var manifest: Manifest
     var url: URL
     var sizeBytes: Int64
+    /// `marks.json` (031); empty without marks.
+    var marks: [RecordingMark] = []
+    /// `progress.json`, read again every second while there are marks.
+    var progress = MarkProgress(marks: [:])
     var id: String { manifest.id }
 }
 
@@ -34,14 +38,8 @@ final class Library {
     let root: URL
     /// Ready and failed packages, newest first. Failed ones are listed so they can be deleted.
     private(set) var recordings: [Recording] = []
-    /// Ready guides, newest first (018).
-    private(set) var guides: [GuideItem] = []
     /// Set by the menu before it opens the Recordings window.
     var selectedID: String?
-    /// The Recordings window's Videos | Guides filter; set by the menu too.
-    var showingGuides = false
-    /// Opens a saved guide in the after-recording window (017). Set by CaptureController.
-    @ObservationIgnored var openGuide: (String) -> Void = { _ in }
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
@@ -66,13 +64,17 @@ final class Library {
     func refresh() {
         let new = Self.scan(root)
         if new != recordings { recordings = new }
-        refreshGuides()
     }
 
-    /// `progress.json` changes inside a guide folder, which the folder watcher doesn't see, so this also runs every second.
-    func refreshGuides() {
-        let new = Self.scanGuides(root)
-        if new != guides { guides = new }
+    /// `progress.json` (and `fix` in `marks.json`) change inside a recording's folder, which the folder watcher doesn't see,
+    /// so this runs every second (018's watcher, now for recordings with marks).
+    func refreshProgress() {
+        var new = recordings
+        for i in new.indices where new[i].hasMarks {
+            new[i].progress = (try? MarkProgress.load(from: new[i].url)) ?? new[i].progress
+            new[i].marks = (try? RecordingMark.load(from: new[i].url)) ?? new[i].marks
+        }
+        if new != recordings { recordings = new }
     }
 
     func rename(_ recording: Recording, to title: String) throws {
@@ -97,7 +99,12 @@ final class Library {
         let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return dirs.compactMap { dir -> Recording? in
             guard let manifest = try? Manifest.load(from: dir), manifest.status != .processing else { return nil }
-            return Recording(manifest: manifest, url: dir, sizeBytes: size(of: dir))
+            var recording = Recording(manifest: manifest, url: dir, sizeBytes: size(of: dir))
+            if (manifest.counts.marks ?? 0) > 0 {
+                recording.marks = (try? RecordingMark.load(from: dir)) ?? []
+                recording.progress = (try? MarkProgress.load(from: dir)) ?? recording.progress
+            }
+            return recording
         }
         .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
     }
@@ -119,8 +126,8 @@ final class Library {
         source.setCancelHandler { close(fd) }
         source.resume()
         watcher = source
-        // ponytail: polls every guide each second; watch each guide folder if libraries grow to hundreds of guides.
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshGuides() } }
+        // ponytail: reads every marked recording's progress.json each second; watch each folder if libraries grow to hundreds.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshProgress() } }
         RunLoop.main.add(timer, forMode: .common) // keeps ticking while a menu is open
         self.timer = timer
     }

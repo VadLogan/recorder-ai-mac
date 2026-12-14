@@ -69,13 +69,6 @@ private struct MenuBarLabel: View {
         }
         .onAppear {
             capture.showRecordings = { [openWindow] id in
-                library.showingGuides = false
-                library.selectedID = id
-                openWindow(id: "recordings")
-                NSApp.activate()
-            }
-            capture.showGuides = { [openWindow] id in
-                library.showingGuides = true
                 library.selectedID = id
                 openWindow(id: "recordings")
                 NSApp.activate()
@@ -123,19 +116,17 @@ struct MenuContent: View {
         if !library.ready.isEmpty {
             Text("Recent")
             ForEach(library.ready.prefix(3)) { recording in
-                Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(agent.menuMark(recording.id))") {
-                    showRecordings(recording.id)
+                if recording.hasMarks {
+                    MarksMenu(recording: recording, library: library, open: { showRecordings(recording.id) })
+                } else {
+                    Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(agent.menuMark(recording.id))") {
+                        showRecordings(recording.id)
+                    }
                 }
             }
         }
         Button("Show All Recordings…") { showRecordings(nil) }
         Divider()
-        if !library.guides.isEmpty {
-            Text("Guides")
-            ForEach(library.guides.prefix(3)) { GuideMenu(guide: $0, library: library) }
-            Button("Show All Guides…") { showGuides(nil) }
-            Divider()
-        }
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
@@ -176,67 +167,53 @@ struct MenuContent: View {
     }
 
     private func showRecordings(_ id: String?) {
-        library.showingGuides = false
-        library.selectedID = id
-        openWindow(id: "recordings")
-        NSApp.activate()
-    }
-
-    /// The Recordings window filtered to guides, with `id` selected.
-    private func showGuides(_ id: String?) {
-        library.showingGuides = true
         library.selectedID = id
         openWindow(id: "recordings")
         NSApp.activate()
     }
 }
 
-/// Design 018/15–16: a guide with its progress, and a submenu with its marks and hand-off prompts.
-private struct GuideMenu: View {
-    let guide: GuideItem
+/// Design 034/5 (from 018): a recording with marks, its progress, and a submenu with its marks and prompts.
+private struct MarksMenu: View {
+    let recording: Recording
     let library: Library
+    let open: () -> Void
 
     var body: some View {
-        let state = guide.state
+        let state = recording.markState
+        let m = recording.manifest
         Menu {
-            Text(guide.title)
-            Text("\(RecordingRow.date(guide.package.manifest.createdAt)) · \(guide.marks.count) marks · \(state == .done ? "all done" : state.text)")
+            Text(m.title)
+            Text("\(RecordingRow.date(m.createdAt)) · \(recording.marks.count) marks · \(state == .done ? "all done" : state.text)")
             Divider()
-            Text("Marks · click to tick done")
-            ForEach(guide.marks, id: \.n) { mark in
-                let done = guide.progress.isDone(mark.n)
-                Button { set([mark.n], done: !done) } label: {
-                    Label {
-                        Text("\(mark.n) · \(Self.short(mark.desiredFix))")
-                        Text(guide.status(of: mark.n))
-                    } icon: { Image(nsImage: (done ? GuideState.done : .notStarted(of: 1)).menuImage) }
+            // A checkmark item per mark (menuitemcheckbox): clicking ticks or unticks it.
+            ForEach(recording.marks, id: \.n) { mark in
+                Toggle(isOn: Binding(get: { recording.progress.isDone(mark.n) }, set: { set([mark.n], done: $0) })) {
+                    Text("Mark \(mark.n) · \(Self.short(mark.fix))")
+                    Text(recording.status(of: mark.n))
                 }
             }
             Divider()
-            Button { copy(guide.promptForLeft) } label: {
-                Text("Copy prompt for what’s left")
-                Text(guide.promptForLeft ?? "Nothing left to do")
+            Button { copy(recording.promptForLeft) } label: {
+                Text("Copy Prompt for What’s Left")
+                Text(recording.promptForLeft ?? "Nothing left to do")
             }
-            .disabled(guide.promptForLeft == nil)
-            Button { copy(guide.promptForAll) } label: {
-                Text("Copy prompt for all marks")
-                Text(guide.promptForAll)
+            .disabled(recording.promptForLeft == nil)
+            Button { copy(recording.promptForAll) } label: {
+                Text("Copy Prompt for All Marks")
+                Text(recording.promptForAll)
             }
             Divider()
-            Button("Open Guide…") { library.openGuide(guide.id) }
-            Button("Mark Guide as Done") { set(guide.left, done: true) }
-                .disabled(guide.left.isEmpty)
+            Button("Open Recording…", action: open)
         } label: {
-            Label {
-                Text(guide.title)
-                Text(state.text)
-            } icon: { Image(nsImage: state.menuImage) }
+            // A submenu's label shows one text and an SF Symbol only (an NSImage icon isn't drawn there).
+            Label("\(m.title)  \(state.text)", systemImage: state.symbol).labelStyle(.titleAndIcon)
         }
     }
 
     private func set(_ marks: [Int], done: Bool) {
-        try? guide.set(marks, done: done)
-        library.refreshGuides()
+        try? recording.set(marks, done: done)
+        library.refreshProgress()
     }
 
     private func copy(_ text: String?) {
