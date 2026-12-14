@@ -26,7 +26,8 @@
   "counts": {
     "frames": 4,
     "clicks": 2,
-    "words": 44
+    "words": 44,
+    "marks": 2
   },
-  "tokenEstimate": 2331
+  "tokenEstimate": 3466
 }

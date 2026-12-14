@@ -1,5 +1,5 @@
-// MCP server over stdio: tools that hand finished recordings and guides to a coding agent.
-// All read-only except mark_guide_done, which writes only a guide's progress.json.
+// MCP server over stdio: tools that hand finished recordings to a coding agent.
+// All read-only except mark_recording_done, which writes only a recording's progress.json.
 // Tool names and arguments are the interface the separate skills repository relies on.
 import { unlinkSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -8,18 +8,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
-  type Guide,
   type Mark,
   type Recording,
   checkMarks,
-  fixOf,
-  lastGuide,
   lastRecording,
-  listGuides,
   listRecordings,
-  loadGuide,
   loadRecording,
-  markGuideDone,
+  markRecordingDone,
   RecordingError,
   damaged,
   recordingsDir,
@@ -49,24 +44,63 @@ const clock = (s: number) => {
 };
 
 /** Two plain-text lines that open get_recording: no markdown heading, so Claude Code's preview stays compact (020). */
-export function header(r: Recording, shown: number): string {
+export function header(r: Pick<Recording, "manifest" | "transcript" | "clicks" | "frames" | "marks" | "progress">, shown: number): string {
   const m = r.manifest;
   const total = r.frames.length;
   const frames = shown < total ? `${shown} of ${total} frames` : `${total} frames`;
   const clicks = r.clicks.length ? `${r.clicks.length} clicks` : "no clicks";
   const voice = r.transcript.length ? `voice in ${m.transcription.language}` : "no voice";
-  return [`🤖 Recorder · “${oneLine(m.title)}”`, [clock(m.durationSec), frames, clicks, voice].join(" · ")].join("\n");
+  const marks = r.marks.length ? [marksDone(r)] : [];
+  return [`🤖 Recorder · “${oneLine(m.title)}”`, [clock(m.durationSec), frames, clicks, voice, ...marks].join(" · ")].join("\n");
 }
 
-/** The tool's error: exactly two lines, `what` being "recording" or "guide" (020, B-026). */
-function failure(what: string, e: unknown) {
+/** `<done> of <N> marks done`, for the header and list_recordings. */
+export const marksDone = (r: Pick<Recording, "marks" | "progress">) =>
+  `${r.marks.filter((m) => r.progress.marks[m.n]?.done).length} of ${r.marks.length} marks done`;
+
+/** The tool's error: exactly two lines (020, B-026). `action` is what failed, e.g. "load the recording". */
+function failure(action: string, e: unknown) {
   const [reason, todo] =
     e instanceof RecordingError ? [e.reason, e.todo] : ["unexpected error", String((e as Error)?.message ?? e)];
-  const text = `🤖 Recorder · couldn't load the ${what}: ${oneLine(reason)}\n${oneLine(todo)}`;
+  const text = `🤖 Recorder · couldn't ${action}: ${oneLine(reason)}\n${oneLine(todo)}`;
   return { content: [{ type: "text" as const, text }], isError: true };
 }
 
-function describe(r: Recording, shown: number): string {
+const quote = (s: string) => `“${s.trim()}”`;
+
+function where(m: Mark): string {
+  const el = m.element ? ` on ${m.element.role}${m.element.label ? ` ${quote(m.element.label)}` : ""}` : "";
+  if (m.type === "drawing" && m.bounds) {
+    const { x, y, width, height } = m.bounds;
+    return `around (${x}, ${y}) → (${x + width}, ${y + height})${el}`;
+  }
+  return `at (${m.point?.x}, ${m.point?.y})${el}`;
+}
+
+function describeMarks(r: Recording, shown: Mark[]): string[] {
+  if (!r.marks.length) return [];
+  const all = r.marks.length;
+  return [
+    "",
+    "## Marks",
+    `Each mark is a task: a place the user pointed at (click) or drew around (drawing), and the words for it. Coordinates as for clicks; each mark's still follows the key frames.`,
+    shown.length < all ? `Showing mark${shown.length === 1 ? "" : "s"} ${shown.map((k) => k.n).join(", ")} of ${all}.` : `All ${all} marks follow.`,
+    ...shown.flatMap((k) => {
+      const p = r.progress.marks[k.n];
+      const state = !p?.done ? "to do" : p.by === "claude" ? `done by claude, ${p.at}` : "done by user";
+      return [
+        "",
+        `Mark ${k.n} (${k.type}) at ${time(k.t)}: ${state}`,
+        `Where: ${where(k)}`,
+        `Fix: ${k.fix.trim() || "(nothing said or typed)"}`,
+        ...(k.said.trim() ? [`Said: ${quote(k.said)}`] : []),
+        ...(k.typed?.trim() ? [`Typed: ${quote(k.typed)}`] : []),
+      ];
+    }),
+  ];
+}
+
+function describe(r: Recording, shown: number, marks: Mark[]): string {
   const m = r.manifest;
   const { rect, frameSize, mode } = m.capture;
   const scale = (frameSize.width / rect.width).toFixed(3);
@@ -81,55 +115,12 @@ function describe(r: Recording, shown: number): string {
     "",
     "## Clicks",
     ...(r.clicks.length ? r.clicks.map((c) => `[${time(c.t)}] ${c.button} at (${c.x}, ${c.y})`) : ["(none)"]),
+    ...describeMarks(r, marks),
     "",
     "## Key frames",
     shown < r.frames.length
       ? `Showing ${shown} of ${r.frames.length} frames, evenly spaced; ${r.frames.length - shown} left out.`
       : `All ${r.frames.length} frames follow.`,
-  ].join("\n");
-}
-
-const doneCount = (g: Pick<Guide, "guide" | "progress">) => g.guide.marks.filter((m) => g.progress.marks[m.n]?.done).length;
-const progressLine = (g: Pick<Guide, "guide" | "progress">) => `${doneCount(g)} of ${g.guide.marks.length} done`;
-const quote = (s: string) => `“${s.trim()}”`;
-
-function where(m: Mark): string {
-  const el = m.element ? ` on ${m.element.role}${m.element.label ? ` ${quote(m.element.label)}` : ""}` : "";
-  if (m.type === "drawing" && m.bounds) {
-    const { x, y, width, height } = m.bounds;
-    return `drawing around (${x}, ${y}) → (${x + width}, ${y + height})${el}`;
-  }
-  return `${m.type} at (${m.point?.x}, ${m.point?.y})${el}`;
-}
-
-/** Two plain-text lines that open get_guide, like header() for get_recording (B-026). */
-export function guideHeader(g: Pick<Guide, "manifest" | "guide" | "progress">): string {
-  const all = g.guide.marks.length;
-  return [`🤖 Recorder guide · “${oneLine(g.manifest.title)}”`, `${all} mark${all === 1 ? "" : "s"} · ${progressLine(g)}`].join("\n");
-}
-
-function describeGuide(g: Guide, marks: Mark[]): string {
-  const m = g.manifest;
-  const { mode, app, size, stillSize } = g.guide.target;
-  const scale = (stillSize.width / size.width).toFixed(3);
-  const all = g.guide.marks.length;
-  return [
-    guideHeader(g),
-    `Guide ${m.id}, made ${m.createdAt}`,
-    `Target: ${mode}${app ? ` of ${app}` : ""}, ${size.width}×${size.height} pt; each still shows the whole target as ${stillSize.width}×${stillSize.height} px (${scale} px per pt).`,
-    `Coordinates are points from the target's top-left; multiply by ${scale} to place them on a still.`,
-    marks.length < all ? `Showing mark${marks.length === 1 ? "" : "s"} ${marks.map((k) => k.n).join(", ")} of ${all}.` : `All ${all} marks follow.`,
-    ...marks.flatMap((k) => {
-      const p = g.progress.marks[k.n];
-      return [
-        "",
-        `## Mark ${k.n}: ${p?.done ? `done (by ${p.by}, ${p.at})` : "not done"}`,
-        `At ${time(k.at)}, ${where(k)}`,
-        `Fix: ${fixOf(k).trim() || "(nothing said or typed)"}`,
-        ...(k.typed !== undefined ? [`Typed: ${quote(k.typed)}`] : []),
-        `Said: ${k.said.trim() ? quote(k.said) : "(nothing)"}`,
-      ];
-    }),
   ].join("\n");
 }
 
@@ -185,11 +176,15 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
     },
     async () => {
       const list = await listRecordings(root);
-      const text = list.length
-        ? list
-            .map((m) => `${m.id}  ${m.createdAt}  ${time(m.durationSec)}  ~${m.tokenEstimate} tokens  ${m.title}`)
-            .join("\n")
-        : "No recordings yet. Record one with Recorder.";
+      const lines = await Promise.all(
+        list.map(async (m) => {
+          const line = `${m.id}  ${m.createdAt}  ${time(m.durationSec)}  ~${m.tokenEstimate} tokens  ${m.title}`;
+          if (!m.counts.marks) return line;
+          const r = await loadRecording(m.id, root).catch(() => undefined); // a damaged one still lists, without progress
+          return r?.marks.length ? `${line} · ${marksDone(r)}` : line;
+        }),
+      );
+      const text = lines.length ? lines.join("\n") : "No recordings yet. Record one with Recorder.";
       return { content: [{ type: "text", text }] };
     },
   );
@@ -199,95 +194,47 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
     {
       title: "Get recording",
       description:
-        "Loads one recording for the task it shows: transcript with timestamps, clicks, capture info and key frames as images. Omit id for the latest recording.",
-      inputSchema: { id: z.string().optional().describe("Recording id from list_recordings. Omit for the latest.") },
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    async ({ id }) => {
-      try {
-        return await getRecording(id);
-      } catch (e) {
-        return failure("recording", e);
-      }
-    },
-  );
-
-  async function getRecording(id: string | undefined) {
-    const r = id ? await loadRecording(id, root) : await lastRecording(root);
-    if (!r) throw new RecordingError("no recordings yet", "Record one with Recorder.");
-    const frames = pickEvenly(r.frames, MAX_FRAMES);
-    await status.write({ reading: r.manifest.id });
-    let images: Buffer[];
-    try {
-      images = await Promise.all(frames.map((f) => readFile(join(r.dir, f.file)).catch(() => Promise.reject(damaged(f.file)))));
-      await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
-    } finally {
-      await status.write({ reading: null });
-    }
-    return {
-      content: [
-        { type: "text" as const, text: describe(r, frames.length) },
-        ...frames.flatMap((f, i) => [
-          { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
-          { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
-        ]),
-      ],
-    };
-  }
-
-  server.registerTool(
-    "list_guides",
-    {
-      title: "List guides",
-      description:
-        "Lists finished guides made with Recorder, newest first: marks the user clicked or drew on screen, each with what to change.",
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    async () => {
-      const list = await listGuides(root);
-      const lines = await Promise.all(
-        list.map(async (m) => {
-          const g = await loadGuide(m.id, root);
-          const n = g.guide.marks.length;
-          return `${m.id}  ${m.createdAt}  ${n} mark${n === 1 ? "" : "s"}  ${progressLine(g)}  ${m.title}`;
-        }),
-      );
-      return { content: [{ type: "text", text: lines.length ? lines.join("\n") : "No guides yet. Make one with Recorder." }] };
-    },
-  );
-
-  server.registerTool(
-    "get_guide",
-    {
-      title: "Get guide",
-      description:
-        "Loads one guide: the target, then per mark where it is, the element under it, the fix the user wants, their own words and whether it is done, plus a still of each mark. Omit id for the latest guide; omit marks for all of them.",
+        "Loads one recording for the task it shows: transcript with timestamps, clicks, capture info and key frames as images. When the user marked places while recording, also each mark (where, the fix wanted, the words, done or not) with a still. Omit id for the latest recording; omit marks for all of them.",
       inputSchema: {
-        id: z.string().optional().describe("Guide id from list_guides. Omit for the latest."),
+        id: z.string().optional().describe("Recording id from list_recordings. Omit for the latest."),
         marks: z.array(z.number().int().min(1)).optional().describe("Mark numbers to load, e.g. [2, 3]. Omit for all."),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ id, marks }) => {
       try {
-        return await getGuide(id, marks);
+        return await getRecording(id, marks);
       } catch (e) {
-        return failure("guide", e);
+        return failure("load the recording", e);
       }
     },
   );
 
-  async function getGuide(id: string | undefined, marks: number[] | undefined) {
-    const g = id ? await loadGuide(id, root) : await lastGuide(root);
-    if (!g) throw new RecordingError("no guides yet", "Make one with Recorder.");
-    if (marks?.length) checkMarks(g, marks);
-    const chosen = marks?.length ? g.guide.marks.filter((m) => marks.includes(m.n)) : g.guide.marks;
-    const stills = await Promise.all(chosen.map((m) => readFile(join(g.dir, m.still)).catch(() => Promise.reject(damaged(m.still)))));
+  async function getRecording(id: string | undefined, chosen: number[] | undefined) {
+    const r = id ? await loadRecording(id, root) : await lastRecording(root);
+    if (!r) throw new RecordingError("no recordings yet", "Record one with Recorder.");
+    if (chosen?.length) checkMarks(r, chosen);
+    const marks = chosen?.length ? r.marks.filter((m) => chosen.includes(m.n)) : r.marks;
+    const frames = pickEvenly(r.frames, MAX_FRAMES);
+    const read = (file: string) => readFile(join(r.dir, file)).catch(() => Promise.reject(damaged(file)));
+    await status.write({ reading: r.manifest.id });
+    let images: Buffer[];
+    let stills: Buffer[];
+    try {
+      [images, stills] = await Promise.all([Promise.all(frames.map((f) => read(f.file))), Promise.all(marks.map((m) => read(m.still)))]);
+      await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
+    } finally {
+      await status.write({ reading: null });
+    }
     return {
       content: [
-        { type: "text" as const, text: describeGuide(g, chosen) },
-        ...chosen.flatMap((m, i) => [
-          { type: "text" as const, text: `Mark ${m.n} still (${m.type} at ${time(m.at)})` },
+        { type: "text" as const, text: describe(r, frames.length, marks) },
+        ...frames.flatMap((f, i) => [
+          { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
+          { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
+        ]),
+        ...marks.flatMap((m, i) => [
+          { type: "text" as const, text: `Still for mark ${m.n}` },
           { type: "image" as const, data: stills[i]!.toString("base64"), mimeType: "image/jpeg" },
         ]),
       ],
@@ -295,24 +242,27 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
   }
 
   server.registerTool(
-    "mark_guide_done",
+    "mark_recording_done",
     {
-      title: "Mark guide marks done",
+      title: "Mark recording marks done",
       description:
-        "Records that marks of a guide are done (or not done again), so the user sees progress in Recorder. Writes only the guide's progress.json.",
+        "Records that marks of a recording are done (or not done again), so the user sees progress in Recorder. Writes only the recording's progress.json.",
       inputSchema: {
-        id: z.string().describe("Guide id from list_guides or get_guide."),
+        id: z.string().describe("Recording id from list_recordings or get_recording."),
         marks: z.array(z.number().int().min(1)).min(1).describe("Mark numbers, e.g. [1, 2]."),
         done: z.boolean().default(true).describe("false marks them not done again."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ id, marks, done }) => {
-      const g = await markGuideDone(id, marks, done, root);
-      const list = marks.join(", ");
-      return {
-        content: [{ type: "text", text: `Guide ${id}: mark${marks.length === 1 ? "" : "s"} ${list} ${done ? "done" : "not done"}. ${progressLine(g)}.` }],
-      };
+      try {
+        const r = await markRecordingDone(id, marks, done, root);
+        const list = marks.join(", ");
+        const text = `Recording ${id}: mark${marks.length === 1 ? "" : "s"} ${list} ${done ? "done" : "not done"}. ${marksDone(r)}.`;
+        return { content: [{ type: "text", text }] };
+      } catch (e) {
+        return failure("mark the recording", e);
+      }
     },
   );
 

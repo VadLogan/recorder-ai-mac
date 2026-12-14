@@ -8,7 +8,7 @@ struct GuideItem: Identifiable, Equatable {
     var id: String { package.manifest.id }
     var title: String { package.manifest.title }
     var marks: [Guide.Mark] { package.guide.marks }
-    var progress: GuideProgress { package.progress }
+    var progress: MarkProgress { package.progress }
 
     var doneCount: Int { marks.filter { progress.isDone($0.n) }.count }
     var state: GuideState { GuideState(done: doneCount, of: marks.count) }
@@ -32,7 +32,7 @@ struct GuideItem: Identifiable, Equatable {
     /// Ticks or unticks marks by hand: `by: "user"`, other entries kept. Reads `progress.json` fresh first,
     /// since Claude may have written it since the menu last read it, and replaces it atomically.
     func set(_ marks: [Int], done: Bool, now: Date = .now) throws {
-        var progress = try GuideProgress.load(from: url)
+        var progress = try MarkProgress.load(from: url)
         for n in marks { progress.marks[String(n)] = .init(done: done, by: .user, at: now) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

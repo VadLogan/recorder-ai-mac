@@ -18,7 +18,11 @@ struct Manifest: Codable, Equatable, Sendable {
     }
 
     struct Transcription: Codable, Equatable, Sendable { var model, language: String }
-    struct Counts: Codable, Equatable, Sendable { var frames, clicks, words: Int }
+    struct Counts: Codable, Equatable, Sendable {
+        var frames, clicks, words: Int
+        /// Marks in marks.json; nil or 0 when there are none.
+        var marks: Int?
+    }
 
     var schemaVersion: Int
     var id: String
@@ -49,18 +53,40 @@ struct KeyFrame: Codable, Equatable, Sendable {
     var reason: Reason
 }
 
+/// One entry of a recording's `marks.json` (031). Written once when the recording is ready; after that only `fix` changes.
+/// Coordinates are points from the capture area's top-left, as in `clicks.json`.
+struct RecordingMark: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case click, drawing }
+    var n: Int
+    var type: Kind
+    var t: Double
+    var point: Guide.Point?
+    var bounds: Guide.Mark.Bounds?
+    var path: String?
+    var element: Guide.Mark.Element?
+    var still: String
+    var said: String
+    var typed: String?
+    var fix: String
+}
+
 struct RecordingPackage: Equatable, Sendable {
     var manifest: Manifest
     var transcript: [TranscriptSegment]
     var clicks: [Click]
     var cursor: [CursorSample]
     var frames: [KeyFrame]
+    /// Empty when the recording has no `marks.json`.
+    var marks: [RecordingMark] = []
+    var progress = MarkProgress(marks: [:])
 
     enum LoadError: Error, Equatable { case newerSchema(Int), notA(PackageKind) }
 
     static func load(from dir: URL) throws -> RecordingPackage {
-        try RecordingPackage(manifest: Manifest.load(from: dir), transcript: readJSON(dir, "transcript"),
-                             clicks: readJSON(dir, "clicks"), cursor: readJSON(dir, "cursor"), frames: readJSON(dir, "frames"))
+        let hasMarks = FileManager.default.fileExists(atPath: dir.appendingPathComponent("marks.json").path)
+        return try RecordingPackage(manifest: Manifest.load(from: dir), transcript: readJSON(dir, "transcript"),
+                                    clicks: readJSON(dir, "clicks"), cursor: readJSON(dir, "cursor"), frames: readJSON(dir, "frames"),
+                                    marks: hasMarks ? readJSON(dir, "marks") : [], progress: MarkProgress.load(from: dir))
     }
 }
 
@@ -134,8 +160,9 @@ struct Guide: Codable, Equatable, Sendable {
     var marks: [Mark]
 }
 
-/// `progress.json`: which marks are done. Changes at any time (app and MCP both write it), so read it fresh.
-struct GuideProgress: Codable, Equatable, Sendable {
+/// `progress.json` of a recording with marks (or an old guide): which marks are done.
+/// Changes at any time (app and MCP both write it), so read it fresh.
+struct MarkProgress: Codable, Equatable, Sendable {
     struct Entry: Codable, Equatable, Sendable {
         enum By: String, Codable, Sendable { case claude, user }
         var done: Bool
@@ -147,7 +174,7 @@ struct GuideProgress: Codable, Equatable, Sendable {
     var marks: [String: Entry]
 
     /// Missing file means nothing is done yet.
-    static func load(from dir: URL) throws -> GuideProgress {
+    static func load(from dir: URL) throws -> MarkProgress {
         guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("progress.json").path) else { return .init(marks: [:]) }
         return try readJSON(dir, "progress")
     }
@@ -158,10 +185,10 @@ struct GuideProgress: Codable, Equatable, Sendable {
 struct GuidePackage: Equatable, Sendable {
     var manifest: GuideManifest
     var guide: Guide
-    var progress: GuideProgress
+    var progress: MarkProgress
 
     static func load(from dir: URL) throws -> GuidePackage {
-        try GuidePackage(manifest: GuideManifest.load(from: dir), guide: readJSON(dir, "guide"), progress: GuideProgress.load(from: dir))
+        try GuidePackage(manifest: GuideManifest.load(from: dir), guide: readJSON(dir, "guide"), progress: MarkProgress.load(from: dir))
     }
 }
 
