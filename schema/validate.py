@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a package folder (recording or guide) against package-v1.schema.json.
+"""Check a package folder (recording, with or without marks, or guide) against package-v1.schema.json.
 
 Usage: python3 schema/validate.py <package-dir> [<package-dir> ...]
 Needs: pip install jsonschema
@@ -23,7 +23,8 @@ def check(pkg: Path) -> list[str]:
     try:
         manifest = json.loads((pkg / "manifest.json").read_text())
         guide = isinstance(manifest, dict) and manifest.get("kind") == "guide"
-        names = ["guide"] + (["progress"] if (pkg / "progress.json").exists() else []) if guide else RECORDING_FILES
+        optional = [n for n in (["progress"] if guide else ["marks", "progress"]) if (pkg / f"{n}.json").exists()]
+        names = (["guide"] if guide else RECORDING_FILES) + optional
         doc = {"manifest": manifest, **{name: json.loads((pkg / f"{name}.json").read_text()) for name in names}}
     except (OSError, ValueError) as e:
         return [str(e)]
@@ -43,10 +44,18 @@ def check_recording(pkg: Path, doc) -> list[str]:
     for key, actual in [("frames", len(doc["frames"])), ("clicks", len(doc["clicks"])), ("words", words)]:
         if m["counts"][key] != actual:
             errors.append(f"counts.{key} is {m['counts'][key]}, package has {actual}")
+    marks = doc.get("marks", [])
+    if m["counts"].get("marks", 0) != len(marks):
+        errors.append(f"counts.marks is {m['counts'].get('marks', 0)}, package has {len(marks)}")
+    if [k["t"] for k in marks] != sorted(k["t"] for k in marks):
+        errors.append("marks are not in time order")
+    clicks = {(c["t"], c["x"], c["y"]) for c in doc["clicks"]}
+    errors += [f"mark {k['n']}: its click isn't in clicks.json" for k in marks
+               if k["type"] == "click" and (k["t"], k["point"]["x"], k["point"]["y"]) not in clicks]
     size = m["capture"]["frameSize"]
     if max(size["width"], size["height"]) > 1280:
         errors.append("frameSize long side is over 1280")
-    return errors
+    return errors + check_marks(pkg, marks, doc)
 
 
 def check_guide(pkg: Path, doc) -> list[str]:
@@ -55,6 +64,12 @@ def check_guide(pkg: Path, doc) -> list[str]:
     target, marks = doc["guide"]["target"], doc["guide"]["marks"]
     if max(target["stillSize"].values()) > 1280:
         errors.append("stillSize long side is over 1280")
+    return errors + check_marks(pkg, marks, doc)
+
+
+def check_marks(pkg: Path, marks, doc) -> list[str]:
+    """Numbering, stills, strokes and progress of a recording's or guide's marks."""
+    errors = []
     if [m["n"] for m in marks] != list(range(1, len(marks) + 1)):
         errors.append("marks are not numbered 1, 2, 3... in order")
     for m in marks:
@@ -75,7 +90,7 @@ def check_guide(pkg: Path, doc) -> list[str]:
             continue
         errors += [f"{m['path']}: {e}" for e in validate(strokes, {**SCHEMA["$defs"]["strokes"], "$defs": SCHEMA["$defs"]})]
     numbers = {str(m["n"]) for m in marks}
-    errors += [f"progress.json names mark {k}, which the guide doesn't have"
+    errors += [f"progress.json names mark {k}, which the package doesn't have"
                for k in doc.get("progress", {"marks": {}})["marks"] if k not in numbers]
     return errors
 

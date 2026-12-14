@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Idle → picking → recording → idle. Owns the picker, the session and its panels.
+/// Idle → picking → recording → idle. Owns the session and its panels.
 @Observable @MainActor
 final class CaptureController {
     enum State { case idle, picking, recording(RecordingSession) }
@@ -11,32 +11,26 @@ final class CaptureController {
     @ObservationIgnored private let installer: ModelInstaller
     @ObservationIgnored private let agent: AgentMonitor
     @ObservationIgnored private var panels: [NSPanel] = []
-    /// The open capture bar; it ends a guide on ⌃⌥R.
-    @ObservationIgnored private var picker: PickerModel?
-    /// A guide saved from the leave alert while the bar stays open.
-    @ObservationIgnored private var savedWhilePicking: GuideJob?
-    @ObservationIgnored private let notifier = AgentNotifier()
+    /// Dots, strokes and Draw's event tap while recording (033).
+    @ObservationIgnored private var marksOverlay: MarksOverlay?
     /// The after-recording window (013): one, reused for each Stop.
     @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
     /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
     @ObservationIgnored var showRecordings: (String?) -> Void = { _ in }
-    /// Opens the Recordings window on Guides with a guide selected. Set by the app.
-    @ObservationIgnored var showGuides: (String?) -> Void = { _ in }
 
     init(library: Library, installer: ModelInstaller, agent: AgentMonitor) {
         self.library = library
         self.installer = installer
         self.agent = agent
         HotKey.register { [weak self] in self?.toggle() }
-        library.openGuide = { [weak self] in self?.openGuide($0) }
     }
 
-    /// Global hot key: start from idle, stop while recording; while the bar is open, Done when guiding.
+    /// Global hot key: start from idle, stop while recording; nothing while the bar is open.
     func toggle() {
         switch state {
         case .idle: start()
         case .recording: stop()
-        case .picking: picker?.hotKey()
+        case .picking: break
         }
     }
 
@@ -54,35 +48,12 @@ final class CaptureController {
         // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
         let wasShowing = afterRecording?.hideForRecording() ?? false
         guard let model = AreaPicker.model() else { state = .idle; return }
-        picker = model
-        // "Save guide, then switch" (017): saved now, shown in the Ready window once the bar has closed.
-        savedWhilePicking = nil
-        model.saveGuide = { [weak self] guide in
-            let job = GuideJob(session: guide)
-            self?.savedWhilePicking = job
-            return Task { await self?.run(job) }
-        }
-        model.transcribe = { [installer] audio in
-            let defaults = UserDefaults.standard
-            let folder = try await installer.ensure(defaults.string(forKey: Prefs.model) ?? ModelCatalog.baseEn)
-            return try await Transcriber.transcribe(audio: audio, modelFolder: folder, language: defaults.string(forKey: Prefs.language) ?? "en")
-                .map(\.text).joined(separator: " ")
-        }
         Task {
-            let outcome = await AreaPicker.pick(model)
-            picker = nil
-            guard case .record(let target) = outcome else {
+            guard let target = await AreaPicker.pick(model) else {
                 state = .idle
-                if case .guide(let guide) = outcome {
-                    await save(guide)
-                } else if let savedWhilePicking {
-                    showGuide(savedWhilePicking)
-                } else if wasShowing {
-                    afterRecording?.makeKeyAndOrderFront(nil)
-                }
+                if wasShowing { afterRecording?.makeKeyAndOrderFront(nil) }
                 return
             }
-            if savedWhilePicking != nil { notifier.guideSaved() }
             do {
                 let session = try await RecordingSession(target: target, root: library.root)
                 state = .recording(session)
@@ -94,33 +65,7 @@ final class CaptureController {
         }
     }
 
-    /// Spec 025: Done writes the package while the Ready window shows its steps.
-    private func save(_ guide: GuideSession) async {
-        let job = GuideJob(session: guide)
-        showGuide(job)
-        await run(job)
-    }
-
-    private func run(_ job: GuideJob) async {
-        await job.run(root: library.root)
-        library.refresh()
-    }
-
-    /// Open Guide… (menu) or a guide chosen in the Recordings window: the Ready window for a saved guide.
-    func openGuide(_ id: String) {
-        library.refreshGuides()
-        guard let item = library.guides.first(where: { $0.id == id }) else { return }
-        if let shown = afterRecording?.guide, shown.id == id { showGuide(shown) } else { showGuide(GuideJob(item: item)) }
-    }
-
-    /// Quit Recorder: with a draft guide open the leave alert asks first (017).
-    func quit() {
-        if let picker, picker.hasDraft {
-            picker.leave(.quit)
-        } else {
-            NSApp.terminate(nil)
-        }
-    }
+    func quit() { NSApp.terminate(nil) }
 
     func stop() {
         guard let session else { return }
@@ -131,13 +76,13 @@ final class CaptureController {
                 Self.alert("The recording didn't finish cleanly", error)
                 return
             }
-            await process(partial)
+            await process(partial, marks: session.marks.marks)
         }
     }
 
     /// Key frames, transcript, package; shows progress in the after-recording window.
-    private func process(_ partial: URL) async {
-        let job = ProcessingJob(partial: partial)
+    private func process(_ partial: URL, marks: [RecordingMarks.Mark]) async {
+        let job = ProcessingJob(partial: partial, marks: marks)
         showProcessing(job)
         let transcribe: PackageWriter.Transcribe = { [installer] video, settings in
             let folder = try await installer.ensure(settings.model)
@@ -152,18 +97,12 @@ final class CaptureController {
         window().show(job)
     }
 
-    /// Shows a guide in the same window (017), creating it if needed.
-    func showGuide(_ job: GuideJob) {
-        window().show(job)
-    }
-
     private func window() -> AfterRecordingWindow {
         if let afterRecording { return afterRecording }
         let window = AfterRecordingWindow(
             library: library, agent: agent,
             recordNext: { [weak self] in self?.start() },
             showRecordings: { [weak self] in self?.showRecordings($0) })
-        window.showGuides = { [weak self] in self?.showGuides($0) }
         afterRecording = window
         return window
     }
@@ -175,6 +114,8 @@ final class CaptureController {
     }
 
     private func end() {
+        marksOverlay?.close()
+        marksOverlay = nil
         panels.forEach { $0.orderOut(nil) }
         panels = []
         state = .idle
@@ -190,8 +131,11 @@ final class CaptureController {
             overlay.orderFrontRegardless()
             panels.append(overlay)
         }
+        let marks = MarksOverlay(session: session)
+        marksOverlay = marks
         let hud = KeyPanel(frame: .zero, level: .statusBar)
-        let host = NSHostingView(rootView: HUDView(session: session, stop: { [weak self] in self?.stop() }))
+        let host = NSHostingView(rootView: HUDView(session: session, select: { [weak marks] in marks?.select($0) },
+                                                   stop: { [weak self] in self?.stop() }))
         hud.contentView = host
         let size = host.fittingSize
         let f = screen.frame
@@ -231,12 +175,13 @@ extension RecordingStatus.Color {
 /// Canvas 4.1–4.2 with design 011/04–05. Fixed width so a status appearing later isn't clipped.
 private struct HUDView: View {
     let session: RecordingSession
+    let select: (MarkTool) -> Void
     let stop: () -> Void
 
     var body: some View {
         HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
                    tokens: session.tokens, clicks: session.input.clicks.count,
-                   movable: session.target.mode != .area, stop: stop)
+                   movable: session.target.mode != .area, tool: session.marks.tool, select: select, stop: stop)
     }
 }
 
@@ -250,6 +195,9 @@ struct HUDContent: View {
     var animated = true
     /// B-021: dragged by its background in This screen / App window; Area keeps it next to the area (B-020).
     var movable = false
+    /// 033: Point | Draw, between the counts and Stop.
+    var tool = MarkTool.point
+    var select: (MarkTool) -> Void = { _ in }
     let stop: () -> Void
 
     var body: some View {
@@ -274,6 +222,8 @@ struct HUDContent: View {
             }
             .fixedSize()
             .help("Approximate cost of handing over the recording")
+            Rectangle().fill(Color(white: 0.24)).frame(width: 1, height: 22).accessibilityHidden(true)
+            MarkToolPicker(tool: tool, select: select)
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -281,6 +231,34 @@ struct HUDContent: View {
             .gesture(WindowDragGesture(), including: movable ? .all : .subviews))
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
+    }
+}
+
+/// Design 031/1–2: the mark tool. Exactly one is selected.
+struct MarkToolPicker: View {
+    let tool: MarkTool
+    let select: (MarkTool) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(MarkTool.allCases, id: \.self) { t in
+                let on = t == tool
+                Button { select(t) } label: {
+                    Text(t.rawValue).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(on ? Color(red: 1, green: 0xB4 / 255, blue: 0x8A / 255) : Color(white: 0.8))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(on ? Color(red: 0x3A / 255, green: 0x2A / 255, blue: 0x20 / 255) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(t == .point ? "Point: every click in the target is also a mark" : "Draw: drag in the target to draw a mark")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Color(red: 0x26 / 255, green: 0x2A / 255, blue: 0x33 / 255), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mark tool")
     }
 }
 

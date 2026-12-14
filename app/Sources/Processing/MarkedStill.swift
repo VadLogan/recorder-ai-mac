@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-/// Where a still comes from: still being captured (a guide being made or saved), or a saved `stills/<n>.jpg`.
+/// Where a still comes from: still being captured, or a saved `stills/<n>.jpg`.
 enum StillSource {
     case capturing(Task<CGImage, Error>)
     case file(URL)
@@ -19,8 +19,8 @@ enum StillSource {
 /// A mark as drawn on its still (025), from the mark's data: points from the target's top-left.
 struct StillMark: Equatable {
     let n: Int
-    let kind: Guide.Mark.Kind
-    /// The exact click point (click, label).
+    let kind: RecordingMark.Kind
+    /// The exact click point (click).
     var point: CGPoint?
     /// The exact strokes (drawing), in the order drawn.
     var strokes: [[CGPoint]] = []
@@ -43,7 +43,7 @@ enum StillGeometry {
         CGPoint(x: rect.minX + p.x / max(size.width, 1) * rect.width, y: rect.minY + p.y / max(size.height, 1) * rect.height)
     }
 
-    /// The click ring's diameter on a still `width` wide: 26 on Ready's 160 pt thumbnails, up to 48 full screen.
+    /// The click ring's diameter on a still `width` wide: 26 on the strip's thumbnails, up to 48 full screen.
     static func ring(_ width: CGFloat) -> CGFloat { min(max(width * 0.16, 16), 48) }
     static func badge(_ width: CGFloat) -> CGFloat { min(max(width * 0.09, 11), 26) }
 
@@ -64,7 +64,7 @@ enum StillGeometry {
     }
 }
 
-/// One still with its mark drawn as made (025): Ready's strip, the full-screen view and the finished-mark card.
+/// One still with its mark drawn as made (025): the Marks strip and the full-screen view.
 /// The still file itself stays clean (015).
 struct MarkedStill: View {
     let still: StillSource
@@ -97,9 +97,9 @@ struct MarkedStill: View {
         if let p = mark.point {
             let q = StillGeometry.map(p, from: mark.size, onto: rect)
             ZStack {
-                Circle().fill(GuideStyle.orange.opacity(0.14))
-                Circle().strokeBorder(GuideStyle.orange, lineWidth: max(1.5, d / 14))
-                Circle().fill(GuideStyle.orange).overlay(Circle().strokeBorder(.white, lineWidth: 1)).frame(width: d * 0.25, height: d * 0.25)
+                Circle().fill(MarkStyle.orange.opacity(0.14))
+                Circle().strokeBorder(MarkStyle.orange, lineWidth: max(1.5, d / 14))
+                Circle().fill(MarkStyle.orange).overlay(Circle().strokeBorder(.white, lineWidth: 1)).frame(width: d * 0.25, height: d * 0.25)
             }
             .frame(width: d, height: d)
             .position(q)
@@ -109,11 +109,11 @@ struct MarkedStill: View {
                 path.addLines(stroke.map { StillGeometry.map($0, from: mark.size, onto: rect) })
             }
         }
-        // Same colour and width as on screen (GuideMarksLayer).
-        .stroke(GuideStyle.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        // Same colour and width as on screen (MarksLayer).
+        .stroke(MarkStyle.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         if let c = StillGeometry.badgeCentre(mark, in: rect) {
             Text("\(mark.n)").font(.system(size: b * 0.62, weight: .bold)).foregroundStyle(.white)
-                .frame(width: b, height: b).background(GuideStyle.orange, in: Circle())
+                .frame(width: b, height: b).background(MarkStyle.orange, in: Circle())
                 .position(c)
         }
     }

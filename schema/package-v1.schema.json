@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/VadLogan/recorder-ai/schema/package-v1.schema.json",
   "title": "Recorder package v1",
-  "description": "One package folder <id>/ of one of two kinds, set by manifest.kind (missing means recording). A recording has manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4. A guide has manifest.json, guide.json, stills/<n>.jpg, strokes/<n>.json for drawings and optionally progress.json, and no video, clicks, cursor or frames. This schema describes the JSON files as one object keyed by file name without .json; each strokes file is checked against $defs/strokes on its own. Readers ignore unknown fields. Times are seconds from the start. Coordinates are points relative to the top-left of the capture area (recording) or the target (guide).",
+  "description": "One package folder <id>/ of one of two kinds, set by manifest.kind (missing means recording). A recording has manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4, and optionally marks.json with stills/<n>.jpg, strokes/<n>.json for drawings and progress.json. A guide (older packages; the app no longer writes them) has manifest.json, guide.json, stills/<n>.jpg, strokes/<n>.json for drawings and optionally progress.json, and no video, clicks, cursor or frames. This schema describes the JSON files as one object keyed by file name without .json; each strokes file is checked against $defs/strokes on its own. Readers ignore unknown fields. Times are seconds from the start. Coordinates are points relative to the top-left of the capture area (recording) or the target (guide).",
   "type": "object",
   "required": ["manifest"],
   "properties": {
@@ -11,17 +11,18 @@
     "clicks": { "type": "array", "items": { "$ref": "#/$defs/click" } },
     "cursor": { "type": "array", "items": { "$ref": "#/$defs/cursorSample" } },
     "frames": { "type": "array", "items": { "$ref": "#/$defs/frame" } },
+    "marks": { "type": "array", "items": { "$ref": "#/$defs/recordingMark" } },
     "guide": { "$ref": "#/$defs/guide" },
     "progress": { "$ref": "#/$defs/progress" }
   },
   "if": { "properties": { "manifest": { "required": ["kind"], "properties": { "kind": { "const": "guide" } } } } },
   "then": {
     "required": ["guide"],
-    "properties": { "manifest": { "$ref": "#/$defs/guideManifest" }, "transcript": false, "clicks": false, "cursor": false, "frames": false }
+    "properties": { "manifest": { "$ref": "#/$defs/guideManifest" }, "transcript": false, "clicks": false, "cursor": false, "frames": false, "marks": false }
   },
   "else": {
     "required": ["transcript", "clicks", "cursor", "frames"],
-    "properties": { "manifest": { "$ref": "#/$defs/manifest" }, "guide": false, "progress": false }
+    "properties": { "manifest": { "$ref": "#/$defs/manifest" }, "guide": false }
   },
   "$defs": {
     "seconds": { "type": "number", "minimum": 0 },
@@ -88,10 +89,11 @@
           "properties": {
             "frames": { "type": "integer", "minimum": 0 },
             "clicks": { "type": "integer", "minimum": 0 },
-            "words": { "type": "integer", "minimum": 0 }
+            "words": { "type": "integer", "minimum": 0 },
+            "marks": { "type": "integer", "minimum": 0, "description": "Marks in marks.json; 0 or missing when there are none." }
           }
         },
-        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." }
+        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames and mark stills of width*height/750 plus transcript characters/4." }
       }
     },
     "segment": {
@@ -129,6 +131,46 @@
         "file": { "type": "string", "pattern": "^frames/[0-9]{4}\\.jpg$" },
         "t": { "$ref": "#/$defs/seconds" },
         "reason": { "enum": ["interval", "click", "scene"] }
+      }
+    },
+    "recordingMark": {
+      "type": "object",
+      "description": "One entry of a recording's marks.json. Written once when the recording is ready; after that only fix changes.",
+      "required": ["n", "type", "t", "still", "said", "fix"],
+      "properties": {
+        "n": { "type": "integer", "minimum": 1, "description": "Mark number: 1, 2, 3... in time order, after marks without words are dropped." },
+        "type": { "enum": ["click", "drawing"] },
+        "t": { "$ref": "#/$defs/seconds" },
+        "point": { "$ref": "#/$defs/point", "description": "Where the click is (click). The click is also in clicks.json." },
+        "bounds": { "$ref": "#/$defs/bounds", "description": "Box around the drawing (drawing)." },
+        "path": { "type": "string", "pattern": "^strokes/[1-9][0-9]*\\.json$", "description": "strokes/<n>.json (drawing)." },
+        "element": { "$ref": "#/$defs/element" },
+        "still": { "type": "string", "pattern": "^stills/[1-9][0-9]*\\.jpg$", "description": "stills/<n>.jpg: the capture area at the mark, frameSize px, no mark drawn." },
+        "said": { "type": "string", "description": "Words said after the mark, until the next mark or the end; may be empty." },
+        "typed": { "type": "string", "description": "Words the user typed into the mark." },
+        "fix": { "type": "string", "description": "The desired fix: typed, else said, until the user edits it." }
+      },
+      "if": { "properties": { "type": { "const": "drawing" } } },
+      "then": { "required": ["bounds", "path"] },
+      "else": { "required": ["point"] }
+    },
+    "bounds": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      }
+    },
+    "element": {
+      "type": "object",
+      "description": "Accessibility element under the mark, when known.",
+      "required": ["role"],
+      "properties": {
+        "role": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" }
       }
     },
     "guideManifest": {
@@ -175,33 +217,16 @@
     },
     "mark": {
       "type": "object",
+      "description": "A guide's mark (older packages).",
       "required": ["n", "type", "at", "still", "said"],
       "properties": {
         "n": { "type": "integer", "minimum": 1, "description": "Mark number: 1, 2, 3... in the order made." },
         "type": { "enum": ["click", "drawing", "label"] },
         "at": { "$ref": "#/$defs/seconds" },
         "point": { "$ref": "#/$defs/point", "description": "Where the click or label is (click, label)." },
-        "bounds": {
-          "type": "object",
-          "description": "Box around the drawing (drawing).",
-          "required": ["x", "y", "width", "height"],
-          "properties": {
-            "x": { "type": "number", "minimum": 0 },
-            "y": { "type": "number", "minimum": 0 },
-            "width": { "type": "number", "minimum": 0 },
-            "height": { "type": "number", "minimum": 0 }
-          }
-        },
+        "bounds": { "$ref": "#/$defs/bounds", "description": "Box around the drawing (drawing)." },
         "path": { "type": "string", "pattern": "^strokes/[1-9][0-9]*\\.json$", "description": "The drawing's strokes file, strokes/<n>.json (drawing)." },
-        "element": {
-          "type": "object",
-          "description": "Accessibility element under the mark, when known.",
-          "required": ["role"],
-          "properties": {
-            "role": { "type": "string", "minLength": 1 },
-            "label": { "type": "string" }
-          }
-        },
+        "element": { "$ref": "#/$defs/element" },
         "still": { "type": "string", "pattern": "^stills/[1-9][0-9]*\\.jpg$", "description": "stills/<n>.jpg" },
         "said": { "type": "string", "description": "Words transcribed while this was the latest mark; may be empty." },
         "typed": { "type": "string", "description": "Words typed into the mark: a click or drawing mark's input, or a label's text. Required for label (older packages; the app no longer writes label marks)." },
@@ -214,7 +239,7 @@
     },
     "progress": {
       "type": "object",
-      "description": "progress.json: which marks are done. Written whole and atomically by the app (by user) and by mark_guide_done (by claude).",
+      "description": "progress.json: which marks are done. Written whole and atomically by the app (by user) and by mark_recording_done (by claude).",
       "required": ["marks"],
       "properties": {
         "marks": {
@@ -234,7 +259,7 @@
     },
     "strokes": {
       "type": "array",
-      "description": "strokes/<n>.json: the drawing's strokes in the order drawn, each a list of points.",
+      "description": "strokes/<n>.json: a drawing mark's strokes in the order drawn, each a list of points.",
       "minItems": 1,
       "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/point" } }
     }

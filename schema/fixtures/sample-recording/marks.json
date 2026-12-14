@@ -1,0 +1,34 @@
+[
+  {
+    "n": 1,
+    "type": "click",
+    "t": 8.9,
+    "point": {
+      "x": 380,
+      "y": 310
+    },
+    "element": {
+      "role": "button",
+      "label": "Create account"
+    },
+    "still": "stills/1.jpg",
+    "said": "Right here, under the button, it just says undefined.",
+    "fix": "Right here, under the button, it just says undefined."
+  },
+  {
+    "n": 2,
+    "type": "drawing",
+    "t": 15.6,
+    "bounds": {
+      "x": 210,
+      "y": 384,
+      "width": 200,
+      "height": 36
+    },
+    "path": "strokes/2.json",
+    "still": "stills/2.jpg",
+    "said": "It should say password must be at least 8 characters under the password field.",
+    "typed": "Show \"Password must be at least 8 characters\" under the password field.",
+    "fix": "Show \"Password must be at least 8 characters\" under the password field."
+  }
+]

@@ -5,15 +5,11 @@ import SwiftUI
 /// and left out of screen capture.
 final class AfterRecordingWindow: NSWindow {
     private(set) var job: ProcessingJob?
-    /// The guide shown instead of a recording (017).
-    private(set) var guide: GuideJob?
     private(set) var player = PlayerModel()
     private let library: Library
     private let agent: AgentMonitor
     private let recordNext: () -> Void
     private let showRecordings: (String) -> Void
-    /// Opens the Recordings window on Guides with this guide selected.
-    var showGuides: (String) -> Void = { _ in }
     private let host = NSHostingController(rootView: AnyView(EmptyView()))
 
     init(library: Library, agent: AgentMonitor, recordNext: @escaping () -> Void, showRecordings: @escaping (String) -> Void) {
@@ -59,7 +55,6 @@ final class AfterRecordingWindow: NSWindow {
     /// Shows `job`, replacing whatever the window showed before. The previous job keeps processing.
     func show(_ job: ProcessingJob) {
         if job !== self.job {
-            guide = nil
             player.unload()
             player = PlayerModel()
             player.load(job.folder.appendingPathComponent("video.mp4"))
@@ -70,20 +65,6 @@ final class AfterRecordingWindow: NSWindow {
                 close: { [weak self] in self?.close() }
             )
             .id(ObjectIdentifier(job)))
-        }
-        bringForward()
-    }
-
-    /// Shows a guide (017): same window, stills in place of the video. A recording still processing keeps going.
-    func show(_ guide: GuideJob) {
-        if guide !== self.guide {
-            if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
-            player.unload()
-            player = PlayerModel()
-            job = nil
-            self.guide = guide
-            host.rootView = AnyView(GuideReadyView(job: guide, library: library, showGuides: { [weak self] in self?.showGuides($0) })
-                .id(ObjectIdentifier(guide)))
         }
         bringForward()
     }
@@ -185,6 +166,8 @@ struct AfterRecordingView: View {
     @AppStorage(Prefs.afterTranscriptOpen) private var transcriptOpen = true
     @State private var confirmDelete = false
     @State private var deleteError: String?
+    /// The ready recording's marks (034); nil without marks or until ready.
+    @State private var marks: MarksModel?
 
     private var duration: Double { job.manifest?.durationSec ?? 0 }
 
@@ -214,6 +197,10 @@ struct AfterRecordingView: View {
         .onChange(of: job.url) { _, url in
             if let url { player.replace(with: url.appendingPathComponent("video.mp4")) }
         }
+        .onChange(of: job.isReady, initial: true) { _, ready in
+            guard ready, marks == nil, let url = job.url, let rect = job.manifest?.capture.rect else { return }
+            marks = MarksModel(dir: url, size: CGSize(width: rect.width, height: rect.height))
+        }
         .confirmationDialog("Move this recording to the Trash?", isPresented: $confirmDelete) {
             Button("Move to Trash", role: .destructive) { delete() }
         } message: {
@@ -230,7 +217,7 @@ struct AfterRecordingView: View {
                 Spacer()
                 Text(summary).font(.system(size: 13)).foregroundStyle(Palette.secondary)
             }
-            VideoBox(player: player, duration: duration, clicks: job.clicks,
+            VideoBox(player: player, duration: duration, clicks: job.clicks, marks: marks?.marks.map(\.t) ?? [],
                      aspect: job.manifest.map { CGFloat($0.capture.frameSize.width) / CGFloat(max($0.capture.frameSize.height, 1)) })
             HStack(spacing: 10) {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
@@ -243,15 +230,17 @@ struct AfterRecordingView: View {
             }
             .buttonStyle(DarkButton())
             keyFrames
+            if let marks { MarksSection(model: marks, player: player) }
             transcript
         }
     }
 
-    /// "Today, 14:32 · 2:14 · 38 clicks"
+    /// "Today, 14:32 · 2:14 · 38 clicks · 2 marks"
     private var summary: String {
         guard let m = job.manifest else { return "" }
-        let n = job.clicks.count
+        let n = job.clicks.count, k = marks?.marks.count ?? 0
         return "\(RecordingRow.date(m.createdAt)) · \(formatDuration(m.durationSec)) · \(n) \(n == 1 ? "click" : "clicks")"
+            + (k == 0 ? "" : " · \(k) \(k == 1 ? "mark" : "marks")")
     }
 
     private var keyFrames: some View {
@@ -319,7 +308,8 @@ struct AfterRecordingView: View {
     private var right: some View {
         VStack(alignment: .leading, spacing: 16) {
             StepsCard(job: job)
-            HandOffCard(job: job)
+            HandOffCard(job: job, mark: marks?.selectedItem?.n,
+                        id: job.manifest.flatMap { $0.id == library.ready.first?.id ? nil : $0.id })
             VStack(spacing: 8) {
                 Button(action: recordNext) {
                     HStack(spacing: 10) {
@@ -346,6 +336,7 @@ struct VideoBox: View {
     let player: PlayerModel
     let duration: Double
     let clicks: [Click]
+    var marks: [Double] = []
     let aspect: CGFloat?
 
     var body: some View {
@@ -373,7 +364,7 @@ struct VideoBox: View {
             }
             VStack {
                 Spacer()
-                PlayerControls(player: player, duration: duration, clicks: clicks, compact: true)
+                PlayerControls(player: player, duration: duration, clicks: clicks, marks: marks, compact: true)
                     .padding(.horizontal, 16)
                     .frame(height: 48)
                     .background(Palette.ground.opacity(0.85))
@@ -387,6 +378,8 @@ struct PlayerControls: View {
     let player: PlayerModel
     let duration: Double
     let clicks: [Click]
+    /// Mark times (034): orange dots on the seek bar.
+    var marks: [Double] = []
     /// The window layout: the play button sits in the video, so the bar starts with the time.
     var compact = false
 
@@ -404,7 +397,7 @@ struct PlayerControls: View {
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             .keyboardShortcut(.space, modifiers: [])
             Text(formatDuration(player.time)).font(.system(size: 12, design: .monospaced))
-            ClickTimeline(player: player, duration: duration, clicks: clicks,
+            ClickTimeline(player: player, duration: duration, clicks: clicks, marks: marks,
                           track: AnyShapeStyle(Palette.track), fill: Palette.cream, marker: Palette.yellow,
                           height: 4, markerHeight: 10)
             Text(formatDuration(duration)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary)
@@ -641,13 +634,13 @@ struct StepsCard: View {
         switch state { case .done: "done"; case .current: "in progress"; case .pending: "waiting"; case .failed: "failed" }
     }
 
-    /// Index of the running (or failed) step; 4 once ready. Step 0, the video, is done when the window opens.
+    /// Index of the running (or failed) step; 5 once ready. Step 0, the video, is done when the window opens.
     static func current(_ job: ProcessingJob) -> Int {
-        job.isReady ? 4 : (job.step?.rawValue ?? 0) + 1
+        job.isReady ? 5 : (job.step?.rawValue ?? 0) + 1
     }
 
     static func header(_ job: ProcessingJob) -> String {
-        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 4"
+        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 5"
     }
 
     static func rows(_ job: ProcessingJob) -> [Row] {
@@ -656,8 +649,17 @@ struct StepsCard: View {
             ("Video saved", "", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
             ("Picking key frames", "One around each click", "\(job.frames?.count ?? 0) frames around your clicks"),
             ("Transcribing voice", "On-device speech recognition", "\(words ?? 0) words"),
+            ("Matching words to marks", "What you said after each mark", Self.marksDetail(job)),
             ("Packaging for the agent", "Transcript, frames and click log", "Available to the recorder MCP server"),
         ], at: current(job), error: job.error)
+    }
+
+    /// "2 marks kept, 1 empty one dropped".
+    static func marksDetail(_ job: ProcessingJob) -> String {
+        let made = job.marks.count, kept = job.keptMarks ?? made
+        guard made > 0 else { return "No marks" }
+        let dropped = made - kept
+        return "\(kept) \(kept == 1 ? "mark" : "marks") kept" + (dropped == 0 ? "" : ", \(dropped) empty \(dropped == 1 ? "one" : "ones") dropped")
     }
 
     /// (title, detail while pending or running, detail once done) per step; `at` is the running or failed step.
@@ -690,9 +692,12 @@ private struct IndeterminateBar: View {
     }
 }
 
+/// "Hand it to Claude Code": `/recorder:last`, and with a mark selected (034) `/recorder:last <n>`. An older recording
+/// than the latest is named by its id.
 private struct HandOffCard: View {
     let job: ProcessingJob
-    @State private var copied = false
+    var mark: Int?
+    var id: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -702,30 +707,12 @@ private struct HandOffCard: View {
                  : "Available when the package is ready.")
                 .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Text("/recorder:last").font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(job.isReady ? Palette.cream : Palette.tertiary)
-                    .textSelection(.enabled)
-                Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString("/recorder:last", forType: .string)
-                    copied = true
-                    Task { try? await Task.sleep(for: .seconds(2)); copied = false }
-                } label: {
-                    Text(copied ? "Copied" : "Copy").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.titleBar)
-                        .padding(.horizontal, 12).frame(height: 32)
-                        .background(Palette.cream, in: RoundedRectangle(cornerRadius: 6))
-                        .opacity(job.isReady ? 1 : 0.35)
-                }
-                .buttonStyle(.plain)
-                .disabled(!job.isReady)
-                .accessibilityLabel(copied ? "Copied" : "Copy /recorder:last")
+            if let mark {
+                PromptRow(title: "Selected mark only", prompt: Recording.prompt(id, marks: [mark]), enabled: job.isReady)
+                PromptRow(title: "All marks", prompt: Recording.prompt(id, marks: []), enabled: job.isReady)
+            } else {
+                PromptRow(title: "", prompt: Recording.prompt(id, marks: []), enabled: job.isReady)
             }
-            .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 6))
-            .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
         }
         .padding(18)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))

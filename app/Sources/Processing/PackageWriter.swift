@@ -5,18 +5,20 @@ import Foundation
 /// so readers never see a half-written one. On failure the manifest says `failed` and the folder is still renamed,
 /// so the user can find and delete it.
 enum PackageWriter {
-    enum Step: Int, CaseIterable { case frames, transcript, package }
+    enum Step: Int, CaseIterable { case frames, transcript, matching, package }
 
     /// Progress and results as soon as each exists, so the window can show them before the package is written.
     enum Event: Equatable, Sendable {
         case step(Step)
         case frames([KeyFrame])
         case transcript([TranscriptSegment])
+        /// Marks kept after matching words (033).
+        case marks(Int)
     }
 
     typealias Transcribe = @Sendable (_ video: URL, _ settings: Manifest.Transcription) async throws -> [TranscriptSegment]
 
-    static func process(partial dir: URL, transcribe: Transcribe,
+    static func process(partial dir: URL, marks: [RecordingMarks.Mark] = [], transcribe: Transcribe,
                         progress: @MainActor (Event) -> Void = { _ in }) async throws -> URL {
         var manifest = try Manifest.load(from: dir)
         let final = dir.deletingLastPathComponent().appendingPathComponent(manifest.id, isDirectory: true)
@@ -32,6 +34,10 @@ enum PackageWriter {
             let transcript = try await transcribe(video, manifest.transcription)
             await progress(.transcript(transcript))
 
+            await progress(.step(.matching))
+            let kept = try await writeMarks(MarkWords.match(marks, transcript), video: video, into: dir)
+            await progress(.marks(kept.count))
+
             await progress(.step(.package))
             try writeJSON(frames.frames, dir, "frames")
             try writeJSON(transcript, dir, "transcript")
@@ -40,8 +46,10 @@ enum PackageWriter {
             manifest.title = title(from: transcript, createdAt: manifest.createdAt)
             manifest.durationSec = (duration * 10).rounded() / 10
             manifest.counts = .init(frames: frames.frames.count, clicks: clicks.count,
-                                    words: transcript.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count })
-            manifest.tokenEstimate = Int((frames.imageTokens + Double(chars) / 4).rounded())
+                                    words: transcript.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count },
+                                    marks: kept.isEmpty ? nil : kept.count)
+            let stillTokens = Double(kept.count * manifest.capture.frameSize.width * manifest.capture.frameSize.height) / 750
+            manifest.tokenEstimate = Int((frames.imageTokens + stillTokens + Double(chars) / 4).rounded())
             manifest.status = .ready
             try writeJSON(manifest, dir, "manifest")  // last, then the rename
             try FileManager.default.moveItem(at: dir, to: final)
@@ -52,6 +60,33 @@ enum PackageWriter {
             try? FileManager.default.moveItem(at: dir, to: final)
             throw error
         }
+    }
+
+    /// `marks.json`, `stills/<n>.jpg` and `strokes/<n>.json` (032) for the kept marks; nothing when none is kept.
+    /// A click's still is the last frame before the click (what was clicked, not its result); a drawing's, the frame at its end.
+    static func writeMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], video: URL, into dir: URL) async throws -> [RecordingMark] {
+        guard !kept.isEmpty else { return [] }
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
+        let asset = AVURLAsset(url: video)
+        let duration = try await asset.load(.duration).seconds
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = .zero
+        for (mark, entry) in kept {
+            // ponytail: mark times count from Record, the video from its first frame a moment later; 0.1 s back covers that gap.
+            let t = min(max(0, entry.type == .click ? entry.t - 0.1 : entry.t), max(0, duration - 0.05))
+            let (image, _) = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600))
+            try KeyFrames.writeJPEG(image, to: dir.appendingPathComponent(entry.still))
+            if let path = entry.path {
+                try fm.createDirectory(at: dir.appendingPathComponent("strokes"), withIntermediateDirectories: true)
+                try writeJSON([mark.stroke.map { RecordingMark.Point(x: $0.x, y: $0.y) }], dir, String(path.dropLast(5)))
+            }
+        }
+        let entries = kept.map(\.entry)
+        try writeJSON(entries, dir, "marks")
+        return entries
     }
 
     /// First transcript phrase, cut to 60 characters at a word boundary.

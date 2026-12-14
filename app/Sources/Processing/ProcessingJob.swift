@@ -10,12 +10,17 @@ final class ProcessingJob {
     private(set) var step: PackageWriter.Step?
     private(set) var frames: [KeyFrame]?
     private(set) var transcript: [TranscriptSegment]?
+    /// Marks made while recording (033), matched to words after transcription.
+    let marks: [RecordingMarks.Mark]
+    /// How many marks were kept, once matched.
+    private(set) var keptMarks: Int?
     /// The final `<id>` folder, set once processing has finished (or failed: the folder is renamed either way).
     private(set) var url: URL?
     private(set) var error: String?
 
-    init(partial: URL) {
+    init(partial: URL, marks: [RecordingMarks.Mark] = []) {
         partialURL = partial
+        self.marks = marks
         manifest = try? Manifest.load(from: partial)
         clicks = (try? JSONDecoder().decode([Click].self, from: Data(contentsOf: partial.appendingPathComponent("clicks.json")))) ?? []
     }
@@ -30,12 +35,13 @@ final class ProcessingJob {
         case .step(let s): step = s
         case .frames(let f): frames = f
         case .transcript(let t): transcript = t
+        case .marks(let n): keptMarks = n
         }
     }
 
     func run(transcribe: PackageWriter.Transcribe) async {
         do {
-            let final = try await PackageWriter.process(partial: partialURL, transcribe: transcribe) { [weak self] in self?.apply($0) }
+            let final = try await PackageWriter.process(partial: partialURL, marks: marks, transcribe: transcribe) { [weak self] in self?.apply($0) }
             manifest = (try? Manifest.load(from: final)) ?? manifest
             url = final
         } catch {
