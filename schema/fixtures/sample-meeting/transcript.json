@@ -1,0 +1,56 @@
+[
+  {
+    "start": 0.6,
+    "end": 4.8,
+    "text": "Thanks for joining. Can you share the sign-up page?",
+    "speaker": "others"
+  },
+  {
+    "start": 5.4,
+    "end": 10.2,
+    "text": "Sure, sharing the Safari window now. This is the form from the last release.",
+    "speaker": "me"
+  },
+  {
+    "start": 11.0,
+    "end": 17.6,
+    "text": "When the password is too short it just says undefined under the button.",
+    "speaker": "others"
+  },
+  {
+    "start": 18.2,
+    "end": 24.0,
+    "text": "Right, I see it. The error message never reaches the form.",
+    "speaker": "me"
+  },
+  {
+    "start": 25.1,
+    "end": 33.5,
+    "text": "It should say password must be at least 8 characters, right under the password field.",
+    "speaker": "others"
+  },
+  {
+    "start": 34.0,
+    "end": 40.2,
+    "text": "Agreed. I'll also make the Create account button blue, like Sign in.",
+    "speaker": "me"
+  },
+  {
+    "start": 41.0,
+    "end": 48.6,
+    "text": "And can we keep the email after a failed attempt? People hate typing it again.",
+    "speaker": "others"
+  },
+  {
+    "start": 49.3,
+    "end": 56.0,
+    "text": "Good idea, that's a small one. I'll put all three in the backlog.",
+    "speaker": "me"
+  },
+  {
+    "start": 56.8,
+    "end": 61.2,
+    "text": "Great, thanks. Let's check again next week.",
+    "speaker": "others"
+  }
+]

@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "kind": "meeting",
+  "id": "01JEMX7Q2B4C6D8E9F0G1H2J3K",
+  "title": "Thanks for joining. Can you share the sign-up page?",
+  "createdAt": "2026-12-08T10:00:00Z",
+  "durationSec": 62.0,
+  "status": "ready",
+  "capture": {
+    "mode": "window",
+    "rect": {
+      "x": 240,
+      "y": 140,
+      "width": 760,
+      "height": 560
+    },
+    "displayScale": 2,
+    "frameSize": {
+      "width": 760,
+      "height": 560
+    }
+  },
+  "transcription": {
+    "model": "openai_whisper-base",
+    "language": "en"
+  },
+  "audio": {
+    "microphone": true,
+    "system": true,
+    "systemApp": {
+      "name": "Zoom",
+      "bundleId": "us.zoom.xos"
+    }
+  },
+  "counts": {
+    "frames": 3,
+    "clicks": 0,
+    "words": 109
+  },
+  "tokenEstimate": 1851
+}

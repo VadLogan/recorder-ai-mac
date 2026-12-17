@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install jsonschema
-      - run: python schema/validate.py schema/fixtures/sample-recording schema/fixtures/sample-guide
+      - run: python schema/validate.py schema/fixtures/sample-recording schema/fixtures/sample-guide schema/fixtures/sample-meeting
 
   mcp:
     runs-on: ubuntu-latest

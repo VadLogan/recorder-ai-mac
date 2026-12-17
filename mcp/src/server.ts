@@ -1,4 +1,4 @@
-// MCP server over stdio: tools that hand finished recordings to a coding agent.
+// MCP server over stdio: tools that hand finished recordings and meetings to a coding agent.
 // All read-only except mark_recording_done, which writes only a recording's progress.json.
 // Tool names and arguments are the interface the separate skills repository relies on.
 import { unlinkSync } from "node:fs";
@@ -9,10 +9,14 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
   type Mark,
+  type Meeting,
   type Recording,
   checkMarks,
+  lastMeeting,
   lastRecording,
+  listMeetings,
   listRecordings,
+  loadMeeting,
   loadRecording,
   markRecordingDone,
   RecordingError,
@@ -124,6 +128,56 @@ function describe(r: Recording, shown: number, marks: Mark[]): string {
   ].join("\n");
 }
 
+/** `audio only`, `screen`, `window` or `area`: what a meeting shared. */
+const shared = (m: Meeting["manifest"]) => (m.capture.mode === "none" ? "audio only" : m.capture.mode);
+
+/** Two plain-text lines that open get_meeting, like get_recording's. */
+export function meetingHeader(g: Pick<Meeting, "manifest" | "transcript" | "frames">, shown: number): string {
+  const m = g.manifest;
+  const d = Math.round(m.durationSec);
+  const hms = `${Math.floor(d / 3600)}:${String(Math.floor(d / 60) % 60).padStart(2, "0")}:${String(d % 60).padStart(2, "0")}`;
+  const app = m.audio.systemApp ? ` (${oneLine(m.audio.systemApp.name)})` : "";
+  const total = g.frames.length;
+  const frames = !total ? "no frames" : shown < total ? `${shown} of ${total} frames` : `${total} frames`;
+  const voice = g.transcript.length ? `voice in ${m.transcription.language}` : "no voice";
+  return [`🤖 Recorder meeting · “${oneLine(m.title)}”`, [hms, shared(m), `Me + Others${app}`, frames, voice].join(" · ")].join("\n");
+}
+
+const speakers: Record<string, string> = { me: "Me", others: "Others" };
+
+function describeMeeting(g: Meeting, shown: number): string {
+  const m = g.manifest;
+  const total = g.frames.length;
+  return [
+    meetingHeader(g, shown),
+    `id ${m.id}, recorded ${m.createdAt}`,
+    "Me is the user's microphone; Others is the system audio (the other people on the call). Times are from the start.",
+    "",
+    `## Transcript (${m.transcription.model}, ${m.transcription.language})`,
+    ...(g.transcript.length
+      ? g.transcript.map((s) => `[${clock(s.start)}] ${s.speaker ? (speakers[s.speaker] ?? s.speaker) : "?"}: ${oneLine(s.text)}`)
+      : ["(no speech)"]),
+    "",
+    "## Key frames",
+    !total
+      ? "None: nothing was shared (audio only)."
+      : shown < total
+        ? `Showing ${shown} of ${total} frames (taken when the shared picture changed), evenly spaced; ${total - shown} left out.`
+        : `All ${total} frames follow (taken when the shared picture changed).`,
+  ].join("\n");
+}
+
+type Content = ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+
+/** 023: closes the first text block with the result's size, by the manifest tokenEstimate formula: images w×h/750 + text/4. */
+export function withEstimate(content: Content, w: number, h: number): Content {
+  const chars = content.reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
+  const imgs = content.filter((c) => c.type === "image").length;
+  const n = Math.round((imgs * w * h) / 750 + chars / 4);
+  const [first, ...rest] = content as [{ type: "text"; text: string }, ...Content];
+  return [{ ...first, text: `${first.text}\n\nAbout ${n} tokens in this result (estimate).` }, ...rest];
+}
+
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 /** Status side channel the app watches: `<pid>.json` (who is connected, what it reads) and `reads.jsonl`. */
@@ -210,22 +264,27 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
     },
   );
 
+  /** Reads `files` of package `id` while the side channel (010) shows it as being read, then logs the read. */
+  async function readFiles(id: string, dir: string, files: string[], frames: number): Promise<Buffer[]> {
+    await status.write({ reading: id });
+    try {
+      const data = await Promise.all(files.map((f) => readFile(join(dir, f)).catch(() => Promise.reject(damaged(f)))));
+      await status.read(id, frames); // before clearing reading, so the app sees both at once
+      return data;
+    } finally {
+      await status.write({ reading: null });
+    }
+  }
+
   async function getRecording(id: string | undefined, chosen: number[] | undefined) {
     const r = id ? await loadRecording(id, root) : await lastRecording(root);
     if (!r) throw new RecordingError("no recordings yet", "Record one with Recorder.");
     if (chosen?.length) checkMarks(r, chosen);
     const marks = chosen?.length ? r.marks.filter((m) => chosen.includes(m.n)) : r.marks;
     const frames = pickEvenly(r.frames, MAX_FRAMES);
-    const read = (file: string) => readFile(join(r.dir, file)).catch(() => Promise.reject(damaged(file)));
-    await status.write({ reading: r.manifest.id });
-    let images: Buffer[];
-    let stills: Buffer[];
-    try {
-      [images, stills] = await Promise.all([Promise.all(frames.map((f) => read(f.file))), Promise.all(marks.map((m) => read(m.still)))]);
-      await status.read(r.manifest.id, frames.length); // before clearing reading, so the app sees both at once
-    } finally {
-      await status.write({ reading: null });
-    }
+    const files = [...frames.map((f) => f.file), ...marks.map((m) => m.still)];
+    const data = await readFiles(r.manifest.id, r.dir, files, frames.length);
+    const [images, stills] = [data.slice(0, frames.length), data.slice(frames.length)];
     return {
       content: [
         { type: "text" as const, text: describe(r, frames.length, marks) },
@@ -240,6 +299,59 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
       ],
     };
   }
+
+  server.registerTool(
+    "list_meetings",
+    {
+      title: "List meetings",
+      description: "Lists finished meetings (calls recorded with Recorder: a Me / Others transcript and key frames of what was shared), newest first.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const lines = (await listMeetings(root)).map((m) => {
+        const d = Math.round(m.durationSec);
+        const mmss = `${String(Math.floor(d / 60)).padStart(2, "0")}:${String(d % 60).padStart(2, "0")}`;
+        return `${m.id}  ${m.createdAt}  ${mmss}  ${shared(m)}  ~${m.tokenEstimate} tokens  ${m.title}`;
+      });
+      const text = lines.length ? lines.join("\n") : "No meetings yet. Record one with Recorder (Meeting in the capture bar).";
+      return { content: [{ type: "text", text }] };
+    },
+  );
+
+  server.registerTool(
+    "get_meeting",
+    {
+      title: "Get meeting",
+      description:
+        "Loads one meeting: the transcript with who spoke (Me = the user, Others = the other side of the call) and times, and key frames of what was shared as images. Omit id for the latest meeting.",
+      inputSchema: { id: z.string().optional().describe("Meeting id from list_meetings. Omit for the latest.") },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id }) => {
+      try {
+        const g = id ? await loadMeeting(id, root) : await lastMeeting(root);
+        if (!g) throw new RecordingError("no meetings yet", "Record one with Recorder (Meeting in the capture bar).");
+        const frames = pickEvenly(g.frames, MAX_FRAMES);
+        const images = await readFiles(g.manifest.id, g.dir, frames.map((f) => f.file), frames.length);
+        const size = g.manifest.capture.mode === "none" ? { width: 0, height: 0 } : g.manifest.capture.frameSize;
+        return {
+          content: withEstimate(
+            [
+              { type: "text", text: describeMeeting(g, frames.length) },
+              ...frames.flatMap((f, i) => [
+                { type: "text" as const, text: `Frame ${f.file.slice(7, 11)} at ${time(f.t)} (${f.reason})` },
+                { type: "image" as const, data: images[i]!.toString("base64"), mimeType: "image/jpeg" },
+              ]),
+            ],
+            size.width,
+            size.height,
+          ),
+        };
+      } catch (e) {
+        return failure("load the meeting", e);
+      }
+    },
+  );
 
   server.registerTool(
     "mark_recording_done",

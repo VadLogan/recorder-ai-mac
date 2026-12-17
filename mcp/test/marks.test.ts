@@ -44,7 +44,7 @@ const progress = async (root: string, id = REC) => JSON.parse(await readFile(joi
 
 test("guide tools are gone; only mark_recording_done writes", async () => {
   const { tools } = await (await connect(await library())).listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(["get_recording", "list_recordings", "mark_recording_done"]);
+  expect(tools.map((t) => t.name).sort()).toEqual(["get_meeting", "get_recording", "list_meetings", "list_recordings", "mark_recording_done"]);
   expect(tools.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name)).toEqual(["mark_recording_done"]);
 });
 
