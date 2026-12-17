@@ -88,13 +88,19 @@ struct MenuContent: View {
 
     var body: some View {
         if let session = capture.session {
-            Button("Stop Recording · \(formatDuration(session.elapsed))") { capture.stop() }
+            // 037: a meeting's rows say Meeting.
+            let noun = session.meeting == nil ? "Recording" : "Meeting"
+            Button("Stop \(noun) · \(formatDuration(session.elapsed))") { capture.stop() }
                 .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
-            Button("Discard Recording") { capture.discard() }
+            Button("Discard \(noun)") { capture.discard() }
             Divider()
             // Spec 011: every active problem, highest first.
             ForEach(session.status.reasons, id: \.text) { Text($0.text) }
-            Text("≈ \(TokenEstimator.format(session.tokens)) tokens to hand over · \(session.input.clicks.count) clicks")
+            if session.meeting != nil {
+                Text("≈ \(TokenEstimator.format(session.tokens)) tokens to hand over")
+            } else {
+                Text("≈ \(TokenEstimator.format(session.tokens)) tokens to hand over · \(session.input.clicks.count) clicks")
+            }
         } else {
             idle
         }

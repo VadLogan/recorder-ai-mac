@@ -1,5 +1,8 @@
 import AppKit
+import os
 import SwiftUI
+
+private let log = Logger(subsystem: "io.github.vadlogan.recorder", category: "capture")
 
 /// Idle → picking → recording → idle. Owns the session and its panels.
 @Observable @MainActor
@@ -56,6 +59,12 @@ final class CaptureController {
             }
             do {
                 let session = try await RecordingSession(target: target, root: library.root)
+                session.failed = { [weak session] error in
+                    guard let session, self.session === session else { return }
+                    self.end()
+                    Task { await session.discard() }
+                    Self.alert("The meeting stopped", CaptureError.systemAudio(error.localizedDescription))
+                }
                 state = .recording(session)
                 showPanels(for: session)
             } catch {
@@ -73,10 +82,10 @@ final class CaptureController {
         Task {
             let partial: URL
             do { partial = try await session.stop() } catch {
-                Self.alert("The recording didn't finish cleanly", error)
+                Self.alert(session.meeting == nil ? "The recording didn't finish cleanly" : "The meeting wasn't saved", error)
                 return
             }
-            await process(partial, marks: session.marks.marks)
+            if session.meeting != nil { await processMeeting(partial) } else { await process(partial, marks: session.marks.marks) }
         }
     }
 
@@ -90,6 +99,12 @@ final class CaptureController {
         }
         await job.run(transcribe: transcribe)
         library.refresh()
+    }
+
+    /// A meeting's `.partial` package goes to processing (038: Me / Others transcript, key frames).
+    // ponytail: stub until 038 lands; the `.partial` folder stays as Stop wrote it.
+    private func processMeeting(_ partial: URL) async {
+        log.info("Meeting ready for processing: \(partial.path, privacy: .public)")
     }
 
     /// Shows `job` in the after-recording window, creating it on the first Stop.
@@ -131,7 +146,8 @@ final class CaptureController {
             overlay.orderFrontRegardless()
             panels.append(overlay)
         }
-        let marks = MarksOverlay(session: session)
+        // A meeting has no marks: clicks reach the apps untouched (037).
+        let marks = session.meeting == nil ? MarksOverlay(session: session) : nil
         marksOverlay = marks
         let hud = KeyPanel(frame: .zero, level: .statusBar)
         let host = NSHostingView(rootView: HUDView(session: session, select: { [weak marks] in marks?.select($0) },
@@ -179,6 +195,17 @@ private struct HUDView: View {
     let stop: () -> Void
 
     var body: some View {
+        if let meeting = session.meeting {
+            MeetingHUDContent(elapsed: session.elapsed, meLevel: session.micLevel, othersLevel: session.othersLevel,
+                              others: MeetingText.othersLabel(meeting.others, quit: session.othersQuit),
+                              sharing: MeetingText.sharing(session.target), tokens: session.tokens,
+                              movable: session.target.mode != .area || meeting.audioOnly, stop: stop)
+        } else {
+            videoHUD
+        }
+    }
+
+    private var videoHUD: some View {
         HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
                    tokens: session.tokens, clicks: session.input.clicks.count,
                    movable: session.target.mode != .area, tool: session.marks.tool, select: select, stop: stop)
@@ -231,6 +258,57 @@ struct HUDContent: View {
             .gesture(WindowDragGesture(), including: movable ? .all : .subviews))
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
+    }
+}
+
+/// Design 037/02: the meeting HUD. Red dot, timer, a level for Me and one for Others, what is shared, tokens, Stop.
+/// No status bot (a meeting has no length warning or voice check) and no Point | Draw.
+struct MeetingHUDContent: View {
+    let elapsed: Double
+    let meLevel: Float
+    let othersLevel: Float
+    /// "Others", "Others · Zoom" or "Zoom quit".
+    let others: String
+    /// "Audio only", "This screen", "App window · Zoom", "Area".
+    let sharing: String
+    let tokens: Double
+    var movable = false
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(RecordingStatus.Color.red.hud).frame(width: 9, height: 9).accessibilityHidden(true)
+            Text(formatDuration(elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
+                // Room for "10:00" so the fixed-size panel doesn't clip later.
+                .frame(width: 52, alignment: .leading)
+            level("Me", meLevel, help: "Your microphone")
+            level(others, othersLevel, help: "System audio: the others in the call")
+            Text(sharing).font(.callout).foregroundStyle(.secondary).fixedSize()
+            // The panel is sized once at start: room for "≈ 12.3k tokens".
+            Text("≈ \(TokenEstimator.format(tokens)) tokens").fontWeight(.semibold).monospacedDigit().fixedSize()
+                .frame(minWidth: 112, alignment: .leading)
+                .help("Approximate cost of handing over the meeting")
+            Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11).opacity(0.95))
+            .gesture(WindowDragGesture(), including: movable ? .all : .subviews))
+        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.white)
+    }
+
+    private func level(_ label: String, _ value: Float, help: String) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.callout).foregroundStyle(.secondary).fixedSize()
+            Capsule().fill(.white.opacity(0.2)).frame(width: 40, height: 6)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(RecordingStatus.Color.green.hud).frame(width: 40 * CGFloat(value), height: 6)
+                }
+        }
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) level")
+        .accessibilityValue("\(Int(value * 100)) percent")
     }
 }
 
