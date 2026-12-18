@@ -63,10 +63,63 @@ enum Transcriber {
         let results = try await whisper.transcribe(
             audioPath: audio.path,
             decodeOptions: DecodingOptions(language: language, skipSpecialTokens: true))
-        return results.flatMap(\.segments).compactMap { s in
+        return segments(results)
+    }
+
+    /// A meeting (038): each audio track of `media` on its own, in track order (Me, then Others). A silent track gives none.
+    static func transcribeTracks(media: URL, modelFolder: URL, language: String) async throws -> [[TranscriptSegment]] {
+        let whisper = try await WhisperKit(WhisperKitConfig(modelFolder: modelFolder.path, verbose: false, load: true, download: false))
+        var tracks: [[TranscriptSegment]] = []
+        let asset = AVURLAsset(url: media)
+        for track in try await asset.loadTracks(withMediaType: .audio) {
+            let samples = try samples(of: track, in: asset)
+            guard !isSilent(samples) else { tracks.append([]); continue }
+            // Word times: a segment's own start can snap back over a long silence, and Me / Others are merged by start.
+            let results = try await whisper.transcribe(audioArray: samples,
+                                                       decodeOptions: DecodingOptions(language: language, skipSpecialTokens: true, wordTimestamps: true))
+            tracks.append(segments(results, byWords: true).filter { !isNonSpeech($0.text) })
+        }
+        return tracks
+    }
+
+    // ponytail: below about -80 dB is digital silence (nobody on that side); a hiss above it goes to WhisperKit's no-speech check.
+    static func isSilent(_ samples: [Float]) -> Bool { !samples.contains { abs($0) > 0.0001 } }
+
+    /// The track as WhisperKit wants it: 16 kHz mono floats from the file's start, gaps filled with silence.
+    // ponytail: the whole track in memory, ~230 MB an hour; stream it in chunks if long meetings run short of memory.
+    static func samples(of track: AVAssetTrack, in asset: AVAsset) throws -> [Float] {
+        let rate = Double(WhisperKit.sampleRate)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ])
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+        var samples: [Float] = []
+        while let buffer = output.copyNextSampleBuffer() {
+            let at = Int((buffer.presentationTimeStamp.seconds * rate).rounded())
+            if at > samples.count { samples += repeatElement(0, count: at - samples.count) }
+            try buffer.withAudioBufferList { list, _ in
+                for b in list { samples += b.mData.map { Array(UnsafeBufferPointer(start: $0.assumingMemoryBound(to: Float.self), count: Int(b.mDataByteSize) / 4)) } ?? [] }
+            }
+        }
+        guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+        return samples
+    }
+
+    /// `byWords`: start and end from the first and last word when WhisperKit gave word times.
+    private static func segments(_ results: [TranscriptionResult], byWords: Bool = false) -> [TranscriptSegment] {
+        results.flatMap(\.segments).compactMap { s in
             let text = s.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
-            return TranscriptSegment(start: (Double(s.start) * 100).rounded() / 100, end: (Double(s.end) * 100).rounded() / 100, text: text)
+            let start = byWords ? s.words?.first?.start ?? s.start : s.start, end = byWords ? s.words?.last?.end ?? s.end : s.end
+            return TranscriptSegment(start: (Double(start) * 100).rounded() / 100, end: (Double(end) * 100).rounded() / 100, text: text)
         }
+    }
+
+    /// Whisper's notes on a track with no talk, "[BLANK_AUDIO]", "(music)": not words anyone said.
+    static func isNonSpeech(_ text: String) -> Bool {
+        text.allSatisfy { !$0.isLetter } || (text.first == "[" && text.last == "]") || (text.first == "(" && text.last == ")")
     }
 }

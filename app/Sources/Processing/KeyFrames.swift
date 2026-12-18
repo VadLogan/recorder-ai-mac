@@ -60,7 +60,8 @@ enum KeyFrames {
         var imageTokens: Double
     }
 
-    static func extract(video: URL, clicks: [Click], into dir: URL) async throws -> Output {
+    /// `interval` `.infinity`: the first frame only, then scene changes (a meeting, 038).
+    static func extract(video: URL, clicks: [Click], into dir: URL, interval: Double = 10) async throws -> Output {
         let asset = AVURLAsset(url: video)
         let duration = try await asset.load(.duration).seconds
 
@@ -88,7 +89,7 @@ enum KeyFrames {
         try FileManager.default.createDirectory(at: framesDir, withIntermediateDirectories: true)
         var output = Output(frames: [], imageTokens: 0)
         var lastKept: [UInt8]?
-        for c in plan(duration: duration, clicks: clicks.map(\.t), scenes: scenes) {
+        for c in plan(duration: duration, clicks: clicks.map(\.t), scenes: scenes, interval: interval) {
             let (image, _) = try await generator.image(at: CMTime(seconds: c.t, preferredTimescale: 600))
             let thumb = thumbnail(image)
             if c.reason != .click, let lastKept, difference(lastKept, thumb) < duplicateThreshold { continue }

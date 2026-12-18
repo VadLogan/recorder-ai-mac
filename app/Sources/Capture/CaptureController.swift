@@ -101,10 +101,20 @@ final class CaptureController {
         library.refresh()
     }
 
-    /// A meeting's `.partial` package goes to processing (038: Me / Others transcript, key frames).
-    // ponytail: stub until 038 lands; the `.partial` folder stays as Stop wrote it.
+    /// A meeting's key frames and Me / Others transcript (038). Runs off the main actor, so Record next works meanwhile.
+    /// The after-recording window for meetings is 039; until then the result is only logged.
     private func processMeeting(_ partial: URL) async {
-        log.info("Meeting ready for processing: \(partial.path, privacy: .public)")
+        let transcribe: MeetingProcessor.Transcribe = { [installer] media, settings in
+            let folder = try await installer.ensure(settings.model)
+            return try await Transcriber.transcribeTracks(media: media, modelFolder: folder, language: settings.language)
+        }
+        do {
+            let final = try await MeetingProcessor.process(partial: partial, transcribe: transcribe)
+            log.info("Meeting ready: \(final.path, privacy: .public)")
+        } catch {
+            log.error("Meeting failed: \(partial.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+        library.refresh()
     }
 
     /// Shows `job` in the after-recording window, creating it on the first Stop.
