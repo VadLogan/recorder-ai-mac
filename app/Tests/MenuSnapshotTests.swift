@@ -11,9 +11,19 @@ import XCTest
 @MainActor
 final class MenuSnapshotTests: XCTestCase {
     func testMarksMenu() throws {
-        guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
         // Enabled rows above the first recording: agent row, Connect Claude Code…, Start Recording.
-        let rowDowns = Int(ProcessInfo.processInfo.environment["RECORDER_MENU_DOWNS"] ?? "") ?? 4
+        try captureMenu(name: "034-05-menu", downs: 4)
+    }
+
+    /// 039: the Meetings section with the first meeting's submenu open. Point RECORDER_RECORDINGS_DIR at a library with
+    /// recordings (no marks) and meetings; RECORDER_MENU_DOWNS counts the enabled rows down to the first meeting.
+    func testMeetingsMenu() throws {
+        try captureMenu(name: "039-01-menu", downs: 8)
+    }
+
+    func captureMenu(name: String, downs: Int) throws {
+        guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
+        let rowDowns = Int(ProcessInfo.processInfo.environment["RECORDER_MENU_DOWNS"] ?? "") ?? downs
         let out = URL(fileURLWithPath: dir)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         RunLoop.main.run(until: Date().addingTimeInterval(2))  // the app's library and menu bar item
@@ -26,12 +36,12 @@ final class MenuSnapshotTests: XCTestCase {
             MainActor.assumeIsolated {
                 switch step {
                 case 0:
-                    Self.shoot(out.appendingPathComponent("034-05-menu.png")) { shots.fulfill() }
-                    // Down to the marked recording's row (disabled rows are skipped), then → opens its submenu.
+                    Self.shoot(out.appendingPathComponent("\(name).png")) { shots.fulfill() }
+                    // Down to the row (disabled rows are skipped), then → opens its submenu.
                     for _ in 0..<rowDowns { Self.key(125) }
                     Self.key(124)
                 case 1:
-                    Self.shoot(out.appendingPathComponent("034-05-menu-submenu.png")) { shots.fulfill() }
+                    Self.shoot(out.appendingPathComponent("\(name)-submenu.png")) { shots.fulfill() }
                 default:
                     Self.key(53)
                     Self.key(53)

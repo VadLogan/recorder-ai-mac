@@ -11,6 +11,29 @@ struct Recording: Identifiable, Equatable {
     var id: String { manifest.id }
 }
 
+/// A meeting in the library (036, 039): its manifest and folder.
+struct MeetingEntry: Identifiable, Equatable {
+    var manifest: MeetingManifest
+    var url: URL
+    var sizeBytes: Int64
+    var id: String { manifest.id }
+
+    /// The hand-off (040): `/recorder:meeting <id>`.
+    var prompt: String { Self.prompt(id) }
+    static func prompt(_ id: String) -> String { "/recorder:meeting \(id)" }
+    /// The menu row: "<title>  <length>" and the agent's Read mark (010).
+    func menuTitle(mark: String) -> String { "\(manifest.title)  \(formatDuration(manifest.durationSec))\(mark)" }
+}
+
+extension MeetingManifest {
+    /// "Me + Others", or "Me + Others (Zoom)" when one app's sound was recorded.
+    var speakers: String { "Me + Others" + (audio.systemApp.map { " (\($0.name))" } ?? "") }
+    /// The submenu's line: "11 Dec, 10:00 · 52:10 · Me + Others (Zoom) · App window".
+    var menuMeta: String {
+        "\(RecordingRow.date(createdAt)) · \(formatDuration(durationSec)) · \(speakers) · \(capture.mode.title)"
+    }
+}
+
 /// Length rule from the requirements: no warning, yellow after 5 min, red after 10 min.
 enum LengthLevel: Equatable {
     case ok, warn, over
@@ -38,8 +61,12 @@ final class Library {
     let root: URL
     /// Ready and failed packages, newest first. Failed ones are listed so they can be deleted.
     private(set) var recordings: [Recording] = []
+    /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
+    private(set) var meetings: [MeetingEntry] = []
     /// Set by the menu before it opens the Recordings window.
     var selectedID: String?
+    /// Which list the Recordings window shows (039); set with `selectedID`.
+    var shownKind = PackageKind.recording
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
@@ -60,10 +87,20 @@ final class Library {
 
     var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
     var ready: [Recording] { recordings.filter { $0.manifest.status == .ready } }
+    /// The menu's Meetings section: the 3 newest ready meetings; empty hides the section.
+    var menuMeetings: [MeetingEntry] { Array(meetings.filter { $0.manifest.status == .ready }.prefix(3)) }
+
+    /// Points the Recordings window at `id` (nil: keeps the selection) in the meetings or the recordings list.
+    func select(_ id: String?, meetings: Bool) {
+        shownKind = meetings ? .meeting : .recording
+        selectedID = id
+    }
 
     func refresh() {
         let new = Self.scan(root)
         if new != recordings { recordings = new }
+        let newMeetings = Self.scanMeetings(root)
+        if newMeetings != meetings { meetings = newMeetings }
     }
 
     /// `progress.json` (and `fix` in `marks.json`) change inside a recording's folder, which the folder watcher doesn't see,
@@ -87,8 +124,10 @@ final class Library {
     }
 
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.
-    func trash(_ recording: Recording) throws {
-        try FileManager.default.trashItem(at: recording.url, resultingItemURL: nil)
+    func trash(_ recording: Recording) throws { try trash(at: recording.url) }
+
+    func trash(at url: URL) throws {
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         refresh()
     }
 
@@ -105,6 +144,16 @@ final class Library {
                 recording.progress = (try? MarkProgress.load(from: dir)) ?? recording.progress
             }
             return recording
+        }
+        .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+    }
+
+    /// Ready and failed meetings, newest first; skipped as `scan` skips.
+    nonisolated static func scanMeetings(_ root: URL) -> [MeetingEntry] {
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return dirs.compactMap { dir -> MeetingEntry? in
+            guard let manifest = try? MeetingManifest.load(from: dir), manifest.status != .processing else { return nil }
+            return MeetingEntry(manifest: manifest, url: dir, sizeBytes: size(of: dir))
         }
         .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
     }

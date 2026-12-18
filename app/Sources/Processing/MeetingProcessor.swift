@@ -8,17 +8,24 @@ enum MeetingProcessor {
     /// Transcript of each audio track of `media`, in track order: Me, then Others (037).
     typealias Transcribe = @Sendable (_ media: URL, _ settings: Manifest.Transcription) async throws -> [[TranscriptSegment]]
 
-    static func process(partial dir: URL, transcribe: Transcribe) async throws -> URL {
+    /// `progress` gets 006's events as results exist (039's window); no `.matching` step or `.marks`.
+    static func process(partial dir: URL, transcribe: Transcribe,
+                        progress: @MainActor (PackageWriter.Event) -> Void = { _ in }) async throws -> URL {
         var manifest = try MeetingManifest.load(from: dir)
         let final = dir.deletingLastPathComponent().appendingPathComponent(manifest.id, isDirectory: true)
         do {
             let shared = manifest.capture.mode != .audioOnly
             let media = dir.appendingPathComponent(shared ? "video.mp4" : "audio.m4a")
             // First frame and scene changes only: no interval frames after the first, no clicks.
+            await progress(.step(.frames))
             let frames = shared ? try await KeyFrames.extract(video: media, clicks: [], into: dir, interval: .infinity)
                                 : KeyFrames.Output(frames: [], imageTokens: 0)
+            await progress(.frames(frames.frames))
+            await progress(.step(.transcript))
             let tracks = try await transcribe(media, manifest.transcription)
             let transcript = MeetingTranscript.merge(me: tracks.first ?? [], others: tracks.dropFirst().first ?? [])
+            await progress(.transcript(transcript))
+            await progress(.step(.package))
 
             if shared { try PackageWriter.writeJSON(frames.frames, dir, "frames") }
             try PackageWriter.writeJSON(transcript, dir, "transcript")

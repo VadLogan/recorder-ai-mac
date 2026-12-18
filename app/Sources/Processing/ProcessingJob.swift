@@ -4,8 +4,10 @@ import Foundation
 @Observable @MainActor
 final class ProcessingJob {
     let partialURL: URL
-    /// RecordingSession's manifest (date, length, clicks) until the package is ready, then the final one.
+    /// RecordingSession's manifest (date, length, clicks) until the package is ready, then the final one. Nil for a meeting.
     private(set) var manifest: Manifest?
+    /// A meeting's manifest (039), as `manifest` is a recording's.
+    private(set) var meeting: MeetingManifest?
     private(set) var clicks: [Click] = []
     private(set) var step: PackageWriter.Step?
     private(set) var frames: [KeyFrame]?
@@ -22,6 +24,7 @@ final class ProcessingJob {
         partialURL = partial
         self.marks = marks
         manifest = try? Manifest.load(from: partial)
+        meeting = try? MeetingManifest.load(from: partial)
         clicks = (try? JSONDecoder().decode([Click].self, from: Data(contentsOf: partial.appendingPathComponent("clicks.json")))) ?? []
     }
 
@@ -29,6 +32,20 @@ final class ProcessingJob {
     var isFinished: Bool { url != nil }
     /// Where the files are now; key-frame images resolve against this.
     var folder: URL { url ?? partialURL }
+
+    var isMeeting: Bool { meeting != nil }
+    /// A meeting with nothing shared: `audio.m4a`, no frames.
+    var isAudioOnly: Bool { meeting?.capture.mode == .audioOnly }
+    var id: String? { manifest?.id ?? meeting?.id }
+    var createdAt: Date? { manifest?.createdAt ?? meeting?.createdAt }
+    var durationSec: Double { manifest?.durationSec ?? meeting?.durationSec ?? 0 }
+    /// Width / height of the picture; nil for Audio only.
+    var aspect: CGFloat? {
+        guard let size = manifest?.capture.frameSize ?? meeting?.capture.frameSize else { return nil }
+        return CGFloat(size.width) / CGFloat(max(size.height, 1))
+    }
+    /// What the player plays.
+    var media: URL { folder.appendingPathComponent(isAudioOnly ? "audio.m4a" : "video.mp4") }
 
     func apply(_ event: PackageWriter.Event) {
         switch event {
@@ -40,13 +57,27 @@ final class ProcessingJob {
     }
 
     func run(transcribe: PackageWriter.Transcribe) async {
+        await finish {
+            try await PackageWriter.process(partial: partialURL, marks: marks, transcribe: transcribe) { [weak self] in self?.apply($0) }
+        }
+    }
+
+    /// A meeting's run (038's processing).
+    func run(meeting transcribe: @escaping MeetingProcessor.Transcribe) async {
+        await finish {
+            try await MeetingProcessor.process(partial: partialURL, transcribe: transcribe) { [weak self] in self?.apply($0) }
+        }
+    }
+
+    private func finish(_ process: () async throws -> URL) async {
         do {
-            let final = try await PackageWriter.process(partial: partialURL, marks: marks, transcribe: transcribe) { [weak self] in self?.apply($0) }
+            let final = try await process()
             manifest = (try? Manifest.load(from: final)) ?? manifest
+            meeting = (try? MeetingManifest.load(from: final)) ?? meeting
             url = final
         } catch {
             self.error = error.localizedDescription
-            url = manifest.map { partialURL.deletingLastPathComponent().appendingPathComponent($0.id, isDirectory: true) }
+            url = id.map { partialURL.deletingLastPathComponent().appendingPathComponent($0, isDirectory: true) }
                 ?? partialURL.deletingLastPathComponent()
         }
     }
