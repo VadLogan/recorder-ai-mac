@@ -109,7 +109,7 @@ struct RecordingRow: View {
         .padding(.vertical, 3)
     }
 
-    static func date(_ d: Date) -> String {
+    nonisolated static func date(_ d: Date) -> String {
         let time = d.formatted(date: .omitted, time: .shortened)
         if Calendar.current.isDateInToday(d) { return "Today, \(time)" }
         if Calendar.current.isDateInYesterday(d) { return "Yesterday, \(time)" }
