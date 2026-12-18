@@ -15,15 +15,15 @@ final class MeetingWindowSnapshotTests: XCTestCase {
     var root: URL!
     var out: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
         out = URL(fileURLWithPath: dir)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("recordings")
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        root = base.appendingPathComponent("recordings")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
     }
-
-    override func tearDownWithError() throws { if let root { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) } }
 
     var transcript: [TranscriptSegment] {
         get throws { try JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: fixture.appendingPathComponent("transcript.json"))) }
