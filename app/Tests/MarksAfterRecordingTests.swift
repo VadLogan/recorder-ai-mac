@@ -2,7 +2,7 @@ import XCTest
 @testable import Recorder
 
 /// 034 (from 018's guide tests): progress text, prompts, ticking by hand and editing What to fix, against copies of
-/// schema/fixtures/sample-recording (2 marks, mark 1 done by Claude).
+/// schema/fixtures/sample-recording (3 marks, mark 1 done by Claude, mark 3 without words).
 final class MarksAfterRecordingTests: XCTestCase {
     let fixture = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -25,25 +25,25 @@ final class MarksAfterRecordingTests: XCTestCase {
 
     func testProgressSummary() throws {
         // partial: the fixture
-        XCTAssertEqual(try recording().markState, .partial(1, of: 2))
-        XCTAssertEqual(try recording().markState.text, "1 of 2 done")
+        XCTAssertEqual(try recording().markState, .partial(1, of: 3))
+        XCTAssertEqual(try recording().markState.text, "1 of 3 done")
         XCTAssertTrue(try recording().status(of: 1).hasPrefix("Done · by Claude, "))
         XCTAssertEqual(try recording().status(of: 2), "To do")
 
         // none: no progress.json
         try FileManager.default.removeItem(at: progressURL)
-        XCTAssertEqual(try recording().markState, .notStarted(of: 2))
-        XCTAssertEqual(try recording().markState.text, "0 of 2 done")
+        XCTAssertEqual(try recording().markState, .notStarted(of: 3))
+        XCTAssertEqual(try recording().markState.text, "0 of 3 done")
 
         // all
-        try writeProgress(#"{"marks":{"1":{"done":true,"by":"claude","at":"2026-12-05T15:52:10Z"},"2":{"done":true,"by":"user","at":"2026-12-05T16:00:00Z"}}}"#)
+        try writeProgress(#"{"marks":{"1":{"done":true,"by":"claude","at":"2026-12-05T15:52:10Z"},"2":{"done":true,"by":"user","at":"2026-12-05T16:00:00Z"},"3":{"done":true,"by":"user","at":"2026-12-05T16:00:00Z"}}}"#)
         XCTAssertEqual(try recording().markState, .done)
         XCTAssertEqual(try recording().markState.text, "Done")
         XCTAssertEqual(try recording().status(of: 2), "Done · by you")
 
         // unticked: an entry with done false counts as to do
         try writeProgress(#"{"marks":{"1":{"done":false,"by":"user","at":"2026-12-05T16:00:00Z"}}}"#)
-        XCTAssertEqual(try recording().markState, .notStarted(of: 2))
+        XCTAssertEqual(try recording().markState, .notStarted(of: 3))
         XCTAssertEqual(try recording().status(of: 1), "To do")
     }
 
@@ -53,11 +53,11 @@ final class MarksAfterRecordingTests: XCTestCase {
     }
 
     func testPromptForWhatsLeftListsOnlyMarksToDo() throws {
-        XCTAssertEqual(try recording().promptForLeft, "/recorder:last \(id) 2")
+        XCTAssertEqual(try recording().promptForLeft, "/recorder:last \(id) 2 3")
         XCTAssertEqual(try recording().promptForAll, "/recorder:last \(id)")
         try FileManager.default.removeItem(at: progressURL)
-        XCTAssertEqual(try recording().promptForLeft, "/recorder:last \(id) 1 2")
-        try recording().set([1, 2], done: true)
+        XCTAssertEqual(try recording().promptForLeft, "/recorder:last \(id) 1 2 3")
+        try recording().set([1, 2, 3], done: true)
         XCTAssertNil(try recording().promptForLeft)
         // The window's per-mark prompt for the latest recording.
         XCTAssertEqual(Recording.prompt(nil, marks: [2]), "/recorder:last 2")
@@ -78,7 +78,7 @@ final class MarksAfterRecordingTests: XCTestCase {
         try recording().set([2], done: false)
         XCTAssertEqual(try recording().progress.marks["2"]?.done, false)
         XCTAssertEqual(try recording().progress.marks["2"]?.by, .user)
-        XCTAssertEqual(try recording().markState, .partial(1, of: 2))
+        XCTAssertEqual(try recording().markState, .partial(1, of: 3))
     }
 
     @MainActor
@@ -105,7 +105,7 @@ final class MarksAfterRecordingTests: XCTestCase {
         expected[0].fix = "Show the real error."
         XCTAssertEqual(try RecordingMark.load(from: dir), expected, "only mark 1's fix changed")
         XCTAssertEqual(model.items[0].fix, "Show the real error.")
-        // Cleared: `fix` is required, so it falls back to what was typed, else said; the field keeps what is typed.
+        // Cleared: it falls back to what was typed, else said; the field keeps what is typed.
         model.setFix("  ", of: 1)
         XCTAssertEqual(try RecordingMark.load(from: dir)[0].fix, before[0].said)
         XCTAssertEqual(model.fix(of: model.items[0]), "  ")
@@ -114,6 +114,23 @@ final class MarksAfterRecordingTests: XCTestCase {
         // Nothing but marks.json was rewritten into the package.
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(),
                        try FileManager.default.contentsOfDirectory(atPath: fixture.path).sorted())
+    }
+
+    /// 042: a mark without words is in the strip with an empty fix; writing one touches only it, clearing it writes "".
+    @MainActor
+    func testEditingFixOfAMarkWithoutWordsWritesOnlyThatMark() throws {
+        let before = try RecordingMark.load(from: dir)
+        let model = try XCTUnwrap(MarksModel(dir: dir, size: CGSize(width: 1280, height: 800)))
+        XCTAssertEqual(model.items.map(\.n), [1, 2, 3])
+        XCTAssertEqual([model.items[2].said, model.items[2].fix], ["", ""])
+        model.setFix("Make this heading the error text.", of: 3)
+        XCTAssertNil(model.error)
+        var expected = before
+        expected[2].fix = "Make this heading the error text."
+        XCTAssertEqual(try RecordingMark.load(from: dir), expected, "only mark 3's fix changed")
+        model.setFix(" ", of: 3)
+        XCTAssertEqual(try RecordingMark.load(from: dir), before, "cleared with nothing said: fix is empty again")
+        XCTAssertEqual(model.fix(of: model.items[2]), " ")
     }
 
     @MainActor
@@ -126,23 +143,24 @@ final class MarksAfterRecordingTests: XCTestCase {
     func testSelectingAndFullScreenStepping() throws {
         let model = try XCTUnwrap(MarksModel(dir: dir, size: CGSize(width: 1280, height: 800)))
         XCTAssertEqual(model.selected, 1)
-        XCTAssertEqual(model.items.map(\.heading), ["Mark 1 · Click on Create account · 0:08", "Mark 2 · Drawing · 0:15"])
-        model.openFullScreen(2)
+        XCTAssertEqual(model.items.map(\.heading), ["Mark 1 · Click on Create account · 0:08", "Mark 2 · Drawing · 0:15",
+                                                     "Mark 3 · Drawing · 0:23"])
+        model.openFullScreen(3)
         XCTAssertTrue(model.fullScreen)
         model.next()
         XCTAssertEqual(model.selected, 1, "wraps")
         model.previous()
-        XCTAssertEqual(model.selected, 2)
+        XCTAssertEqual(model.selected, 3)
         model.closeFullScreen()
-        XCTAssertEqual(model.selected, 2, "the window keeps the mark last shown")
+        XCTAssertEqual(model.selected, 3, "the window keeps the mark last shown")
     }
 
     @MainActor
     func testLibraryAndWindowPickUpProgressWithinTwoSeconds() throws {
         let library = Library(root: root)
         let model = try XCTUnwrap(MarksModel(dir: dir, size: CGSize(width: 1280, height: 800)))
-        XCTAssertEqual(library.recordings.first?.markState, .partial(1, of: 2))
-        try writeProgress(#"{"marks":{"1":{"done":true,"by":"claude","at":"2026-12-05T15:52:10Z"},"2":{"done":true,"by":"claude","at":"2026-12-05T16:00:00Z"}}}"#)
+        XCTAssertEqual(library.recordings.first?.markState, .partial(1, of: 3))
+        try writeProgress(#"{"marks":{"1":{"done":true,"by":"claude","at":"2026-12-05T15:52:10Z"},"2":{"done":true,"by":"claude","at":"2026-12-05T16:00:00Z"},"3":{"done":true,"by":"claude","at":"2026-12-05T16:00:00Z"}}}"#)
         model.reloadProgress()  // the window's 1 s loop
         XCTAssertTrue(model.isDone(2))
         let done = expectation(description: "recording done")

@@ -51,13 +51,15 @@ final class PackageTests: XCTestCase {
 
     func testLoadsRecordingMarksAndProgress() throws {
         let pkg = try RecordingPackage.load(from: fixture)
-        XCTAssertEqual(pkg.manifest.counts.marks, 2)
-        XCTAssertEqual(pkg.marks.map(\.type), [.click, .drawing])
+        XCTAssertEqual(pkg.manifest.counts.marks, 3)
+        XCTAssertEqual(pkg.marks.map(\.type), [.click, .drawing, .drawing])
         XCTAssertEqual(pkg.marks[0].point, RecordingMark.Point(x: 380, y: 310))
         XCTAssertEqual(pkg.marks[0].element?.label, "Create account")
         XCTAssertTrue(pkg.clicks.contains { $0.t == pkg.marks[0].t && $0.x == 380 && $0.y == 310 })
         XCTAssertEqual(pkg.marks[1].path, "strokes/2.json")
         XCTAssertEqual(pkg.marks[1].fix, pkg.marks[1].typed)
+        XCTAssertEqual([pkg.marks[2].said, pkg.marks[2].fix], ["", ""], "a mark without words (042)")
+        XCTAssertNil(pkg.marks[2].typed)
         XCTAssertEqual(pkg.progress.isDone(1), true)
         XCTAssertEqual(pkg.progress.isDone(2), false)
         for mark in pkg.marks {
@@ -73,7 +75,7 @@ final class PackageTests: XCTestCase {
             try FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
         let manifestURL = dir.appendingPathComponent("manifest.json")
-        let text = try String(contentsOf: manifestURL, encoding: .utf8).replacingOccurrences(of: ",\n    \"marks\": 2", with: "")
+        let text = try String(contentsOf: manifestURL, encoding: .utf8).replacingOccurrences(of: ",\n    \"marks\": 3", with: "")
         try text.write(to: manifestURL, atomically: true, encoding: .utf8)
 
         let pkg = try RecordingPackage.load(from: dir)

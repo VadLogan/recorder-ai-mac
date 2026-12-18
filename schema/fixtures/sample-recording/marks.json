@@ -30,5 +30,20 @@
     "said": "It should say password must be at least 8 characters under the password field.",
     "typed": "Show \"Password must be at least 8 characters\" under the password field.",
     "fix": "Show \"Password must be at least 8 characters\" under the password field."
+  },
+  {
+    "n": 3,
+    "type": "drawing",
+    "t": 23.0,
+    "bounds": {
+      "x": 205.0,
+      "y": 140.0,
+      "width": 155.0,
+      "height": 50.0
+    },
+    "path": "strokes/3.json",
+    "still": "stills/3.jpg",
+    "said": "",
+    "fix": ""
   }
 ]

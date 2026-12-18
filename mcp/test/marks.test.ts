@@ -51,10 +51,10 @@ test("guide tools are gone; only mark_recording_done writes", async () => {
 test("get_recording lists every mark after the clicks, then each still after the frames", async () => {
   const r = await call(await library(), "get_recording", { id: REC });
   const [head, ...labels] = texts(r);
-  expect(head.split("\n")[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en · 1 of 2 marks done");
+  expect(head.split("\n")[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en · 1 of 3 marks done");
   expect(head.indexOf("## Marks")).toBeGreaterThan(head.indexOf("## Clicks"));
   expect(head.indexOf("## Marks")).toBeLessThan(head.indexOf("## Key frames"));
-  expect(head).toContain("All 2 marks follow.");
+  expect(head).toContain("All 3 marks follow.");
   expect(head).toContain(
     [
       "Mark 1 (click) at 00:08.9: done by claude, 2026-12-05T14:30:10Z",
@@ -72,8 +72,11 @@ test("get_recording lists every mark after the clicks, then each still after the
       "Typed: “Show \"Password must be at least 8 characters\" under the password field.”",
     ].join("\n"),
   );
-  expect(labels.slice(-2)).toEqual(["Still for mark 1", "Still for mark 2"]);
-  expect(images(r)).toHaveLength(6);
+  expect(head).toContain(
+    ["Mark 3 (drawing) at 00:23.0: to do", "Where: around (205, 140) → (360, 190)", "Fix: (none yet: see the still)", "", "## Key frames"].join("\n"),
+  );
+  expect(labels.slice(-3)).toEqual(["Still for mark 1", "Still for mark 2", "Still for mark 3"]);
+  expect(images(r)).toHaveLength(7);
   const still = await readFile(join(FIXTURES, "sample-recording/stills/2.jpg"));
   expect(images(r)[5]).toEqual({ type: "image", data: still.toString("base64"), mimeType: "image/jpeg" });
 });
@@ -81,7 +84,7 @@ test("get_recording lists every mark after the clicks, then each still after the
 test("get_recording with chosen marks shows only those, and all frames", async () => {
   const r = await call(await library(), "get_recording", { marks: [2] });
   const [head, ...labels] = texts(r);
-  expect(head).toContain("Showing mark 2 of 2.");
+  expect(head).toContain("Showing mark 2 of 3.");
   expect(head).not.toContain("Mark 1 (click)");
   expect(labels.filter((l: string) => l.startsWith("Still"))).toEqual(["Still for mark 2"]);
   expect(images(r)).toHaveLength(5);
@@ -113,8 +116,8 @@ const E = "🤖 Recorder · couldn't load the recording: ";
 test("get_recording errors: unknown mark, marks on a recording without marks, a guide id", async () => {
   const root = await library({ plain: true, guide: true });
   expectError(await call(root, "get_recording", { id: REC, marks: [2, 5] }), [
-    `${E}recording ${REC} has no mark 5; it has marks 1–2`,
-    "Pick marks from 1 to 2.",
+    `${E}recording ${REC} has no mark 5; it has marks 1–3`,
+    "Pick marks from 1 to 3.",
   ]);
   expectError(await call(root, "get_recording", { id: PLAIN, marks: [1] }), [
     `${E}recording ${PLAIN} has no marks`,
@@ -134,7 +137,7 @@ test("list_recordings adds marks progress, skips guides", async () => {
   expect(lines[0]).toStartWith(PLAIN);
   expect(lines[0]).not.toContain("marks done");
   expect(lines[1]).toStartWith(REC);
-  expect(lines[1]).toEndWith("The sign-up form shows undefined instead of an error · 1 of 2 marks done");
+  expect(lines[1]).toEndWith("The sign-up form shows undefined instead of an error · 1 of 3 marks done");
 });
 
 test("mark_recording_done writes progress.json, merging with existing entries, and nothing else", async () => {
@@ -142,7 +145,7 @@ test("mark_recording_done writes progress.json, merging with existing entries, a
   const files = async () => (await readdir(join(root, REC), { recursive: true })).sort(); // recursive order isn't stable
   const before = await files();
   const r = await call(root, "mark_recording_done", { id: REC, marks: [2] });
-  expect(texts(r)[0]).toBe(`Recording ${REC}: mark 2 done. 2 of 2 marks done.`);
+  expect(texts(r)[0]).toBe(`Recording ${REC}: mark 2 done. 2 of 3 marks done.`);
   const p = await progress(root);
   expect(p.marks["1"]).toEqual({ done: true, by: "claude", at: "2026-12-05T14:30:10Z" });
   expect(p.marks["2"]).toMatchObject({ done: true, by: "claude" });
@@ -156,7 +159,7 @@ test("mark_recording_done can untick, and creates progress.json when missing", a
   await rm(join(root, REC, "progress.json"));
   await call(root, "mark_recording_done", { id: REC, marks: [1, 2] });
   const r = await call(root, "mark_recording_done", { id: REC, marks: [1], done: false });
-  expect(texts(r)[0]).toBe(`Recording ${REC}: mark 1 not done. 1 of 2 marks done.`);
+  expect(texts(r)[0]).toBe(`Recording ${REC}: mark 1 not done. 1 of 3 marks done.`);
   const p = await progress(root);
   expect([p.marks["1"].done, p.marks["2"].done]).toEqual([false, true]);
 });
@@ -169,7 +172,7 @@ test("mark_recording_done refuses no marks, guides, partial and unfinished packa
     [{ id: GUIDE, marks: [1] }, "is a guide, not a recording"],
     [{ id: `.${REC}.partial`, marks: [1] }, "isn't a recording id"],
     [{ id: "../../etc", marks: [1] }, "isn't a recording id"],
-    [{ id: REC, marks: [3] }, "has no mark 3"],
+    [{ id: REC, marks: [4] }, "has no mark 4"],
   ];
   for (const [args, message] of cases) {
     const r = await call(root, "mark_recording_done", args);

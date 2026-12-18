@@ -52,7 +52,8 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         window.close()
     }
 
-    /// 034: the window with marks (strip, What to fix, done toggle, per-mark prompt) and 025's full-screen still,
+    /// 034: the window with marks (strip, What to fix, done toggle, per-mark prompt) and 025's full-screen still; 042: mark 3
+    /// (no words) selected,
     /// drawn from the view (no Screen Recording permission needed).
     func testMarksWindow() async throws {
         guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
@@ -87,6 +88,22 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         let model = try XCTUnwrap(MarksModel(dir: try XCTUnwrap(job.url), size: CGSize(width: 1280, height: 800)))
         try MarkProgress.set([2], done: true, in: model.dir)
         try await shot("034-04-marks-done.png")
+        // 042: mark 3, without words, selected from the strip: empty What to fix with its placeholder, same orange.
+        // A click on mark 3's thumbnail, ~(454, 818) pt from the content's top-left in this layout.
+        let content = try XCTUnwrap(window.contentView)
+        let local = NSPoint(x: 454, y: content.isFlipped ? 818 : content.bounds.height - 818)
+        let at = content.convert(local, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0,
+                                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                              clickCount: 1, pressure: 1)))
+        }
+        // The window is clamped to the screen: scroll down to What to fix.
+        func scrollView(_ v: NSView) -> NSScrollView? { v as? NSScrollView ?? v.subviews.lazy.compactMap(scrollView).first }
+        if let scroll = scrollView(content), let doc = scroll.documentView {
+            doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? doc.bounds.height : 0))
+        }
+        try await shot("042-mark-without-words.png")
         // 025: the full-screen still view.
         model.openFullScreen(2)
         let full = NSHostingView(rootView: FullStillView(model: model))

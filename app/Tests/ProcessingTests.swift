@@ -130,10 +130,9 @@ final class ProcessingTests: XCTestCase {
         let (dir, _) = try makePartial()
         let transcript = try JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: fixture.appendingPathComponent("transcript.json")))
         let marks = RecordingMarks()
-        marks.click(Click(t: 8.9, x: 380, y: 310, button: .left), onOwnWindow: false)   // nothing said: typed below
+        marks.click(Click(t: 8.9, x: 380, y: 310, button: .left), onOwnWindow: false)   // nothing said: kept without words (042)
         marks.click(Click(t: 12.4, x: 300, y: 172, button: .left), onOwnWindow: false)  // said: "Right here…"
         marks.addDrawing([CGPoint(x: 210, y: 400), CGPoint(x: 410, y: 384), CGPoint(x: 300, y: 420)], t: 15.6)
-        marks.type("Show the length rule under the password field", of: marks.marks[0].id)
         let job = ProcessingJob(partial: dir, marks: marks.marks)
         await job.run(transcribe: { _, _ in transcript })
         XCTAssertTrue(job.isReady, job.error ?? "")
@@ -142,11 +141,12 @@ final class ProcessingTests: XCTestCase {
         XCTAssertEqual(pkg.marks.map(\.n), [1, 2, 3])
         XCTAssertEqual(pkg.marks.map(\.type), [.click, .click, .drawing])
         XCTAssertEqual(pkg.marks[1].said, "Right here, under the button, it just says undefined.")
-        XCTAssertEqual(pkg.marks[0].fix, "Show the length rule under the password field")
+        XCTAssertEqual([pkg.marks[0].said, pkg.marks[0].fix], ["", ""])
+        XCTAssertNil(pkg.marks[0].typed)
         XCTAssertEqual(pkg.marks[2].path, "strokes/3.json")
         XCTAssertEqual(pkg.manifest.counts.marks, 3)
         XCTAssertEqual(job.keptMarks, 3)
-        XCTAssertEqual(StepsCard.marksDetail(job), "3 marks kept")
+        XCTAssertEqual(StepsCard.marksDetail(job), "3 marks")
         let chars = transcript.reduce(0) { $0 + $1.text.count }
         XCTAssertEqual(pkg.manifest.tokenEstimate, Int((Double(pkg.frames.count + 3) * 760 * 560 / 750 + Double(chars) / 4).rounded()),
                        "the estimate counts the stills")
@@ -156,17 +156,20 @@ final class ProcessingTests: XCTestCase {
     }
 
     @MainActor
-    func testAllMarksDroppedLeavesNoMarks() async throws {
+    func testMarkWithOnlyFillerSurvivesStopWithoutWords() async throws {
         let (dir, _) = try makePartial()
         let marks = RecordingMarks()
         marks.click(Click(t: 8.9, x: 380, y: 310, button: .left), onOwnWindow: false)
         let job = ProcessingJob(partial: dir, marks: marks.marks)
         await job.run(transcribe: { _, _ in [TranscriptSegment(start: 10, end: 11, text: "Thanks for watching!")] })
         let final = try XCTUnwrap(job.url)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: final.appendingPathComponent("marks.json").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: final.appendingPathComponent("stills").path))
-        XCTAssertNil(try RecordingPackage.load(from: final).manifest.counts.marks)
-        XCTAssertEqual(StepsCard.marksDetail(job), "0 marks kept, 1 empty one dropped")
+        let pkg = try RecordingPackage.load(from: final)
+        XCTAssertEqual(pkg.marks.map(\.n), [1])
+        XCTAssertEqual([pkg.marks[0].said, pkg.marks[0].fix], ["", ""], "filler is blanked, the mark is kept")
+        XCTAssertNil(pkg.marks[0].typed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: final.appendingPathComponent("stills/1.jpg").path))
+        XCTAssertEqual(pkg.manifest.counts.marks, 1)
+        XCTAssertEqual(StepsCard.marksDetail(job), "1 mark")
         try validate(final)
     }
 

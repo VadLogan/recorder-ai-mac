@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import Recorder
 
-/// 033: Point and Draw marks, live / empty state, words matched to marks.
+/// 033, 042: Point and Draw marks, words matched to marks, marks without words kept.
 @MainActor
 final class RecordingMarksTests: XCTestCase {
     /// Target at (100, 50), 400 × 300, Quartz global.
@@ -79,30 +79,18 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertTrue(marks.marks.isEmpty)
     }
 
-    func testLiveFromTypingOrVoiceAfterTheMark() {
+    /// 042: clicking an existing mark is only the app's click, not a new mark (and nothing opens).
+    func testPointClickOnAMarkIsJustAClick() {
         let marks = RecordingMarks()
-        let a = marks.click(Click(t: 1, x: 10, y: 10, button: .left), onOwnWindow: false)!
-        let b = marks.click(Click(t: 3, x: 20, y: 20, button: .left), onOwnWindow: false)!
-        marks.heard(at: 0.5)  // before any mark
-        XCTAssertEqual(marks.marks.map(\.isLive), [false, false])
-        XCTAssertEqual(marks.marks[0].tooltip, "Click to add what to change here")
-        XCTAssertEqual(marks.marks[0].accessibilityLabel(1), "Mark 1, point, no note")
-        marks.heard(at: 2)
-        XCTAssertEqual(marks.marks.map(\.isLive), [true, false], "speech between mark 1 and 2 is mark 1's")
-        XCTAssertTrue(marks.marks[0].tooltip.hasPrefix("You said something here"))
-        marks.type("  ", of: b.id)
-        XCTAssertFalse(marks.marks[1].isLive, "blank typing isn't a note")
-        marks.type("Make it green", of: b.id)
-        XCTAssertEqual(marks.marks.map(\.isLive), [true, true])
-        XCTAssertEqual(marks.marks[1].tooltip, "Make it green")
-        XCTAssertEqual(marks.marks[1].accessibilityLabel(2), "Mark 2, point")
-        marks.open = a.id
-        marks.remove(a.id)
-        XCTAssertNil(marks.open)
-        XCTAssertEqual(marks.number(of: b.id), 1)
+        let input = recorder(marks)
+        input.record(.left, at: CGPoint(x: 180, y: 110))
+        input.record(.left, at: CGPoint(x: 183, y: 113))  // on mark 1's dot
+        input.record(.left, at: CGPoint(x: 190, y: 110))  // beside it
+        XCTAssertEqual(input.clicks.count, 3, "every click reaches the app and clicks.json")
+        XCTAssertEqual(marks.marks.map(\.point), [CGPoint(x: 80, y: 60), CGPoint(x: 90, y: 60)])
     }
 
-    func testHoverAndPressesOnAMarkHitIt() {
+    func testPressesOnAMarkHitIt() {
         let marks = RecordingMarks()
         let dot = marks.click(Click(t: 1, x: 100, y: 100, button: .left), onOwnWindow: false)!
         let stroke = marks.addDrawing([CGPoint(x: 0, y: 200), CGPoint(x: 100, y: 200)], t: 2)!
@@ -124,37 +112,34 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertEqual(MarkWords.said([20], t), [""])
     }
 
-    func testFillerOnlyMarksAreDroppedAndTheRestRenumbered() {
+    /// 042: no mark is dropped for having no words; filler is blanked; no `typed`.
+    func testMarksWithoutWordsAreKept() {
         let marks = RecordingMarks()
-        for t in [1.0, 4, 7, 10] { marks.click(Click(t: t, x: t, y: t, button: .left), onOwnWindow: false) }
-        marks.type("Typed fix", of: marks.marks[2].id)
+        for t in [1.0, 4, 7, 10] { marks.click(Click(t: t, x: t * 10, y: t * 10, button: .left), onOwnWindow: false) }
         let transcript = [TranscriptSegment(start: 1.5, end: 3, text: "Thank you."),  // mark 1: filler only
                           TranscriptSegment(start: 4.5, end: 6, text: "This label is wrong."),
-                          TranscriptSegment(start: 7.5, end: 9, text: "[BLANK_AUDIO]")]  // mark 3: typed wins
+                          TranscriptSegment(start: 7.5, end: 9, text: "[BLANK_AUDIO]")]  // mark 3: noise; mark 4: nothing
         let kept = MarkWords.match(marks.marks, transcript)
-        XCTAssertEqual(kept.map(\.entry.n), [1, 2])
-        XCTAssertEqual(kept.map(\.entry.t), [4, 7])
-        XCTAssertEqual(kept.map(\.entry.fix), ["This label is wrong.", "Typed fix"])
-        XCTAssertEqual(kept.map(\.entry.said), ["This label is wrong.", ""])
-        XCTAssertEqual(kept.map(\.entry.typed), [nil, "Typed fix"])
-        XCTAssertEqual(kept.map(\.entry.still), ["stills/1.jpg", "stills/2.jpg"])
-        XCTAssertTrue(MarkWords.match(Array(marks.marks.prefix(1)), [transcript[0], transcript[2]]).isEmpty, "all dropped")
+        XCTAssertEqual(kept.map(\.entry.n), [1, 2, 3, 4])
+        XCTAssertEqual(kept.map(\.entry.t), [1, 4, 7, 10])
+        XCTAssertEqual(kept.map(\.entry.said), ["", "This label is wrong.", "", ""])
+        XCTAssertEqual(kept.map(\.entry.fix), ["", "This label is wrong.", "", ""])
+        XCTAssertEqual(kept.map(\.entry.typed), [nil, nil, nil, nil])
+        XCTAssertEqual(kept.map(\.entry.still), ["stills/1.jpg", "stills/2.jpg", "stills/3.jpg", "stills/4.jpg"])
     }
 }
 
-/// Designs 1–3 rendered offscreen for review. Skipped unless RECORDER_SNAPSHOTS names an output folder.
+/// Designs 1–2 (as 042 changes them) rendered offscreen for review. Skipped unless RECORDER_SNAPSHOTS names an output folder.
 @MainActor
 final class MarksSnapshotTests: XCTestCase {
     func testMarksOverATarget() throws {
         guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
         let marks = RecordingMarks()
         marks.click(Click(t: 1, x: 175, y: 114, button: .left), onOwnWindow: false)
-        marks.heard(at: 2)
         marks.click(Click(t: 3, x: 351, y: 114, button: .left), onOwnWindow: false)
-        let three = marks.click(Click(t: 5, x: 457, y: 225, button: .left), onOwnWindow: false) {
+        marks.click(Click(t: 5, x: 457, y: 225, button: .left), onOwnWindow: false) {
             .init(role: "image", label: "Storage")
-        }!
-        marks.heard(at: 6)
+        }
         marks.addDrawing([CGPoint(x: 130, y: 358), CGPoint(x: 250, y: 344), CGPoint(x: 300, y: 356), CGPoint(x: 200, y: 372),
                           CGPoint(x: 128, y: 360)], t: 8)
         marks.liveStroke = [CGPoint(x: 460, y: 180), CGPoint(x: 410, y: 200), CGPoint(x: 420, y: 250), CGPoint(x: 500, y: 255)]
@@ -174,17 +159,11 @@ final class MarksSnapshotTests: XCTestCase {
             .padding(30)
             .background(Color(red: 0.81, green: 0.83, blue: 0.85))
         }
-        marks.hovered = three.id
-        try snap(scene(MarksLayer(marks: marks, size: size, close: {})), "033-point-tooltip", dir)
         marks.tool = .draw
-        marks.hovered = marks.marks[3].id
-        try snap(scene(MarksLayer(marks: marks, size: size, close: {})), "033-draw", dir)
+        try snap(scene(MarksLayer(marks: marks, size: size)), "042-draw", dir)
         marks.tool = .point
         marks.liveStroke = []
-        marks.type("Make this cloud green when healthy, red when failing", of: three.id)
-        marks.open = three.id
-        marks.hovered = nil
-        try snap(scene(MarksLayer(marks: marks, size: size, close: {})), "033-input", dir)
+        try snap(scene(MarksLayer(marks: marks, size: size)), "042-point", dir)
     }
 
     func snap(_ view: some View, _ name: String, _ dir: String) throws {

@@ -96,7 +96,7 @@ function describeMarks(r: Recording, shown: Mark[]): string[] {
         "",
         `Mark ${k.n} (${k.type}) at ${time(k.t)}: ${state}`,
         `Where: ${where(k)}`,
-        `Fix: ${k.fix.trim() || "(nothing said or typed)"}`,
+        `Fix: ${k.fix.trim() || "(none yet: see the still)"}`,
         ...(k.said.trim() ? [`Said: ${quote(k.said)}`] : []),
         ...(k.typed?.trim() ? [`Typed: ${quote(k.typed)}`] : []),
       ];
