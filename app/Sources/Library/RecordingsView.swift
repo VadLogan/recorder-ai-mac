@@ -11,22 +11,38 @@ func latestIndex<T>(_ items: [T], atOrBefore t: Double, time: (T) -> Double) -> 
     return lo == 0 ? nil : lo - 1
 }
 
-/// Canvas 5.2.
+/// Canvas 5.2. 039: Recordings | Meetings above the list; each list shows only its kind.
 struct RecordingsView: View {
     let library: Library
     let agent: AgentMonitor
     @State private var selection: String?
 
+    private var showsMeetings: Bool { library.shownKind == .meeting }
+
     var body: some View {
         NavigationSplitView {
             // The footer sits below the list, not in a safe-area inset over it (B-022).
             VStack(spacing: 0) {
-                List(library.recordings, selection: $selection) {
-                    RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+                Picker("Show", selection: Binding(get: { library.shownKind }, set: { library.shownKind = $0 })) {
+                    Text("Recordings").tag(PackageKind.recording)
+                    Text("Meetings").tag(PackageKind.meeting)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                if showsMeetings {
+                    List(library.meetings, selection: $selection) {
+                        MeetingRow(meeting: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+                    }
+                } else {
+                    List(library.recordings, selection: $selection) {
+                        RecordingRow(recording: $0, read: agent.snapshot.lastRead(of: $0.id) != nil).tag($0.id)
+                    }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
+                    Text(showsMeetings
+                         ? "\(library.meetings.count) meetings · \(library.meetings.reduce(0) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file)))"
+                         : "\(library.recordings.count) recordings · \(library.totalBytes.formatted(.byteCount(style: .file)))")
                     Text("Kept until you delete them").font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,11 +50,17 @@ struct RecordingsView: View {
             }
             .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
-            if let recording = library.recordings.first(where: { $0.id == selection }) {
+            if showsMeetings, let meeting = library.meetings.first(where: { $0.id == selection }) {
+                MeetingDetail(meeting: meeting, library: library, agent: agent) { selection = nil }
+                    .id(meeting.id)
+            } else if !showsMeetings, let recording = library.recordings.first(where: { $0.id == selection }) {
                 RecordingDetail(recording: recording, library: library, agent: agent, isLatest: recording.id == library.ready.first?.id) {
                     selection = nil
                 }
                 .id(recording.id)
+            } else if showsMeetings {
+                ContentUnavailableView("No meeting selected", systemImage: "waveform",
+                                       description: Text("Meetings appear here after you stop one (Meeting in the capture bar)."))
             } else {
                 ContentUnavailableView("No recording selected", systemImage: "record.circle",
                                        description: Text("Recordings appear here after you stop one."))
@@ -51,11 +73,12 @@ struct RecordingsView: View {
             NSApp.activate()
         }
         .onChange(of: library.selectedID) { _, id in if let id { pick(id) } }
+        .onChange(of: library.shownKind) { pick(library.selectedID) }
     }
 
     /// Selects `id` if listed, else keeps the selection if listed, else the first row.
     private func pick(_ id: String?) {
-        let ids = library.recordings.map(\.id)
+        let ids = showsMeetings ? library.meetings.map(\.id) : library.recordings.map(\.id)
         selection = [id, selection].compactMap { $0 }.first(where: ids.contains) ?? ids.first
     }
 }
@@ -91,6 +114,35 @@ struct RecordingRow: View {
         if Calendar.current.isDateInToday(d) { return "Today, \(time)" }
         if Calendar.current.isDateInYesterday(d) { return "Yesterday, \(time)" }
         return d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+}
+
+/// 039: a meeting in the list: title, Read, date, length and what was shared, size.
+struct MeetingRow: View {
+    let meeting: MeetingEntry
+    let read: Bool
+
+    var body: some View {
+        let m = meeting.manifest
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(m.title, systemImage: "waveform").lineLimit(2)
+                if read { Spacer(minLength: 0); ReadBadge() }
+            }
+            HStack(spacing: 8) {
+                Text(RecordingRow.date(m.createdAt))
+                if m.status == .failed {
+                    Text("Failed").foregroundStyle(.red)
+                } else {
+                    Text(formatDuration(m.durationSec)).monospacedDigit()
+                    Text(m.capture.mode.title)
+                }
+                Spacer()
+                Text(meeting.sizeBytes.formatted(.byteCount(style: .file)))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
     }
 }
 
@@ -429,14 +481,179 @@ struct TranscriptList: View {
             Button { player.seek(s.start) } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(timeColor)
+                    // 039: a meeting's speaker before the text.
+                    if let speaker = s.speaker {
+                        Text(Speaker.name(speaker)).fontWeight(.semibold).foregroundStyle(Speaker.color(speaker))
+                            .frame(minWidth: 48, alignment: .leading)
+                    }
                     Text(s.text).multilineTextAlignment(.leading)
                 }
                 .padding(.vertical, 2).padding(.horizontal, 6)
                 .background(current ? highlight.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(formatDuration(s.start)), \(s.text)")
+            .accessibilityLabel("\(formatDuration(s.start)), \(s.speaker.map { Speaker.name($0) + ": " } ?? "")\(s.text)")
             .accessibilityHint("Plays the recording from here")
         }
+    }
+}
+
+/// A meeting's speakers (039): Me and Others in two colours that also differ in lightness, on light and dark backgrounds.
+enum Speaker {
+    /// "me" → "Me", "others" → "Others"; any other name as written.
+    static func name(_ speaker: String) -> String {
+        switch speaker {
+        case "me": "Me"
+        case "others": "Others"
+        default: speaker
+        }
+    }
+
+    static func color(_ speaker: String) -> Color {
+        speaker == "me" ? me : others
+    }
+
+    /// Light blue on dark, dark blue on light: the lighter (dark) or darker (light) of the two.
+    static let me = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(red: 0xA9 / 255, green: 0xD1 / 255, blue: 1, alpha: 1)
+        : NSColor(red: 0x12 / 255, green: 0x3F / 255, blue: 0x85 / 255, alpha: 1) })
+    static let others = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(red: 0xE0 / 255, green: 0x8A / 255, blue: 0x3C / 255, alpha: 1)
+        : NSColor(red: 0xA8 / 255, green: 0x5A / 255, blue: 0x12 / 255, alpha: 1) })
+}
+
+/// 039: a meeting in the Recordings window: player (or Audio only's bar), key frames, the transcript with speakers,
+/// and the `/recorder:meeting <id>` hand-off.
+private struct MeetingDetail: View {
+    let meeting: MeetingEntry
+    let library: Library
+    let agent: AgentMonitor
+    let deleted: () -> Void
+
+    @State private var transcript: [TranscriptSegment] = []
+    @State private var frames: [KeyFrame] = []
+    @State private var player = PlayerModel()
+    @State private var confirmDelete = false
+    @State private var error: String?
+
+    private var m: MeetingManifest { meeting.manifest }
+    private var audioOnly: Bool { m.capture.mode == .audioOnly }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text(m.title).font(.title2.weight(.semibold)).lineLimit(2)
+                    Spacer()
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.url]) }
+                    Button("Delete", role: .destructive) { confirmDelete = true }
+                }
+                Text(m.menuMeta).foregroundStyle(.secondary)
+                if m.status == .failed {
+                    Label("Processing failed, so this meeting has no key frames or transcript. Delete it and record again.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+                media
+                HStack(alignment: .top, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Transcript").font(.headline)
+                        if transcript.isEmpty {
+                            Text("No speech was transcribed.").foregroundStyle(.secondary)
+                        } else {
+                            TranscriptList(segments: transcript, player: player)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    handOff.frame(width: 300)
+                }
+            }
+            .padding(20)
+        }
+        .task {
+            transcript = (try? JSONDecoder().decode([TranscriptSegment].self,
+                                                    from: Data(contentsOf: meeting.url.appendingPathComponent("transcript.json")))) ?? []
+            frames = (try? JSONDecoder().decode([KeyFrame].self,
+                                                from: Data(contentsOf: meeting.url.appendingPathComponent("frames.json")))) ?? []
+            player.load(meeting.url.appendingPathComponent(audioOnly ? "audio.m4a" : "video.mp4"))
+        }
+        .onDisappear { player.unload() }
+        .confirmationDialog("Move “\(m.title)” to the Trash?", isPresented: $confirmDelete) {
+            Button("Move to Trash", role: .destructive) {
+                do { try library.trash(at: meeting.url); deleted() } catch { self.error = error.localizedDescription }
+            }
+        } message: {
+            Text("The meeting and its package for Claude Code go to the Trash. Empty the Trash to free the space.")
+        }
+    }
+
+    @ViewBuilder private var media: some View {
+        if audioOnly {
+            PlayerControls(player: player, duration: m.durationSec, clicks: [])
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
+                .environment(\.colorScheme, .dark)
+            Text(AfterRecordingView.audioOnlyFrames).foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                PlayerView(player: player.player)
+                    .aspectRatio(CGFloat(m.capture.frameSize?.width ?? 16) / CGFloat(max(m.capture.frameSize?.height ?? 10, 1)), contentMode: .fit)
+                    .frame(maxHeight: 480)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                ClickTimeline(player: player, duration: m.durationSec, clicks: [])
+                HStack {
+                    if !frames.isEmpty {
+                        let i = latestIndex(frames, atOrBefore: player.time + 0.05) { $0.t } ?? 0
+                        Text("Key frame \(i + 1) of \(frames.count) · \(formatDuration(frames[i].t))")
+                    }
+                    Spacer()
+                    Text("\(formatDuration(player.time)) / \(formatDuration(m.durationSec))").monospacedDigit()
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                if !frames.isEmpty {
+                    FrameStrip(frames: frames, folder: meeting.url, player: player, textColor: .secondary)
+                }
+            }
+        }
+    }
+
+    private var handOff: some View {
+        let state = agent.state
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Hand off to agent").font(.headline)
+                Spacer(minLength: 4)
+                AgentDotView(state: state)
+                Text(state.title).font(.caption.weight(.semibold))
+                    .foregroundStyle(state.color.map { Color(nsColor: $0) } ?? .secondary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            HStack {
+                Text(meeting.prompt).monospaced().textSelection(.enabled)
+                Spacer()
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(meeting.prompt, forType: .string)
+                }
+            }
+            .padding(10)
+            .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            Text("Run this in Claude Code: the agent reads the meeting and sorts out what was asked for.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let read = agent.snapshot.lastRead(of: m.id) {
+                Label {
+                    Text("Claude read this meeting at \(readTime(read.at)).")
+                } icon: {
+                    Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.semibold)
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .disabled(m.status != .ready)
     }
 }

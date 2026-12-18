@@ -45,12 +45,14 @@ final class CaptureController {
         if case .idle = state { true } else { false }
     }
 
-    func start() {
+    /// `kind` .meeting (Record next after a meeting, 039) opens the bar in Meeting with the last meeting's target.
+    func start(kind: CaptureKind = .video) {
         guard isIdle else { return }
         state = .picking
         // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
         let wasShowing = afterRecording?.hideForRecording() ?? false
         guard let model = AreaPicker.model() else { state = .idle; return }
+        model.kind = kind
         Task {
             guard let target = await AreaPicker.pick(model) else {
                 state = .idle
@@ -101,18 +103,18 @@ final class CaptureController {
         library.refresh()
     }
 
-    /// A meeting's key frames and Me / Others transcript (038). Runs off the main actor, so Record next works meanwhile.
-    /// The after-recording window for meetings is 039; until then the result is only logged.
+    /// A meeting's key frames and Me / Others transcript (038), shown in the after-recording window (039).
+    /// Runs off the main actor, so Record next works meanwhile.
     private func processMeeting(_ partial: URL) async {
+        let job = ProcessingJob(partial: partial)
+        showProcessing(job)
         let transcribe: MeetingProcessor.Transcribe = { [installer] media, settings in
             let folder = try await installer.ensure(settings.model)
             return try await Transcriber.transcribeTracks(media: media, modelFolder: folder, language: settings.language)
         }
-        do {
-            let final = try await MeetingProcessor.process(partial: partial, transcribe: transcribe)
-            log.info("Meeting ready: \(final.path, privacy: .public)")
-        } catch {
-            log.error("Meeting failed: \(partial.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        await job.run(meeting: transcribe)
+        if let error = job.error {
+            log.error("Meeting failed: \(partial.path, privacy: .public): \(error, privacy: .public)")
         }
         library.refresh()
     }
@@ -126,7 +128,7 @@ final class CaptureController {
         if let afterRecording { return afterRecording }
         let window = AfterRecordingWindow(
             library: library, agent: agent,
-            recordNext: { [weak self] in self?.start() },
+            recordNext: { [weak self] in self?.start(kind: $0) },
             showRecordings: { [weak self] in self?.showRecordings($0) })
         afterRecording = window
         return window

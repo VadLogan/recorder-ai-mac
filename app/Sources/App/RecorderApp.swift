@@ -69,7 +69,7 @@ private struct MenuBarLabel: View {
         }
         .onAppear {
             capture.showRecordings = { [openWindow] id in
-                library.selectedID = id
+                library.select(id, meetings: library.meetings.contains { $0.id == id })
                 openWindow(id: "recordings")
                 NSApp.activate()
             }
@@ -133,6 +133,16 @@ struct MenuContent: View {
         }
         Button("Show All Recordings…") { showRecordings(nil) }
         Divider()
+        // 039: hidden until there is a ready meeting.
+        let meetings = library.menuMeetings
+        if !meetings.isEmpty {
+            Text("Meetings")
+            ForEach(meetings) { meeting in
+                MeetingMenu(meeting: meeting, mark: agent.menuMark(meeting.id), open: { showRecordings(meeting.id, meetings: true) })
+            }
+            Button("Show All Meetings…") { showRecordings(nil, meetings: true) }
+            Divider()
+        }
         permissionsMenu
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
@@ -172,8 +182,8 @@ struct MenuContent: View {
         .onAppear { permissions.refresh() }
     }
 
-    private func showRecordings(_ id: String?) {
-        library.selectedID = id
+    private func showRecordings(_ id: String?, meetings: Bool = false) {
+        library.select(id, meetings: meetings)
         openWindow(id: "recordings")
         NSApp.activate()
     }
@@ -232,6 +242,32 @@ private struct MarksMenu: View {
     static func short(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
         return line.count > 60 ? line.prefix(59) + "…" : line
+    }
+}
+
+/// Design 039/01: a meeting's row (waveform, title, length, Read) and its submenu.
+private struct MeetingMenu: View {
+    let meeting: MeetingEntry
+    let mark: String
+    let open: () -> Void
+
+    var body: some View {
+        Menu {
+            Text(meeting.manifest.title)
+            Text(meeting.manifest.menuMeta)
+            Divider()
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(meeting.prompt, forType: .string)
+            } label: {
+                Text("Copy prompt")
+                Text(meeting.prompt)
+            }
+            Button("Open Meeting…", action: open)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.url]) }
+        } label: {
+            Label(meeting.menuTitle(mark: mark), systemImage: "waveform").labelStyle(.titleAndIcon)
+        }
     }
 }
 
