@@ -10,6 +10,8 @@ struct CaptureTarget {
     var windowIDs: [CGWindowID] = []
     /// Window mode: the app the window belongs to, for error messages (B-019).
     var appName: String?
+    /// A meeting's choices (037); nil for a Video recording.
+    var meeting: Meeting?
 
     /// What the recording HUD sits next to: the area or the recorded window (B-020, B-021). Nil = This screen, or no window.
     var barAnchor: CGRect? {
@@ -79,6 +81,13 @@ enum AreaPicker {
             guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
             MainActor.assumeIsolated { model.appActivated(pid: pid) }
         }
+        // M and V switch Meeting and Video (037); not while typing in the W / H fields.
+        let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard modifiers.isEmpty, !(NSApp.keyWindow?.firstResponder is NSText),
+                  let chars = event.charactersIgnoringModifiers else { return event }
+            return MainActor.assumeIsolated { model.key(chars) } ? nil : event
+        }
 
         return await withCheckedContinuation { continuation in
             let panel = KeyPanel(frame: NSScreen.with(displayID: model.displayID)?.frame ?? .zero, level: .screenSaver)
@@ -89,6 +98,7 @@ enum AreaPicker {
                 guard !finished else { return }
                 finished = true
                 center.removeObserver(observer)
+                if let keys { NSEvent.removeMonitor(keys) }
                 if outcome != nil { model.save() }
                 panel.orderOut(nil)
                 continuation.resume(returning: outcome)
@@ -109,6 +119,19 @@ final class PickerModel {
     var mode: Manifest.Capture.Mode {
         didSet { if mode == .window && oldValue != .window { refit() } }
     }
+    /// Video or Meeting (037). Video every time the bar opens.
+    var kind = CaptureKind.video {
+        didSet { if kind != oldValue { kindChanged() } }
+    }
+    /// Meeting's Audio only: no picture, `mode` stays as it was underneath.
+    var audioOnly = false
+    /// Whose sound is Others; nil = all apps.
+    var others: OthersApp?
+    /// The Others pop-up's apps, read when Meeting is picked.
+    private(set) var othersApps: [OthersMenu.Entry] = []
+    /// Video's mode while Meeting is picked, restored on the way back.
+    @ObservationIgnored private var videoMode: Manifest.Capture.Mode?
+    @ObservationIgnored private let defaults: UserDefaults
     var rect: CGRect
     var hover: Picked?
     var picked: Picked?
@@ -118,12 +141,16 @@ final class PickerModel {
 
     typealias Picked = (ids: [CGWindowID], pid: pid_t, rect: CGRect)
 
-    init(screen: NSScreen, focusPID: pid_t? = nil) {
+    convenience init(screen: NSScreen, focusPID: pid_t? = nil, defaults: UserDefaults = .standard) {
+        self.init(size: screen.frame.size, displayID: screen.displayID, focusPID: focusPID, defaults: defaults)
+    }
+
+    init(size: CGSize, displayID: CGDirectDisplayID, focusPID: pid_t? = nil, defaults: UserDefaults = .standard) {
         self.focusPID = focusPID
-        bounds = CGRect(origin: .zero, size: screen.frame.size)
-        displayID = screen.displayID
-        displayOrigin = CGDisplayBounds(screen.displayID).origin
-        let defaults = UserDefaults.standard
+        self.defaults = defaults
+        bounds = CGRect(origin: .zero, size: size)
+        self.displayID = displayID
+        displayOrigin = CGDisplayBounds(displayID).origin
         mode = defaults.string(forKey: "captureMode").flatMap(Manifest.Capture.Mode.init) ?? .area
         if let saved = defaults.string(forKey: "captureRect") {
             rect = AreaGeometry.clamp(NSRectFromString(saved), within: bounds)
@@ -131,6 +158,49 @@ final class PickerModel {
             rect = AreaGeometry.centred(AreaGeometry.defaultSize, in: bounds)
         }
         if mode == .window { refit() }
+    }
+
+    /// Meeting brings back its last target and Others app (if it is running); Video gets its mode back.
+    private func kindChanged() {
+        if kind == .meeting {
+            videoMode = mode
+            othersApps = OthersMenu.current()
+            others = OthersMenu.remembered(defaults.string(forKey: Self.meetingOthersKey), in: othersApps)
+            if let saved = defaults.string(forKey: Self.meetingTargetKey).flatMap(MeetingManifest.Capture.Mode.init) { choice = saved }
+        } else {
+            audioOnly = false
+            if let videoMode { mode = videoMode }
+        }
+    }
+
+    static let meetingTargetKey = "meetingTarget"
+    static let meetingOthersKey = "meetingOthers"
+
+    /// The target control's segment: Audio only (Meeting only) or a mode.
+    var choice: MeetingManifest.Capture.Mode {
+        get { audioOnly ? .audioOnly : MeetingManifest.Capture.Mode(rawValue: mode.rawValue) ?? .area }
+        set {
+            audioOnly = kind == .meeting && newValue == .audioOnly
+            if let m = Manifest.Capture.Mode(rawValue: newValue.rawValue) { mode = m }
+        }
+    }
+
+    /// The target control's segments: Audio only is never offered in Video.
+    var choices: [MeetingManifest.Capture.Mode] {
+        (kind == .meeting ? [.audioOnly] : []) + [.screen, .window, .area]
+    }
+
+    /// What the screen shows as picked: nil with Audio only.
+    var shown: Manifest.Capture.Mode? { audioOnly ? nil : mode }
+
+    /// M: Meeting, V: Video. True when the key was used.
+    func key(_ chars: String) -> Bool {
+        switch chars.lowercased() {
+        case "m": kind = .meeting
+        case "v": kind = .video
+        default: return false
+        }
+        return true
     }
 
     /// Fits the frame to the focused app's frontmost window (B-019).
@@ -172,9 +242,15 @@ final class PickerModel {
     }
 
     /// The last mode and area are reused next time.
+    /// Meeting keeps its own last target and Others app, so Video's mode stays as Video left it.
     func save() {
-        UserDefaults.standard.set(mode.rawValue, forKey: "captureMode")
-        UserDefaults.standard.set(NSStringFromRect(rect), forKey: "captureRect")
+        if kind == .meeting {
+            defaults.set(choice.rawValue, forKey: Self.meetingTargetKey)
+            defaults.set(others?.bundleID, forKey: Self.meetingOthersKey)
+        } else {
+            defaults.set(mode.rawValue, forKey: "captureMode")
+        }
+        defaults.set(NSStringFromRect(rect), forKey: "captureRect")
     }
 
     /// The rect that will be recorded in the current mode, if any.
@@ -187,10 +263,27 @@ final class PickerModel {
     }
 
     var target: CaptureTarget? {
+        let meeting = kind == .meeting ? CaptureTarget.Meeting(audioOnly: audioOnly, others: others) : nil
+        if audioOnly { return CaptureTarget(mode: .screen, displayID: displayID, rect: bounds, meeting: meeting) }
         guard let selection else { return nil }
-        guard mode == .window else { return CaptureTarget(mode: mode, displayID: displayID, rect: selection) }
+        guard mode == .window else { return CaptureTarget(mode: mode, displayID: displayID, rect: selection, meeting: meeting) }
         return CaptureTarget(mode: mode, displayID: displayID, rect: selection, windowIDs: picked?.ids ?? [],
-                             appName: app?.localizedName)
+                             appName: app?.localizedName, meeting: meeting)
+    }
+
+    /// Above the bar in Meeting (037): what is shared and "mic and <Others>". Nil in Video, or with no window picked.
+    var meetingLabel: String? {
+        guard kind == .meeting else { return nil }
+        let sources = MeetingText.sources(others)
+        if audioOnly { return "Audio only · \(sources)" }
+        guard let selection else { return nil }
+        let size = "\(Int(selection.width)) × \(Int(selection.height))"
+        let name = switch mode {
+        case .window: app?.localizedName ?? mode.title
+        case .screen: NSScreen.with(displayID: displayID)?.localizedName ?? mode.title
+        case .area: mode.title
+        }
+        return "\(name) · \(size) · \(sources)"
     }
 
     private var displayRect: CGRect { CGRect(origin: displayOrigin, size: bounds.size) }
@@ -281,9 +374,9 @@ struct PickerView: View {
     /// Area mode: the bar hugs the area and can't be dragged (B-020). App window: it hugs the picked window until
     /// dragged, and the drag isn't saved (B-021). This screen, or no window: dragged or saved spot.
     private var barPosition: CGPoint {
-        if model.mode == .area { return AreaGeometry.barCenter(size: barSize, around: model.rect, within: model.bounds) }
+        if model.shown == .area { return AreaGeometry.barCenter(size: barSize, around: model.rect, within: model.bounds) }
         if let barCenter { return barCenter }
-        if model.mode == .window, let w = model.picked?.rect {
+        if model.shown == .window, let w = model.picked?.rect {
             return AreaGeometry.barCenter(size: barSize, around: w, within: model.bounds, gap: AreaGeometry.windowBarGap)
         }
         return (savedBar.isEmpty ? CGPoint(x: model.bounds.midX, y: model.bounds.maxY - 64)
@@ -300,13 +393,13 @@ struct PickerView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             dim
-            if model.mode == .window { windowLayer }
-            if model.mode == .area { areaFrame }
+            if model.shown == .window { windowLayer }
+            if model.shown == .area { areaFrame }
             // Which app's window is picked (or why none is), just above the bar so it moves with it (B-019).
             captureBar
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
                 .overlay(alignment: .top) {
-                    if model.mode == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
+                    if model.kind == .meeting || model.shown == .window { windowStatus.frame(height: 0, alignment: .bottom).offset(y: -12) }
                 }
                 .position(barPosition)
         }
@@ -315,18 +408,19 @@ struct PickerView: View {
         .onChange(of: model.picked?.ids) { barCenter = nil }
         .onChange(of: model.picked?.rect) { barCenter = nil }
         .onChange(of: model.mode) { barCenter = nil }
+        .onChange(of: model.audioOnly) { barCenter = nil }
         .coordinateSpace(.named("picker"))
         .environment(\.colorScheme, .dark)
     }
 
     /// Everything outside the selection is dimmed and not recorded.
     private var dim: some View {
-        let hole = model.mode == .window ? (model.picked ?? model.hover)?.rect : model.selection
+        let hole = model.audioOnly ? nil : model.mode == .window ? (model.picked ?? model.hover)?.rect : model.selection
         return Path { p in
             p.addRect(model.bounds)
             if let hole { p.addRect(hole) }
         }
-        .fill(.black.opacity(model.mode == .screen ? 0.15 : 0.5), style: FillStyle(eoFill: true))
+        .fill(.black.opacity(model.shown == .screen ? 0.15 : 0.5), style: FillStyle(eoFill: true))
         .allowsHitTesting(false)
     }
 
@@ -428,12 +522,15 @@ struct PickerView: View {
     }
 
     /// "[icon] Google Chrome · 1728 × 1084" for the picked window, else the no-window message.
+    /// Meeting (037): every target, with "· mic and <Others>".
     private var windowStatus: some View {
         HStack(spacing: 8) {
-            if let w = model.picked {
+            if model.shown == .window, let w = model.picked {
                 let app = NSRunningApplication(processIdentifier: w.pid)
                 if let icon = app?.icon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
-                Text(verbatim: "\(app?.localizedName ?? "App window") · \(Int(w.rect.width)) × \(Int(w.rect.height))").monospacedDigit()
+                Text(verbatim: model.meetingLabel ?? "\(app?.localizedName ?? "App window") · \(Int(w.rect.width)) × \(Int(w.rect.height))").monospacedDigit()
+            } else if let label = model.meetingLabel {
+                Text(verbatim: label).monospacedDigit()
             } else {
                 Text(PickerModel.noWindowMessage(appName: model.app?.localizedName)).multilineTextAlignment(.center)
             }
@@ -451,7 +548,7 @@ struct PickerView: View {
         // Light bar on the dark dim: the dark one vanished against a dark Dock.
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.965).opacity(0.97))
             .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
-            .pointerStyle(model.mode == .area ? nil : barDragStart == nil ? .grabIdle : .grabActive)
+            .pointerStyle(model.shown == .area ? nil : barDragStart == nil ? .grabIdle : .grabActive)
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("picker"))
                 .onChanged { v in
                     let start = barDragStart ?? barPosition
@@ -460,35 +557,51 @@ struct PickerView: View {
                 }
                 .onEnded { _ in
                     barDragStart = nil
-                    if model.mode == .screen, let barCenter { savedBar = NSStringFromPoint(barCenter) }
-                }, including: model.mode == .area ? .subviews : .all))
+                    if model.shown == .screen, let barCenter { savedBar = NSStringFromPoint(barCenter) }
+                }, including: model.shown == .area ? .subviews : .all))
         .environment(\.colorScheme, .light)
         .fixedSize()
     }
 
-    /// The 004 bar (with B-018–B-021), unchanged.
+    /// The 004 bar (with B-018–B-021), with the Video | Meeting switch in front (037). Meeting adds Audio only,
+    /// the Others pop-up and its own token figure, and drops the long summaries.
     @ViewBuilder private var videoControls: some View {
         let size = model.selection?.size ?? model.bounds.size
         HStack(spacing: 14) {
-            Picker("What to record", selection: $model.mode) {
-                ForEach([Manifest.Capture.Mode.screen, .window, .area], id: \.self) { Text($0.title).tag($0) }
+            Picker("Video or Meeting", selection: $model.kind) {
+                ForEach(CaptureKind.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help("Video: your screen and voice for one task. Meeting: a call, your voice and the others’ (M / V)")
+
+            Picker("What to record", selection: $model.choice) {
+                ForEach(model.choices, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
 
-            if model.mode == .area {
+            if model.kind == .meeting {
+                othersMenu
+            }
+
+            if model.shown == .area {
                 HStack(spacing: 6) {
                     sizeField("W", \.width)
                     sizeField("H", \.height)
                 }
-            } else if let summary = model.mode.summary {
+            } else if model.kind == .video, let summary = model.mode.summary {
                 Text(summary).font(.callout).foregroundStyle(.secondary)
                     .frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: size))) tokens / min").fontWeight(.semibold).monospacedDigit()
-                Text("this screen ≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: model.bounds.size)))")
-                    .font(.caption).foregroundStyle(.secondary)
+            if model.kind == .meeting {
+                Text("≈ \(TokenEstimator.meetingPerMinuteText) tokens / min").fontWeight(.semibold).monospacedDigit()
+                    .help("The transcript, plus a frame at each scene change once recorded")
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: size))) tokens / min").fontWeight(.semibold).monospacedDigit()
+                    Text("this screen ≈ \(TokenEstimator.format(TokenEstimator.perMinute(area: model.bounds.size)))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Button("Cancel") { model.finish(nil) }.keyboardShortcut(.cancelAction)
@@ -502,6 +615,13 @@ struct PickerView: View {
         }
     }
 
+    /// Whose sound is Others (037): All apps, then the running apps with a window, playing ones first.
+    private var othersMenu: some View {
+        OthersPopUp(entries: model.othersApps, selected: $model.others)
+            .fixedSize()
+            .help("Whose sound is the Others voice: every app's, or one app's (a call, a browser playing a video)")
+    }
+
     /// Exact size in points, e.g. 390 × 844 for a phone viewport.
     private func sizeField(_ label: String, _ key: WritableKeyPath<CGSize, CGFloat>) -> some View {
         LabeledContent(label) {
@@ -513,6 +633,56 @@ struct PickerView: View {
                     model.rect = AreaGeometry.clamp(CGRect(origin: model.rect.origin, size: size), within: model.bounds)
                 }), format: .number)
             .labelsHidden().frame(width: 56).multilineTextAlignment(.center)
+        }
+    }
+}
+
+/// The Others pop-up button (037): a native pull-down, so each app has its icon, a check and a "playing" line.
+struct OthersPopUp: NSViewRepresentable {
+    let entries: [OthersMenu.Entry]
+    @Binding var selected: OthersApp?
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.picked(_:))
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.select = { selected = $0 }
+        let menu = NSMenu()
+        // A pull-down shows its first item as the button's title.
+        menu.addItem(withTitle: "Others: \(selected?.name ?? "All apps")", action: nil, keyEquivalent: "")
+        let all = menu.addItem(withTitle: "All apps", action: nil, keyEquivalent: "")
+        all.state = selected == nil ? .on : .off
+        menu.addItem(.separator())
+        for entry in entries {
+            let item = menu.addItem(withTitle: entry.app.name, action: nil, keyEquivalent: "")
+            item.representedObject = entry.app.bundleID
+            item.state = selected == entry.app ? .on : .off
+            if entry.playing == true { item.subtitle = "playing" }
+            if let icon = NSRunningApplication(processIdentifier: entry.pid)?.icon?.copy() as? NSImage {
+                icon.size = NSSize(width: 16, height: 16)
+                item.image = icon
+                // macOS 27 hides menu images unless asked; the icon tells apps with similar names apart.
+                if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
+            }
+        }
+        button.menu = menu
+        context.coordinator.entries = entries
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator: NSObject {
+        var entries: [OthersMenu.Entry] = []
+        var select: (OthersApp?) -> Void = { _ in }
+
+        @objc func picked(_ button: NSPopUpButton) {
+            guard let item = button.selectedItem, button.indexOfSelectedItem > 0 else { return }
+            let id = item.representedObject as? String
+            select(id.flatMap { id in entries.first { $0.app.bundleID == id }?.app })
         }
     }
 }

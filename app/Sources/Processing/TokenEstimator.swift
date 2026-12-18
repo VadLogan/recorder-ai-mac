@@ -25,6 +25,18 @@ enum TokenEstimator {
 
     static func perMinute(area: CGSize) -> Double { 6 * frameTokens(area) + 200 }
 
+    /// A meeting (037) costs its transcript plus a frame at each scene change; the bar shows the transcript alone.
+    static let meetingPerMinute: Double = 200
+
+    /// "0.2k": the bar's per-minute figure in a meeting.
+    static var meetingPerMinuteText: String { String(format: "%.1fk", meetingPerMinute / 1000) }
+
+    /// Live projection for a meeting: the transcript, plus the first frame when something is shared (`area` nil: Audio only).
+    /// Scene frames can't be predicted; the final estimate counts the real ones.
+    static func meetingProjected(seconds t: Double, area: CGSize?) -> Double {
+        (area.map(frameTokens) ?? 0) + meetingPerMinute * t / 60
+    }
+
     /// "3.4k", or the plain number below 1000.
     static func format(_ tokens: Double) -> String {
         tokens >= 1000 ? String(format: "%.1fk", tokens / 1000) : String(Int(tokens))

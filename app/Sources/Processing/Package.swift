@@ -36,7 +36,48 @@ struct Manifest: Codable, Equatable, Sendable {
     var tokenEstimate: Int
 }
 
-struct TranscriptSegment: Codable, Equatable, Sendable { var start, end: Double; var text: String }
+/// Manifest of a meeting (036): a recording's manifest plus `audio`. `capture.mode` `none` (Audio only) has no `rect`
+/// or `frameSize`, and `counts.frames` is 0. Has no clicks, cursor or marks.
+struct MeetingManifest: Codable, Equatable, Sendable {
+    struct Capture: Codable, Equatable, Sendable {
+        enum Mode: String, Codable, Sendable { case audioOnly = "none", screen, window, area }
+        var mode: Mode
+        var rect: Manifest.Capture.Rect?
+        var displayScale: Double
+        var frameSize: Manifest.Capture.Size?
+    }
+
+    /// Microphone is Me, system audio is Others.
+    struct Audio: Codable, Equatable, Sendable {
+        struct App: Codable, Equatable, Sendable { var name, bundleId: String }
+        var microphone, system: Bool
+        /// The one app whose sound is Others; nil means every app's sound.
+        var systemApp: App?
+    }
+
+    var schemaVersion: Int
+    var kind = PackageKind.meeting
+    var id: String
+    var title: String
+    var createdAt: Date
+    var durationSec: Double
+    var status: Manifest.Status
+    var capture: Capture
+    var transcription: Manifest.Transcription
+    var audio: Audio
+    var counts: Manifest.Counts
+    var tokenEstimate: Int
+
+    /// Throws `.notA(.meeting)` for a recording or a guide.
+    static func load(from dir: URL) throws -> MeetingManifest { try loadManifest(dir, kind: .meeting) }
+}
+
+struct TranscriptSegment: Codable, Equatable, Sendable {
+    var start, end: Double
+    var text: String
+    /// Meetings: `"me"` (microphone) or `"others"` (system audio) for now; any string, so names can come later.
+    var speaker: String? = nil
+}
 
 struct Click: Codable, Equatable, Sendable {
     enum Button: String, Codable, Sendable { case left, right, other }
@@ -97,14 +138,14 @@ struct RecordingPackage: Equatable, Sendable {
     }
 }
 
-/// `manifest.kind`. Missing means recording. The app writes only recordings now (031); `guide` stays so old guide
+/// `manifest.kind`. Missing means recording. The app no longer writes guides (031); `guide` stays so old guide
 /// packages on disk are recognised and skipped, never parsed as recordings.
-enum PackageKind: String, Codable, Sendable { case recording, guide }
+enum PackageKind: String, Codable, Sendable { case recording, guide, meeting }
 
 private struct ManifestHeader: Decodable { var schemaVersion: Int; var kind: PackageKind? }
 
 /// Reads `manifest.json` as `T` after checking the version and kind first: a newer major may have
-/// changed any field, and a guide is never parsed as a recording (or the other way round).
+/// changed any field, and no kind is ever parsed as another.
 private func loadManifest<T: Decodable>(_ dir: URL, kind: PackageKind) throws -> T {
     let header: ManifestHeader = try readJSON(dir, "manifest")
     guard header.schemaVersion <= Manifest.currentSchemaVersion else {

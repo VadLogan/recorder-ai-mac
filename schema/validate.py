@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a package folder (recording, with or without marks, or guide) against package-v1.schema.json.
+"""Check a package folder (recording, with or without marks, guide or meeting) against package-v1.schema.json.
 
 Usage: python3 schema/validate.py <package-dir> [<package-dir> ...]
 Needs: pip install jsonschema
@@ -22,16 +22,17 @@ def validate(doc, schema=SCHEMA) -> list[str]:
 def check(pkg: Path) -> list[str]:
     try:
         manifest = json.loads((pkg / "manifest.json").read_text())
-        guide = isinstance(manifest, dict) and manifest.get("kind") == "guide"
-        optional = [n for n in (["progress"] if guide else ["marks", "progress"]) if (pkg / f"{n}.json").exists()]
-        names = (["guide"] if guide else RECORDING_FILES) + optional
+        kind = manifest.get("kind", "recording") if isinstance(manifest, dict) else None
+        guide, meeting = kind == "guide", kind == "meeting"
+        optional = [n for n in (["progress"] if guide else ["frames"] if meeting else ["marks", "progress"]) if (pkg / f"{n}.json").exists()]
+        names = (["guide"] if guide else ["transcript"] if meeting else RECORDING_FILES) + optional
         doc = {"manifest": manifest, **{name: json.loads((pkg / f"{name}.json").read_text()) for name in names}}
     except (OSError, ValueError) as e:
         return [str(e)]
     errors = validate(doc)
     if errors:
         return errors
-    return check_guide(pkg, doc) if guide else check_recording(pkg, doc)
+    return check_guide(pkg, doc) if guide else check_meeting(pkg, doc) if meeting else check_recording(pkg, doc)
 
 
 def check_recording(pkg: Path, doc) -> list[str]:
@@ -56,6 +57,31 @@ def check_recording(pkg: Path, doc) -> list[str]:
     if max(size["width"], size["height"]) > 1280:
         errors.append("frameSize long side is over 1280")
     return errors + check_marks(pkg, marks, doc)
+
+
+def check_meeting(pkg: Path, doc) -> list[str]:
+    m = doc["manifest"]
+    shared = m["capture"]["mode"] != "none"
+    errors = [f"{name} must not be in a meeting" for name in ["clicks.json", "cursor.json", "marks.json", "guide.json", "progress.json"]
+              if (pkg / name).exists()]
+    media, other = ("video.mp4", "audio.m4a") if shared else ("audio.m4a", "video.mp4")
+    if not (pkg / media).is_file():
+        errors.append(f"{media} is missing")
+    if (pkg / other).exists():
+        errors.append(f"{other} must not be in a meeting with capture.mode {m['capture']['mode']}")
+    if not shared and (pkg / "frames").exists():
+        errors.append("frames must not be in an Audio only meeting")
+    frames = doc.get("frames", [])
+    errors += [f"{f['file']} is missing" for f in frames if not (pkg / f["file"]).is_file()]
+    errors += [f"{f['file']}: reason is {f['reason']}, a meeting has interval (first frame only) or scene"
+               for i, f in enumerate(frames) if f["reason"] not in (["interval", "scene"] if i == 0 else ["scene"])]
+    words = sum(len(s["text"].split()) for s in doc["transcript"])
+    for key, actual in [("frames", len(frames)), ("clicks", 0), ("words", words)]:
+        if m["counts"][key] != actual:
+            errors.append(f"counts.{key} is {m['counts'][key]}, package has {actual}")
+    if shared and max(m["capture"]["frameSize"].values()) > 1280:
+        errors.append("frameSize long side is over 1280")
+    return errors
 
 
 def check_guide(pkg: Path, doc) -> list[str]:

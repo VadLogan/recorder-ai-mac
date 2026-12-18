@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/VadLogan/recorder-ai/schema/package-v1.schema.json",
   "title": "Recorder package v1",
-  "description": "One package folder <id>/ of one of two kinds, set by manifest.kind (missing means recording). A recording has manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4, and optionally marks.json with stills/<n>.jpg, strokes/<n>.json for drawings and progress.json. A guide (older packages; the app no longer writes them) has manifest.json, guide.json, stills/<n>.jpg, strokes/<n>.json for drawings and optionally progress.json, and no video, clicks, cursor or frames. This schema describes the JSON files as one object keyed by file name without .json; each strokes file is checked against $defs/strokes on its own. Readers ignore unknown fields. Times are seconds from the start. Coordinates are points relative to the top-left of the capture area (recording) or the target (guide).",
+  "description": "One package folder <id>/ of one of three kinds, set by manifest.kind (missing means recording). A recording has manifest.json, transcript.json, clicks.json, cursor.json, frames.json, frames/NNNN.jpg and video.mp4, and optionally marks.json with stills/<n>.jpg, strokes/<n>.json for drawings and progress.json. A guide (older packages; the app no longer writes them) has manifest.json, guide.json, stills/<n>.jpg, strokes/<n>.json for drawings and optionally progress.json, and no video, clicks, cursor or frames. A meeting (024) has manifest.json, transcript.json (segments may carry speaker) and either video.mp4 with frames.json and frames/NNNN.jpg (something was shared) or audio.m4a (capture.mode none, Audio only), and no clicks, cursor or marks. This schema describes the JSON files as one object keyed by file name without .json; each strokes file is checked against $defs/strokes on its own. Readers ignore unknown fields. Times are seconds from the start. Coordinates are points relative to the top-left of the capture area (recording) or the target (guide).",
   "type": "object",
   "required": ["manifest"],
   "properties": {
@@ -21,8 +21,18 @@
     "properties": { "manifest": { "$ref": "#/$defs/guideManifest" }, "transcript": false, "clicks": false, "cursor": false, "frames": false, "marks": false }
   },
   "else": {
-    "required": ["transcript", "clicks", "cursor", "frames"],
-    "properties": { "manifest": { "$ref": "#/$defs/manifest" }, "guide": false }
+    "if": { "properties": { "manifest": { "required": ["kind"], "properties": { "kind": { "const": "meeting" } } } } },
+    "then": {
+      "required": ["transcript"],
+      "properties": { "manifest": { "$ref": "#/$defs/meetingManifest" }, "clicks": false, "cursor": false, "marks": false, "guide": false, "progress": false },
+      "if": { "properties": { "manifest": { "properties": { "capture": { "properties": { "mode": { "const": "none" } } } } } } },
+      "then": { "properties": { "frames": false } },
+      "else": { "required": ["frames"] }
+    },
+    "else": {
+      "required": ["transcript", "clicks", "cursor", "frames"],
+      "properties": { "manifest": { "$ref": "#/$defs/manifest" }, "guide": false }
+    }
   },
   "$defs": {
     "seconds": { "type": "number", "minimum": 0 },
@@ -96,13 +106,62 @@
         "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames and mark stills of width*height/750 plus transcript characters/4." }
       }
     },
+    "meetingManifest": {
+      "type": "object",
+      "description": "Manifest of a meeting (024): a recording's manifest plus audio. capture.mode none (Audio only) has no rect and no frameSize, and counts.frames is 0. Read kind first: a meeting is never read as a recording.",
+      "required": ["schemaVersion", "kind", "id", "title", "createdAt", "durationSec", "status", "capture", "transcription", "audio", "counts", "tokenEstimate"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "kind": { "const": "meeting" },
+        "id": { "$ref": "#/$defs/ulid" },
+        "title": { "type": "string", "minLength": 1, "description": "First transcript phrase cut to 60 characters, renamable." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "durationSec": { "$ref": "#/$defs/seconds" },
+        "status": { "enum": ["processing", "ready", "failed"] },
+        "capture": {
+          "type": "object",
+          "required": ["mode", "displayScale"],
+          "properties": {
+            "mode": { "enum": ["none", "screen", "window", "area"], "description": "What was shared; none is Audio only." },
+            "rect": { "$ref": "#/$defs/manifest/properties/capture/properties/rect" },
+            "displayScale": { "type": "number", "exclusiveMinimum": 0 },
+            "frameSize": { "$ref": "#/$defs/size", "description": "Pixel size of the key frames (long side at most 1280)." }
+          },
+          "if": { "properties": { "mode": { "const": "none" } } },
+          "then": { "properties": { "rect": false, "frameSize": false } },
+          "else": { "required": ["rect", "frameSize"] }
+        },
+        "transcription": { "$ref": "#/$defs/manifest/properties/transcription" },
+        "audio": {
+          "type": "object",
+          "description": "The tracks recorded: microphone is Me, system audio is Others.",
+          "required": ["microphone", "system"],
+          "properties": {
+            "microphone": { "type": "boolean" },
+            "system": { "type": "boolean" },
+            "systemApp": {
+              "type": "object",
+              "description": "The one app whose sound is Others. Missing means every app's sound.",
+              "required": ["name", "bundleId"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "bundleId": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "counts": { "$ref": "#/$defs/manifest/properties/counts", "description": "As a recording's; clicks is 0 and marks missing." },
+        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." }
+      }
+    },
     "segment": {
       "type": "object",
       "required": ["start", "end", "text"],
       "properties": {
         "start": { "$ref": "#/$defs/seconds" },
         "end": { "$ref": "#/$defs/seconds" },
-        "text": { "type": "string" }
+        "text": { "type": "string" },
+        "speaker": { "type": "string", "description": "Meetings: who spoke, \"me\" (microphone) or \"others\" (system audio) for now. Readers accept any string, so names can come later." }
       }
     },
     "click": {

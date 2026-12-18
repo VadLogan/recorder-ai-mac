@@ -100,6 +100,59 @@ final class PackageTests: XCTestCase {
         XCTAssertTrue(Library.scan(guideFixture.deletingLastPathComponent()).allSatisfy { $0.manifest.id != "01JEB7A3K5M2P8R4T6V9W1X3YZ" })
     }
 
+    // MARK: Meetings (036)
+
+    var meetingFixture: URL { fixture.deletingLastPathComponent().appendingPathComponent("sample-meeting") }
+
+    /// A copy of the meeting fixture with its manifest edited as JSON.
+    func meetingCopy(_ edit: (inout [String: Any]) -> Void) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: meetingFixture, to: dir)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("manifest.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        edit(&json)
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        return dir
+    }
+
+    func testLoadsMeetingManifestWithOneApp() throws {
+        let m = try MeetingManifest.load(from: meetingFixture)
+        XCTAssertEqual(m.kind, .meeting)
+        XCTAssertEqual(m.capture.mode, .window)
+        XCTAssertEqual(m.capture.frameSize, Manifest.Capture.Size(width: 760, height: 560))
+        XCTAssertEqual(m.audio, .init(microphone: true, system: true, systemApp: .init(name: "Zoom", bundleId: "us.zoom.xos")))
+        XCTAssertEqual(m.counts.clicks, 0)
+        let data = try Data(contentsOf: meetingFixture.appendingPathComponent("transcript.json"))
+        let speakers = try JSONDecoder().decode([TranscriptSegment].self, from: data).map(\.speaker)
+        XCTAssertEqual(Set(speakers), ["me", "others"])
+    }
+
+    func testMeetingWithoutSystemAppAndAudioOnly() throws {
+        let dir = try meetingCopy { json in
+            var audio = json["audio"] as! [String: Any]
+            audio["systemApp"] = nil
+            json["audio"] = audio
+            json["capture"] = ["mode": "none", "displayScale": 2]
+        }
+        let m = try MeetingManifest.load(from: dir)
+        XCTAssertNil(m.audio.systemApp)
+        XCTAssertEqual(m.capture.mode, .audioOnly)
+        XCTAssertNil(m.capture.rect)
+        XCTAssertNil(m.capture.frameSize)
+    }
+
+    func testKindsAreNeverReadAsEachOther() throws {
+        XCTAssertThrowsError(try Manifest.load(from: meetingFixture)) { error in
+            XCTAssertEqual(error as? RecordingPackage.LoadError, .notA(.recording))
+        }
+        XCTAssertThrowsError(try MeetingManifest.load(from: fixture)) { error in
+            XCTAssertEqual(error as? RecordingPackage.LoadError, .notA(.meeting))
+        }
+        XCTAssertNil(try RecordingPackage.load(from: fixture).transcript.first?.speaker)
+        XCTAssertTrue(Library.scan(fixture.deletingLastPathComponent()).allSatisfy { $0.manifest.id != "01JEMX7Q2B4C6D8E9F0G1H2J3K" })
+    }
+
     func testMissingProgressMeansNothingDone() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.copyItem(at: fixture, to: dir)

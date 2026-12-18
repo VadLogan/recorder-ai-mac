@@ -1,4 +1,4 @@
-// Reader for package format v1 (recordings; guides are old packages that are only told apart). Hand-written against schema/package-v1.schema.json.
+// Reader for package format v1 (recordings and meetings; guides are old packages that are only told apart). Hand-written against schema/package-v1.schema.json.
 // Zod strips unknown fields, so packages from newer minor versions still load.
 import { existsSync } from "node:fs";
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -36,7 +36,22 @@ export const Manifest = z.object({
   tokenEstimate: z.number().int().min(0),
 });
 
-export const Segment = z.object({ start: seconds, end: seconds, text: z.string() });
+/** Manifest of a meeting (036): a recording's plus `audio`; `capture.mode` `none` (Audio only) has no `rect` or `frameSize`. */
+export const MeetingManifest = Manifest.extend({
+  kind: z.literal("meeting"),
+  capture: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("none"), displayScale: z.number().positive() }),
+    Manifest.shape.capture.extend({ mode: z.enum(["screen", "window", "area"]) }),
+  ]),
+  audio: z.object({
+    microphone: z.boolean(),
+    system: z.boolean(),
+    systemApp: z.object({ name: z.string().min(1), bundleId: z.string().min(1) }).optional(),
+  }),
+});
+
+/** `speaker` is set in meetings: "me" or "others" for now, any string later. */
+export const Segment = z.object({ start: seconds, end: seconds, text: z.string(), speaker: z.string().optional() });
 export const Click = z.object({ t: seconds, x: z.number().min(0), y: z.number().min(0), button: z.enum(["left", "right", "other"]) });
 export const CursorSample = z.object({ t: seconds, x: z.number(), y: z.number() });
 export const Frame = z.object({ file: z.string().regex(/^frames\/[0-9]{4}\.jpg$/), t: seconds, reason: z.enum(["interval", "click", "scene"]) });
@@ -62,6 +77,7 @@ const ProgressEntry = z.object({ done: z.boolean(), by: z.enum(["claude", "user"
 export const Progress = z.object({ marks: z.record(z.string().regex(/^[1-9][0-9]*$/), ProgressEntry) });
 
 export type Manifest = z.infer<typeof Manifest>;
+export type MeetingManifest = z.infer<typeof MeetingManifest>;
 export type Mark = z.infer<typeof Mark>;
 export type Progress = z.infer<typeof Progress>;
 export type Recording = {
@@ -74,6 +90,14 @@ export type Recording = {
   /** Empty when the recording has no marks.json. */
   marks: Mark[];
   progress: Progress;
+};
+
+export type Meeting = {
+  dir: string;
+  manifest: MeetingManifest;
+  transcript: z.infer<typeof Segment>[];
+  /** Empty for Audio only. */
+  frames: z.infer<typeof Frame>[];
 };
 
 /** A failure we can explain: `reason` and `todo` become the two lines of the tool's error (020). */
@@ -104,8 +128,12 @@ class WrongKindError extends Error {
   }
 }
 
-/** Checks version and kind before parsing the rest: a newer major may change any field, and a guide is never read as a recording. */
-async function readManifest(dir: string): Promise<Manifest> {
+const manifests = { recording: Manifest, meeting: MeetingManifest };
+type Kind = keyof typeof manifests;
+type ManifestOf<K extends Kind> = z.infer<(typeof manifests)[K]>;
+
+/** Checks version and kind before parsing the rest: a newer major may change any field, and no kind is ever read as another. */
+async function readManifest<K extends Kind>(dir: string, want: K): Promise<ManifestOf<K>> {
   const raw = (await readJSON(dir, "manifest")) as { schemaVersion?: unknown; kind?: unknown };
   if (typeof raw?.schemaVersion === "number" && raw.schemaVersion > SCHEMA_VERSION) {
     throw new NewerVersionError(
@@ -114,37 +142,42 @@ async function readManifest(dir: string): Promise<Manifest> {
     );
   }
   const kind = raw?.kind ?? "recording";
-  if (kind !== "recording") throw new WrongKindError(String(kind));
-  return Manifest.parse(raw);
+  if (kind !== want) throw new WrongKindError(String(kind));
+  return manifests[want].parse(raw) as ManifestOf<K>;
 }
 
-/** Ready recordings, newest first. Skips guides, `.partial` folders and broken packages; throws on a newer format. */
-export async function listRecordings(root = recordingsDir()): Promise<Manifest[]> {
+/** Ready recordings, newest first. Skips other kinds, `.partial` folders and broken packages; throws on a newer format. */
+export const listRecordings = (root = recordingsDir()) => list("recording", root);
+
+/** Ready meetings, newest first, like listRecordings. */
+export const listMeetings = (root = recordingsDir()) => list("meeting", root);
+
+async function list<K extends Kind>(kind: K, root: string): Promise<ManifestOf<K>[]> {
   const entries = await readdir(root, { withFileTypes: true }).catch((e) => {
     if (e.code === "ENOENT") return [];
     throw e;
   });
-  const manifests: Manifest[] = [];
+  const found: ManifestOf<K>[] = [];
   for (const e of entries) {
     if (!e.isDirectory() || !ULID.test(e.name)) continue;
     try {
-      const m = await readManifest(join(root, e.name));
-      if (m.status === "ready" && m.id === e.name) manifests.push(m);
+      const m = await readManifest(join(root, e.name), kind);
+      if (m.status === "ready" && m.id === e.name) found.push(m);
     } catch (err) {
       if (err instanceof NewerVersionError) throw err;
     }
   }
-  return manifests.sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs sort by time
+  return found.sort((a, b) => (a.id < b.id ? 1 : -1)); // ULIDs sort by time
 }
 
 /** The ready manifest of `id`. `id` is checked against the ULID pattern, so it can't escape `root`. Errors are 020's two-line reasons. */
-async function loadManifest(id: string, root: string) {
-  const useList = "Use an id from list_recordings.";
-  if (!ULID.test(id)) throw new RecordingError(`“${id}” isn't a recording id`, useList);
+async function loadManifest<K extends Kind>(id: string, root: string, kind: K) {
+  const useList = `Use an id from list_${kind}s.`;
+  if (!ULID.test(id)) throw new RecordingError(`“${id}” isn't a ${kind} id`, useList);
   const dir = join(root, id);
-  const manifest = await readManifest(dir).catch((e) => {
-    if (e.code === "ENOENT") throw new RecordingError(`no recording with id ${id}`, useList);
-    if (e instanceof WrongKindError) throw new RecordingError(`${id} is a ${e.kind}, not a recording`, useList);
+  const manifest = await readManifest(dir, kind).catch((e) => {
+    if (e.code === "ENOENT") throw new RecordingError(`no ${kind} with id ${id}`, useList);
+    if (e instanceof WrongKindError) throw new RecordingError(`${id} is a ${e.kind}, not a ${kind}`, useList);
     throw e instanceof RecordingError ? e : damaged("manifest.json");
   });
   if (manifest.status !== "ready")
@@ -154,11 +187,8 @@ async function loadManifest(id: string, root: string) {
 
 /** Loads one ready recording. */
 export async function loadRecording(id: string, root = recordingsDir()): Promise<Recording> {
-  const { dir, manifest } = await loadManifest(id, root);
-  const part = <T>(name: string, item: z.ZodType<T>) =>
-    readJSON(dir, name)
-      .then((v) => z.array(item).parse(v))
-      .catch(() => Promise.reject(damaged(`${name}.json`)));
+  const { dir, manifest } = await loadManifest(id, root, "recording");
+  const part = parts(dir);
   const [transcript, clicks, cursor, frames, marks, progress] = await Promise.all([
     part("transcript", Segment),
     part("clicks", Click),
@@ -168,6 +198,31 @@ export async function loadRecording(id: string, root = recordingsDir()): Promise
     readProgress(dir).catch(() => Promise.reject(damaged("progress.json"))),
   ]);
   return { dir, manifest, transcript, clicks, cursor, frames, marks, progress };
+}
+
+/** Reads `<name>.json` as an array of `item`; any failure is "damaged". */
+const parts =
+  (dir: string) =>
+  <T>(name: string, item: z.ZodType<T>) =>
+    readJSON(dir, name)
+      .then((v) => z.array(item).parse(v))
+      .catch(() => Promise.reject(damaged(`${name}.json`)));
+
+/** Loads one ready meeting. Audio only has no frames.json. */
+export async function loadMeeting(id: string, root = recordingsDir()): Promise<Meeting> {
+  const { dir, manifest } = await loadManifest(id, root, "meeting");
+  const part = parts(dir);
+  const [transcript, frames] = await Promise.all([
+    part("transcript", Segment),
+    manifest.capture.mode === "none" ? [] : part("frames", Frame),
+  ]);
+  return { dir, manifest, transcript, frames };
+}
+
+/** The newest ready meeting, or undefined when there is none. */
+export async function lastMeeting(root = recordingsDir()): Promise<Meeting | undefined> {
+  const [newest] = await listMeetings(root);
+  return newest && loadMeeting(newest.id, root);
 }
 
 /** The newest ready recording, or undefined when there is none. */
