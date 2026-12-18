@@ -112,8 +112,8 @@ final class MarksModel {
         }
     }
 
-    /// Sets `fix` of mark `n` in `<dir>/marks.json`, read fresh; nothing else changes. `fix` is required (contract), so a
-    /// cleared one falls back to what was typed, else said.
+    /// Sets `fix` of mark `n` in `<dir>/marks.json`, read fresh; nothing else changes. A cleared one falls back to what was
+    /// typed (older packages), else said, which may be "" (042: a mark without words).
     nonisolated static func writeFix(_ text: String, of n: Int, in dir: URL) throws -> [RecordingMark] {
         var marks = try RecordingMark.load(from: dir)
         guard let i = marks.firstIndex(where: { $0.n == n }) else { return marks }
@@ -231,7 +231,7 @@ struct MarksSection: View {
                 .accessibilityLabel(done ? "Mark \(item.n) done. Mark as to do" : "Mark \(item.n) as done")
             }
             Text("What to fix").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.secondary)
-            TextField("What should change?", text: Binding(get: { model.fix(of: item) }, set: { model.setFix($0, of: item.n) }), axis: .vertical)
+            TextField("What should change here?", text: Binding(get: { model.fix(of: item) }, set: { model.setFix($0, of: item.n) }), axis: .vertical)
                 .lineLimit(2...6)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))

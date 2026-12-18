@@ -41,7 +41,7 @@ test("pickEvenly keeps first and last and spreads the rest", () => {
 
 test("list_recordings shows the fixture", async () => {
   const r = await (await connect(await rootWithFixture())).callTool({ name: "list_recordings" });
-  expect(texts(r)[0]).toContain(`${ID}  2026-12-05T14:12:00Z  00:24.0  ~3466 tokens  The sign-up form`);
+  expect(texts(r)[0]).toContain(`${ID}  2026-12-05T14:12:00Z  00:24.0  ~4034 tokens  The sign-up form`);
 });
 
 test("get_recording without id returns the latest with transcript, clicks and all frames", async () => {
@@ -50,7 +50,7 @@ test("get_recording without id returns the latest with transcript, clicks and al
   const [head, ...labels] = texts(r);
   const lines = head.split("\n");
   expect(lines[0]).toBe("🤖 Recorder · “The sign-up form shows undefined instead of an error”");
-  expect(lines[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en · 1 of 2 marks done");
+  expect(lines[1]).toBe("0:24 · 4 frames · 2 clicks · voice in en · 1 of 3 marks done");
   expect(lines[2]).toBe(`id ${ID}, recorded 2026-12-05T14:12:00Z`);
   expect(lines.some((l: string) => l.startsWith("# "))).toBe(false);
   expect(head).not.toMatch(/tokens/);
@@ -64,6 +64,7 @@ test("get_recording without id returns the latest with transcript, clicks and al
     "Frame 0004 at 00:20.0 (interval)",
     "Still for mark 1",
     "Still for mark 2",
+    "Still for mark 3",
   ]);
   const jpeg = await readFile(join(FIXTURE, "frames/0001.jpg"));
   expect(images(r)[0]).toEqual({ type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" });
@@ -71,7 +72,7 @@ test("get_recording without id returns the latest with transcript, clicks and al
 
 test("get_recording caps frames and says how many were left out", async () => {
   const r = await (await connect(await rootWithFixture(45))).callTool({ name: "get_recording", arguments: { id: ID } });
-  expect(images(r)).toHaveLength(MAX_FRAMES + 2); // + the two marks' stills
+  expect(images(r)).toHaveLength(MAX_FRAMES + 3); // + the three marks' stills
   expect(texts(r)[0]).toContain(`Showing ${MAX_FRAMES} of 45 frames, evenly spaced; ${45 - MAX_FRAMES} left out.`);
 });
 
@@ -210,7 +211,7 @@ test("an unwritable agent folder doesn't break tools", async () => {
     expect(list.isError).toBeFalsy();
     const r = await client.callTool({ name: "get_recording", arguments: {} });
     expect(r.isError).toBeFalsy();
-    expect(images(r)).toHaveLength(6);
+    expect(images(r)).toHaveLength(7);
     await Bun.sleep(20); // let the queued status writes fail
     expect(err).toHaveBeenCalledWith(expect.stringContaining("EACCES"));
   } finally {

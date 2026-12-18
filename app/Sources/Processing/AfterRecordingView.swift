@@ -654,12 +654,10 @@ struct StepsCard: View {
         ], at: current(job), error: job.error)
     }
 
-    /// "2 marks kept, 1 empty one dropped".
+    /// "2 marks". Every mark is kept, with or without words (042).
     static func marksDetail(_ job: ProcessingJob) -> String {
-        let made = job.marks.count, kept = job.keptMarks ?? made
-        guard made > 0 else { return "No marks" }
-        let dropped = made - kept
-        return "\(kept) \(kept == 1 ? "mark" : "marks") kept" + (dropped == 0 ? "" : ", \(dropped) empty \(dropped == 1 ? "one" : "ones") dropped")
+        let n = job.keptMarks ?? job.marks.count
+        return n == 0 ? "No marks" : "\(n) \(n == 1 ? "mark" : "marks")"
     }
 
     /// (title, detail while pending or running, detail once done) per step; `at` is the running or failed step.

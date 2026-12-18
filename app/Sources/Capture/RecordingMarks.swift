@@ -7,7 +7,7 @@ enum MarkTool: String, CaseIterable, Sendable { case point = "Point", draw = "Dr
 
 /// Marks made while recording (031/033): a left click inside the target with Point, a stroke with Draw.
 /// Coordinates are points from the capture area's top-left, as in `clicks.json`; times are seconds from the start.
-/// `said` is filled after Stop (`MarkWords`); while recording a mark is live when typed into or the mic heard speech after it.
+/// While recording a mark only says where (042); `said` is filled after Stop (`MarkWords`), `fix` is written after recording.
 @Observable @MainActor
 final class RecordingMarks {
     struct Mark: Identifiable, Equatable, Sendable {
@@ -18,41 +18,20 @@ final class RecordingMarks {
         /// A drawing's stroke, in the order drawn.
         var stroke: [CGPoint] = []
         var element: RecordingMark.Element?
-        var typed = ""
-        /// The microphone heard speech above 011's "too quiet" level between this mark and the next.
-        var heard = false
-
-        var typedText: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var isLive: Bool { heard || !typedText.isEmpty }
 
         var bounds: CGRect? {
             guard let x0 = stroke.map(\.x).min(), let y0 = stroke.map(\.y).min(),
                   let x1 = stroke.map(\.x).max(), let y1 = stroke.map(\.y).max() else { return nil }
             return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         }
-
-        /// Hover text (033 "States and tooltip"), after "Mark n · ".
-        var tooltip: String {
-            !typedText.isEmpty ? typedText
-                : heard ? "You said something here; it’s written out after Stop. Click to type instead."
-                : "Click to add what to change here"
-        }
-
-        func accessibilityLabel(_ n: Int) -> String {
-            "Mark \(n), \(kind == .click ? "point" : "drawing")\(isLive ? "" : ", no note")"
-        }
     }
 
     var tool = MarkTool.point
     private(set) var marks: [Mark] = []
-    /// The mark whose input is open.
-    var open: UUID?
     /// The Draw stroke being dragged, not yet a mark.
     var liveStroke: [CGPoint] = []
-    /// The mark under the pointer (its tooltip shows). Set from the pointer's position, so it works while another app is active.
-    var hovered: UUID?
 
-    /// Within this of a dot's centre or a stroke's path, the pointer is on the mark (033: 6 pt around a stroke).
+    /// Within this of a dot's centre or a stroke's path, a press is on the mark (033: 6 pt around a stroke).
     static let reach: CGFloat = 6
 
     /// The topmost mark at an area point, if any.
@@ -71,14 +50,14 @@ final class RecordingMarks {
         return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
     }
 
-    func number(of id: UUID) -> Int? { marks.firstIndex { $0.id == id }.map { $0 + 1 } }
-
-    /// A click InputRecorder kept (inside the target). With Point, a left click not on Recorder's own windows is a mark,
-    /// at the click's own time and point so it matches `clicks.json`. The click itself always reaches the app.
+    /// A click InputRecorder kept (inside the target). With Point, a left click not on Recorder's own windows and not on
+    /// an existing mark (042) is a mark, at the click's own time and point so it matches `clicks.json`.
+    /// The click itself always reaches the app.
     @discardableResult
     func click(_ click: Click, onOwnWindow: Bool, element: () -> RecordingMark.Element? = { nil }) -> Mark? {
-        guard tool == .point, click.button == .left, !onOwnWindow else { return nil }
-        marks.append(Mark(kind: .click, t: click.t, point: CGPoint(x: click.x, y: click.y), element: element()))
+        let point = CGPoint(x: click.x, y: click.y)
+        guard tool == .point, click.button == .left, !onOwnWindow, hit(point) == nil else { return nil }
+        marks.append(Mark(kind: .click, t: click.t, point: point, element: element()))
         return marks.last
     }
 
@@ -89,23 +68,6 @@ final class RecordingMarks {
         guard stroke.count > 1 else { return nil }
         marks.append(Mark(kind: .drawing, t: t, stroke: stroke))
         return marks.last
-    }
-
-    func type(_ text: String, of id: UUID) {
-        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
-        marks[i].typed = text
-    }
-
-    func remove(_ id: UUID) {
-        if open == id { open = nil }
-        if hovered == id { hovered = nil }
-        marks.removeAll { $0.id == id }
-    }
-
-    /// Speech heard at `time`: the latest mark made before it becomes live.
-    func heard(at time: Double) {
-        guard let i = marks.lastIndex(where: { $0.t <= time }), !marks[i].heard else { return }
-        marks[i].heard = true
     }
 }
 
@@ -192,16 +154,15 @@ enum MarkWords {
     private static let silencePhrases: Set = ["you", "thank you", "thank you very much", "thanks", "thanks for watching",
                                               "thank you for watching", "bye", "uh", "um", "hmm", "mm"]
 
-    /// Marks to write: `said` filled, those with no typed text and no real words dropped, the rest numbered 1, 2, 3… in time order.
+    /// Marks to write, all of them (042: none dropped for having no words), numbered 1, 2, 3… in time order.
+    /// `said` and `fix` are the real words, or "" (filled in after recording).
     static func match(_ marks: [RecordingMarks.Mark], _ transcript: [TranscriptSegment]) -> [(mark: RecordingMarks.Mark, entry: RecordingMark)] {
         let sorted = marks.sorted { $0.t < $1.t }
         let said = Self.said(sorted.map(\.t), transcript)
         var out: [(RecordingMarks.Mark, RecordingMark)] = []
-        for (m, s) in zip(sorted, said.map(words)) where !m.typedText.isEmpty || !s.isEmpty {
+        for (m, s) in zip(sorted, said.map(words)) {
             let n = out.count + 1
-            let typed = m.typedText.isEmpty ? nil : m.typedText
-            var e = RecordingMark(n: n, type: m.kind, t: m.t, element: m.element, still: "stills/\(n).jpg", said: s,
-                                  typed: typed, fix: typed ?? s)
+            var e = RecordingMark(n: n, type: m.kind, t: m.t, element: m.element, still: "stills/\(n).jpg", said: s, fix: s)
             if let p = m.point { e.point = RecordingMark.Point(x: p.x, y: p.y) }
             if let b = m.bounds {
                 e.bounds = .init(x: b.minX, y: b.minY, width: b.width, height: b.height)

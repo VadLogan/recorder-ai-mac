@@ -197,7 +197,7 @@
       "description": "One entry of a recording's marks.json. Written once when the recording is ready; after that only fix changes.",
       "required": ["n", "type", "t", "still", "said", "fix"],
       "properties": {
-        "n": { "type": "integer", "minimum": 1, "description": "Mark number: 1, 2, 3... in time order, after marks without words are dropped." },
+        "n": { "type": "integer", "minimum": 1, "description": "Mark number: 1, 2, 3... in time order. Every mark is kept, with or without words." },
         "type": { "enum": ["click", "drawing"] },
         "t": { "$ref": "#/$defs/seconds" },
         "point": { "$ref": "#/$defs/point", "description": "Where the click is (click). The click is also in clicks.json." },
@@ -206,8 +206,8 @@
         "element": { "$ref": "#/$defs/element" },
         "still": { "type": "string", "pattern": "^stills/[1-9][0-9]*\\.jpg$", "description": "stills/<n>.jpg: the capture area at the mark, frameSize px, no mark drawn." },
         "said": { "type": "string", "description": "Words said after the mark, until the next mark or the end; may be empty." },
-        "typed": { "type": "string", "description": "Words the user typed into the mark." },
-        "fix": { "type": "string", "description": "The desired fix: typed, else said, until the user edits it." }
+        "typed": { "type": "string", "description": "Words the user typed into the mark. Optional; the app no longer writes it, older packages keep it." },
+        "fix": { "type": "string", "description": "The desired fix: typed, else said, until the user edits it; may be empty (a mark without words, until the user writes one)." }
       },
       "if": { "properties": { "type": { "const": "drawing" } } },
       "then": { "required": ["bounds", "path"] },

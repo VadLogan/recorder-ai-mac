@@ -158,7 +158,6 @@ final class RecordingSession {
                 } else {
                     let voice = self.sink.voice
                     if voice != self.voice { self.voice = voice }
-                    if let heard = self.sink.heardAt { self.marks.heard(at: heard) }
                 }
                 self.followWindow()
                 self.tick?()
@@ -350,15 +349,12 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
     private var _othersLevel: Float = 0
     private var check = VoiceCheck()
     private var _voice: Set<VoiceProblem> = []
-    private var _heardAt: Double?
     private var result: Result<Void, Error>?
     private var waiter: CheckedContinuation<Void, Error>?
 
     var level: Float { lock.withLock { _level } }
     var othersLevel: Float { lock.withLock { _othersLevel } }
     var voice: Set<VoiceProblem> { lock.withLock { _voice } }
-    /// Last time the mic heard speech above 011's "too quiet" level (a mark after it is live).
-    var heardAt: Double? { lock.withLock { _heardAt } }
 
     init(start: Date, writer: MeetingWriter? = nil) {
         self.start = start
@@ -382,7 +378,6 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
         lock.withLock {
             _level = Self.meter(rms)
             _voice = check.add(time: time, rmsDb: rms, peakDb: peak)
-            if rms >= VoiceCheck.voiceDb { _heardAt = time }
         }
     }
 
