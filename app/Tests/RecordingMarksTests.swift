@@ -109,6 +109,33 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertTrue(marks.liveStroke.isEmpty)
     }
 
+    /// B-047: with Draw on, a press on Recorder's own window (the HUD's Point, Stop) inside the target reaches it, down,
+    /// drag and up. The tap's own CGEvent carries no window under the pointer, so this goes through the real tap path.
+    func testDrawTapPassesPressOnOwnWindowInsideTarget() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first).frame
+        let marks = RecordingMarks()
+        marks.tool = .draw
+        let tap = DrawTap(handler: DrawHandler(marks: marks, area: { CGRect(origin: .zero, size: screen.size) }, now: { 1 }))
+        let hud = NSPanel(contentRect: NSRect(x: 300, y: 300, width: 120, height: 40), styleMask: [.borderless, .nonactivatingPanel],
+                          backing: .buffered, defer: false)
+        hud.isReleasedWhenClosed = false
+        hud.orderFrontRegardless()
+        defer { hud.close() }
+        let cocoa = CGPoint(x: hud.frame.midX, y: hud.frame.midY)
+        let global = CGPoint(x: cocoa.x, y: screen.height - cocoa.y)  // Quartz: y down from the primary screen's top
+        func send(_ type: CGEventType, _ p: CGPoint) -> Bool {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!
+            return tap.handle(type, event) != nil
+        }
+        XCTAssertTrue(send(.leftMouseDown, global), "Point on the HUD gets the press")
+        XCTAssertTrue(send(.leftMouseDragged, CGPoint(x: global.x + 10, y: global.y)))
+        XCTAssertTrue(send(.leftMouseUp, CGPoint(x: global.x + 10, y: global.y)))
+        XCTAssertTrue(marks.marks.isEmpty)
+        hud.ignoresMouseEvents = true  // like the marks overlay and tooltips: not a window that takes clicks
+        XCTAssertFalse(send(.leftMouseDown, global), "elsewhere in the target Draw still swallows")
+        XCTAssertFalse(send(.leftMouseUp, global))
+    }
+
     /// 042: clicking an existing mark is only the app's click, not a new mark (and nothing opens).
     func testPointClickOnAMarkIsJustAClick() {
         let marks = RecordingMarks()

@@ -21,6 +21,15 @@ enum OwnWindows {
         }
         return (info[kCGWindowOwnerPID as String] as? pid_t) == getpid()
     }
+
+    /// Whether a point (Quartz global) is on one of Recorder's visible windows that take the mouse, by frame (B-047).
+    /// For the Draw tap: at the head of the session tap the event's window-under-pointer field isn't filled in yet.
+    /// The marks overlay and tooltips ignore the mouse, so they don't count.
+    @MainActor static func hit(at global: CGPoint) -> Bool {
+        guard let height = NSScreen.screens.first?.frame.height else { return false }
+        let cocoa = CGPoint(x: global.x, y: height - global.y)
+        return NSApp.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(cocoa) }
+    }
 }
 
 /// The active event tap behind Draw (033). Needs Accessibility; runs on the main run loop only while Draw is selected.
@@ -62,7 +71,7 @@ final class DrawTap {
 
     /// Runs on the main thread for every mouse event while Draw is on, and the window server waits for it: keep it cheap
     /// (B-039). Drawing only appends a point and marks the live view dirty.
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let kind: DrawHandler.Event
         switch type {
         case .leftMouseDown: kind = .down
@@ -75,7 +84,7 @@ final class DrawTap {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        switch handler.handle(kind, at: event.location, onOwnWindow: OwnWindows.hit(event)) {
+        switch handler.handle(kind, at: event.location, onOwnWindow: OwnWindows.hit(at: event.location)) {
         case .pass: return Unmanaged.passUnretained(event)
         case .swallow: return nil
         }
