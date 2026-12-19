@@ -64,8 +64,50 @@ enum StillGeometry {
     }
 }
 
-/// One still with its mark drawn as made (025): the Marks strip and the full-screen view.
-/// The still file itself stays clean (015).
+/// The mark drawn into its still file (B-037), so the agent sees it: a hollow ring around a click (what was clicked
+/// stays readable inside), a drawing's strokes. The video and key frames stay clean.
+enum StillMarker {
+    /// The ring's diameter in pixels on a still `width` pixels wide: big enough to read in the strip's thumbnails.
+    static func ring(_ width: CGFloat) -> CGFloat { max(48, width * 0.04) }
+
+    static func draw(_ mark: StillMark, on image: CGImage) -> CGImage {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        guard let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.draw(image, in: rect)
+        ctx.translateBy(x: 0, y: h)
+        ctx.scaleBy(x: 1, y: -1) // marks count from the top-left
+        let orange = CGColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1) // MarkStyle.orange
+        let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        let px = w / max(mark.size.width, 1)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        /// Orange over a thin white edge, so it reads on dark and light screens alike.
+        func stroke(_ path: CGPath, _ width: CGFloat) {
+            for (color, lw) in [(white, width + 2 * px), (orange, width)] {
+                ctx.addPath(path)
+                ctx.setStrokeColor(color)
+                ctx.setLineWidth(lw)
+                ctx.strokePath()
+            }
+        }
+        if let p = mark.point {
+            let q = StillGeometry.map(p, from: mark.size, onto: rect), d = ring(w)
+            stroke(CGPath(ellipseIn: CGRect(x: q.x - d / 2, y: q.y - d / 2, width: d, height: d), transform: nil), d / 12)
+        }
+        for s in mark.strokes where !s.isEmpty {
+            let path = CGMutablePath()
+            path.addLines(between: s.map { StillGeometry.map($0, from: mark.size, onto: rect) })
+            stroke(path, 3 * px)
+        }
+        return ctx.makeImage() ?? image
+    }
+}
+
+/// One still with its mark (025): the Marks strip and the full-screen view.
+/// The still file has the ring or strokes drawn in (B-037); this adds the number badge.
 struct MarkedStill: View {
     let still: StillSource
     let mark: StillMark
@@ -93,24 +135,7 @@ struct MarkedStill: View {
     }
 
     @ViewBuilder private func overlay(_ rect: CGRect) -> some View {
-        let d = StillGeometry.ring(rect.width), b = StillGeometry.badge(rect.width)
-        if let p = mark.point {
-            let q = StillGeometry.map(p, from: mark.size, onto: rect)
-            ZStack {
-                Circle().fill(MarkStyle.orange.opacity(0.14))
-                Circle().strokeBorder(MarkStyle.orange, lineWidth: max(1.5, d / 14))
-                Circle().fill(MarkStyle.orange).overlay(Circle().strokeBorder(.white, lineWidth: 1)).frame(width: d * 0.25, height: d * 0.25)
-            }
-            .frame(width: d, height: d)
-            .position(q)
-        }
-        Path { path in
-            for stroke in mark.strokes where !stroke.isEmpty {
-                path.addLines(stroke.map { StillGeometry.map($0, from: mark.size, onto: rect) })
-            }
-        }
-        // Same colour and width as on screen (MarksLayer).
-        .stroke(MarkStyle.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        let b = StillGeometry.badge(rect.width)
         if let c = StillGeometry.badgeCentre(mark, in: rect) {
             Text("\(mark.n)").font(.system(size: b * 0.62, weight: .bold)).foregroundStyle(.white)
                 .frame(width: b, height: b).background(MarkStyle.orange, in: Circle())

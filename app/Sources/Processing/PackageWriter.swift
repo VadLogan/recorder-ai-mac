@@ -35,7 +35,8 @@ enum PackageWriter {
             await progress(.transcript(transcript))
 
             await progress(.step(.matching))
-            let kept = try await writeMarks(MarkWords.match(marks, transcript), video: video, into: dir)
+            let kept = try await writeMarks(MarkWords.match(marks, transcript), video: video, into: dir,
+                                          size: CGSize(width: manifest.capture.rect.width, height: manifest.capture.rect.height))
             await progress(.marks(kept.count))
 
             await progress(.step(.package))
@@ -64,7 +65,9 @@ enum PackageWriter {
 
     /// `marks.json`, `stills/<n>.jpg` and `strokes/<n>.json` (032) for the kept marks; nothing when none is kept.
     /// A click's still is the last frame before the click (what was clicked, not its result); a drawing's, the frame at its end.
-    static func writeMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], video: URL, into dir: URL) async throws -> [RecordingMark] {
+    /// Each still has its mark drawn in (B-037); `size` is the capture area in points, which marks count in.
+    static func writeMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], video: URL, into dir: URL,
+                           size: CGSize) async throws -> [RecordingMark] {
         guard !kept.isEmpty else { return [] }
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
@@ -78,7 +81,9 @@ enum PackageWriter {
             // ponytail: mark times count from Record, the video from its first frame a moment later; 0.1 s back covers that gap.
             let t = min(max(0, entry.type == .click ? entry.t - 0.1 : entry.t), max(0, duration - 0.05))
             let (image, _) = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600))
-            try KeyFrames.writeJPEG(image, to: dir.appendingPathComponent(entry.still))
+            let drawn = StillMarker.draw(StillMark(n: entry.n, kind: entry.type, point: mark.point,
+                                                   strokes: mark.stroke.isEmpty ? [] : [mark.stroke], size: size), on: image)
+            try KeyFrames.writeJPEG(drawn, to: dir.appendingPathComponent(entry.still))
             if let path = entry.path {
                 try fm.createDirectory(at: dir.appendingPathComponent("strokes"), withIntermediateDirectories: true)
                 try writeJSON([mark.stroke.map { RecordingMark.Point(x: $0.x, y: $0.y) }], dir, String(path.dropLast(5)))
