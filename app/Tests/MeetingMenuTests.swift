@@ -74,9 +74,15 @@ final class MeetingMenuTests: XCTestCase {
     func testSubmenuLineSaysWhatWasSharedAndWhoseSound() throws {
         let m = try MeetingManifest.load(from: fixtures.appendingPathComponent("sample-meeting"))
         let date = RecordingRow.date(m.createdAt)
-        XCTAssertEqual(m.menuMeta, "\(date) · 1:02 · Me + Others (Zoom) · App window")
+        XCTAssertEqual(m.menuMeta, "\(date) · 1:02 · Me + 2 others (Zoom) · App window")
+        var one = m
+        one.speakers = [.init(id: "s1", talkSec: 3)]
+        XCTAssertEqual(one.people, "Me + 1 other (Zoom)")
+        one.speakers = []
+        XCTAssertEqual(one.people, "Me only (Zoom)")
 
         var all = m
+        all.speakers = nil  // a meeting from before 044
         all.audio.systemApp = nil
         let shared: [(MeetingManifest.Capture.Mode, String)] = [(.audioOnly, "Audio only"), (.screen, "This screen"), (.window, "App window"), (.area, "Area")]
         for (mode, text) in shared {
@@ -112,6 +118,7 @@ final class MeetingMenuTests: XCTestCase {
         var m = try MeetingManifest.load(from: fixture)
         m.id = id(7)
         m.status = .processing
+        m.speakers = nil  // 044: written by processing
         if !app { m.audio.systemApp = nil }
         if audioOnly {
             m.capture = .init(mode: .audioOnly, displayScale: 2)
@@ -135,7 +142,10 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertNotNil(AfterRecordingView.framesNote(job), "waiting for frames")
         job.apply(.frames([KeyFrame(file: "frames/0001.jpg", t: 0, reason: .interval)]))
         XCTAssertNil(AfterRecordingView.framesNote(job), "the strip shows")
-        XCTAssertEqual(StepsCard.header(job), "Step 2 of 4")
+        XCTAssertEqual(StepsCard.header(job), "Step 2 of 5")
+        job.apply(.step(.speakers))
+        XCTAssertEqual(StepsCard.rows(job)[3].title, "Telling voices apart")
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .done, .done, .current, .pending])
     }
 
     func testWindowTextsForAudioOnlyWithEveryAppsSound() throws {

@@ -47,6 +47,13 @@ final class ProcessingJob {
     /// What the player plays.
     var media: URL { folder.appendingPathComponent(isAudioOnly ? "audio.m4a" : "video.mp4") }
 
+    /// 044: renames a speaker of the ready meeting and shows the new name at once.
+    func renameSpeaker(_ id: String, to name: String) throws {
+        guard let url, isReady else { return }
+        try MeetingManifest.rename(speaker: id, to: name, in: url)
+        meeting = try MeetingManifest.load(from: url)
+    }
+
     func apply(_ event: PackageWriter.Event) {
         switch event {
         case .step(let s): step = s
@@ -63,9 +70,9 @@ final class ProcessingJob {
     }
 
     /// A meeting's run (038's processing).
-    func run(meeting transcribe: @escaping MeetingProcessor.Transcribe) async {
+    func run(meeting transcribe: @escaping MeetingProcessor.Transcribe, diarize: MeetingProcessor.Diarize? = nil) async {
         await finish {
-            try await MeetingProcessor.process(partial: partialURL, transcribe: transcribe) { [weak self] in self?.apply($0) }
+            try await MeetingProcessor.process(partial: partialURL, transcribe: transcribe, diarize: diarize) { [weak self] in self?.apply($0) }
         }
     }
 

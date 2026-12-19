@@ -474,6 +474,8 @@ struct TranscriptList: View {
     let player: PlayerModel
     var timeColor: Color = .secondary
     var highlight: Color = .accentColor
+    /// A meeting's speaker names (044: renamed speakers).
+    var name: (String) -> String = Speaker.name
 
     var body: some View {
         ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
@@ -483,8 +485,8 @@ struct TranscriptList: View {
                     Text(formatDuration(s.start)).monospacedDigit().foregroundStyle(timeColor)
                     // 039: a meeting's speaker before the text.
                     if let speaker = s.speaker {
-                        Text(Speaker.name(speaker)).fontWeight(.semibold).foregroundStyle(Speaker.color(speaker))
-                            .frame(minWidth: 48, alignment: .leading)
+                        Text(name(speaker)).fontWeight(.semibold).foregroundStyle(Speaker.color(speaker))
+                            .lineLimit(1).frame(minWidth: 48, maxWidth: 120, alignment: .leading)
                     }
                     Text(s.text).multilineTextAlignment(.leading)
                 }
@@ -492,13 +494,15 @@ struct TranscriptList: View {
                 .background(current ? highlight.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(formatDuration(s.start)), \(s.speaker.map { Speaker.name($0) + ": " } ?? "")\(s.text)")
+            .accessibilityLabel("\(formatDuration(s.start)), \(s.speaker.map { name($0) + ": " } ?? "")\(s.text)")
             .accessibilityHint("Plays the recording from here")
         }
     }
 }
 
 /// A meeting's speakers (039): Me and Others in two colours that also differ in lightness, on light and dark backgrounds.
+/// 044: the other voices s1, s2, … in orange, teal, purple, pink, green, yellow, each its own lightness too,
+/// at least 4.5:1 on both windows' backgrounds; a seventh voice starts the list again.
 enum Speaker {
     /// "me" → "Me", "others" → "Others"; any other name as written.
     static func name(_ speaker: String) -> String {
@@ -510,7 +514,18 @@ enum Speaker {
     }
 
     static func color(_ speaker: String) -> Color {
-        speaker == "me" ? me : others
+        if speaker == "me" { return me }
+        guard speaker.first == "s", let n = Int(speaker.dropFirst()), n > 0 else { return others }
+        return voices[(n - 1) % voices.count]
+    }
+
+    /// (dark, light) per voice, s1 first.
+    static let voiceHexes: [(dark: UInt32, light: UInt32)] = [
+        (0xE8852F, 0x974D0C), (0x17D3BA, 0x085F53), (0xAC71EF, 0x38096F),
+        (0xF28DC3, 0x6D093F), (0xA0F184, 0x267A0A), (0xFFEE81, 0x5A4907),
+    ]
+    static let voices = voiceHexes.map { hex in
+        Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: hex.dark) : NSColor(hex: hex.light) })
     }
 
     /// Light blue on dark, dark blue on light: the lighter (dark) or darker (light) of the two.
@@ -555,13 +570,19 @@ private struct MeetingDetail: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 media
+                if m.speakers != nil {
+                    SpeakersCard(manifest: m, transcript: transcript, rename: { id, name in
+                        do { try library.renameSpeaker(id, to: name, in: meeting.url) } catch { self.error = error.localizedDescription }
+                    }, dark: false)
+                    .frame(maxWidth: 420, alignment: .leading)
+                }
                 HStack(alignment: .top, spacing: 24) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Transcript").font(.headline)
                         if transcript.isEmpty {
                             Text("No speech was transcribed.").foregroundStyle(.secondary)
                         } else {
-                            TranscriptList(segments: transcript, player: player)
+                            TranscriptList(segments: transcript, player: player, name: m.speakerName)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -655,5 +676,11 @@ private struct MeetingDetail: View {
             }
         }
         .disabled(m.status != .ready)
+    }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32) {
+        self.init(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
 }

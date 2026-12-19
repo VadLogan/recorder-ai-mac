@@ -94,6 +94,7 @@ extension ProcessingTests {
         manifest.title = "Untitled meeting"
         manifest.counts = .init(frames: 0, clicks: 0, words: 0)
         manifest.tokenEstimate = 0
+        manifest.speakers = nil  // 044: written by processing
         if !shared { manifest.capture = .init(mode: .audioOnly, displayScale: 2) }
         try PackageWriter.writeJSON(manifest, dir, "manifest")
         return (dir, id)
@@ -160,6 +161,40 @@ extension ProcessingTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: final.appendingPathComponent("frames.json").path))
         let transcript: [TranscriptSegment] = try readJSON(final, "transcript")
         XCTAssertEqual(transcript, [])
+        try validate(final)
+    }
+
+    /// 044: the Others lines get speakers and the manifest lists them; Me's lines are unchanged.
+    func testMeetingWithTwoOtherVoicesHasSpeakers() async throws {
+        let (dir, _) = try await makeMeetingPartial(shared: true)
+        let others = [TranscriptSegment(start: 0.6, end: 4.8, text: "Thanks for joining."), TranscriptSegment(start: 11, end: 17.6, text: "It says undefined.")]
+        let me = [TranscriptSegment(start: 5.4, end: 10.2, text: "Sure, sharing now.")]
+        let final = try await MeetingProcessor.process(partial: dir, transcribe: { _, _ in [me, others] },
+                                                       diarize: { _ in [SpeakerTurn(start: 0.5, end: 5, speaker: "b"), SpeakerTurn(start: 10.8, end: 18, speaker: "a")] })
+        let manifest = try MeetingManifest.load(from: final)
+        let transcript: [TranscriptSegment] = try readJSON(final, "transcript")
+        XCTAssertEqual(transcript.map(\.speaker), ["s1", "me", "s2"])
+        XCTAssertEqual(manifest.speakers, [.init(id: "s1", talkSec: 4.5), .init(id: "s2", talkSec: 7.2)])
+        try validate(final)
+    }
+
+    /// 044: a failed diarizer leaves plain Others lines and a ready meeting; a silent Others track is not diarized.
+    func testDiarizationFailureLeavesOthersAndSilenceGivesNoSpeakers() async throws {
+        struct Boom: Error {}
+        var (dir, _) = try await makeMeetingPartial(shared: true)
+        var final = try await MeetingProcessor.process(partial: dir, transcribe: { _, _ in [[], [TranscriptSegment(start: 0, end: 2, text: "Hi.")]] },
+                                                       diarize: { _ in throw Boom() })
+        var manifest = try MeetingManifest.load(from: final)
+        XCTAssertEqual(manifest.status, .ready)
+        XCTAssertNil(manifest.speakers)
+        XCTAssertEqual((try readJSON(final, "transcript") as [TranscriptSegment]).map(\.speaker), ["others"])
+        try validate(final)
+
+        (dir, _) = try await makeMeetingPartial(shared: false)
+        final = try await MeetingProcessor.process(partial: dir, transcribe: { _, _ in [[TranscriptSegment(start: 0, end: 2, text: "Hello?")], []] },
+                                                   diarize: { _ in XCTFail("nothing to diarize"); return [] })
+        manifest = try MeetingManifest.load(from: final)
+        XCTAssertEqual(manifest.speakers, [])
         try validate(final)
     }
 
@@ -241,4 +276,159 @@ private func pcm(_ samples: ArraySlice<Float>, at frame: Int) -> CMSampleBuffer 
                                                          presentationTimeStamp: CMTime(value: CMTimeValue(frame), timescale: 48_000),
                                                          packetDescriptions: nil, sampleBufferOut: &buffer)
     return buffer!
+}
+
+/// 044: Others lines get diarized speakers, numbered by first appearance; a line is split where the speaker changes.
+final class MeetingSpeakersTests: XCTestCase {
+    func seg(_ start: Double, _ end: Double, _ text: String, words: [TranscriptSegment.Word]? = nil) -> TranscriptSegment {
+        TranscriptSegment(start: start, end: end, text: text, words: words)
+    }
+    func turn(_ start: Double, _ end: Double, _ speaker: String) -> SpeakerTurn { SpeakerTurn(start: start, end: end, speaker: speaker) }
+    func word(_ start: Double, _ end: Double, _ text: String) -> TranscriptSegment.Word { .init(start: start, end: end, text: text) }
+
+    func testTwoVoicesInTurnAreNumberedByFirstSpeaking() {
+        // The diarizer's own labels mean nothing: "7" speaks first, so it is s1.
+        let (lines, speakers) = MeetingSpeakers.assign(
+            [seg(0.5, 3.5, "Hello."), seg(5.5, 8.5, "Hi, it's me."), seg(10, 11.5, "Welcome.")],
+            turns: [turn(0, 4, "7"), turn(5, 9, "3"), turn(10, 12, "7")])
+        XCTAssertEqual(lines.map(\.speaker), ["s1", "s2", "s1"])
+        XCTAssertEqual(lines.map(\.text), ["Hello.", "Hi, it's me.", "Welcome."])
+        XCTAssertEqual(speakers, [.init(id: "s1", talkSec: 6), .init(id: "s2", talkSec: 4)])
+    }
+
+    func testALineGoesToTheVoiceThatTalksMostInIt() {
+        let (lines, _) = MeetingSpeakers.assign([seg(0, 10, "A long line.")], turns: [turn(0, 3, "A"), turn(3, 10, "B")])
+        XCTAssertEqual(lines.map(\.speaker), ["s1"])
+        XCTAssertEqual(lines.map(\.text), ["A long line."])
+    }
+
+    func testALineIsSplitAtTheWordWhereTheSpeakerChanges() {
+        let words = [word(0, 0.5, " Yes,"), word(0.5, 1, " I"), word(1, 2, " agree."),
+                     word(2.5, 3, " Next"), word(3, 4, " point"), word(4, 5, " please.")]
+        let (lines, speakers) = MeetingSpeakers.assign([seg(0, 5, "Yes, I agree. Next point please.", words: words)],
+                                                       turns: [turn(0, 2.2, "A"), turn(2.3, 5, "B")])
+        XCTAssertEqual(lines, [TranscriptSegment(start: 0, end: 2, text: "Yes, I agree.", speaker: "s1"),
+                               TranscriptSegment(start: 2.5, end: 5, text: "Next point please.", speaker: "s2")])
+        XCTAssertEqual(speakers.map(\.id), ["s1", "s2"])
+    }
+
+    func testAWordOrTwoOfAnotherVoiceDoesNotSplitALine() {
+        let words = [word(0, 1, " One"), word(1, 2, " two"), word(2, 2.3, " three"), word(2.3, 3.5, " four"), word(3.5, 4.5, " five.")]
+        let (lines, speakers) = MeetingSpeakers.assign([seg(0, 4.5, "One two three four five.", words: words)],
+                                                       turns: [turn(0, 2, "A"), turn(2, 2.3, "B"), turn(2.3, 4.5, "A")])
+        XCTAssertEqual(lines.map(\.text), ["One two three four five."])
+        XCTAssertEqual(lines.map(\.speaker), ["s1"])
+        XCTAssertEqual(speakers.map(\.id), ["s1"], "a voice with no line of its own is not a speaker")
+    }
+
+    func testOneOtherVoiceIsSpeaker1AndNobodyGivesNoSpeakers() {
+        let (lines, speakers) = MeetingSpeakers.assign([seg(0, 2, "Hi."), seg(3, 5, "Bye.")], turns: [turn(0, 5, "x")])
+        XCTAssertEqual(lines.map(\.speaker), ["s1", "s1"])
+        XCTAssertEqual(speakers, [.init(id: "s1", talkSec: 5)])
+        let none = MeetingSpeakers.assign([], turns: [])
+        XCTAssertEqual(none.lines, [])
+        XCTAssertEqual(none.speakers, [])
+    }
+
+    func testALineOutsideEveryTurnGoesToTheNearestVoice() {
+        let (lines, _) = MeetingSpeakers.assign([seg(0, 1, "First."), seg(20, 21, "Late.")], turns: [turn(0, 1, "A"), turn(10, 12, "B")])
+        XCTAssertEqual(lines.map(\.speaker), ["s1", "s2"])
+    }
+
+    func testMergeKeepsSpeakerIdsAndDropsWords() {
+        let merged = MeetingTranscript.merge(me: [seg(1, 2, "Me.")], others: [TranscriptSegment(start: 0, end: 1, text: "Hi.", speaker: "s1", words: [word(0, 1, "Hi.")]),
+                                                                              seg(3, 4, "Plain.")])
+        XCTAssertEqual(merged.map(\.speaker), ["s1", "me", "others"])
+        XCTAssertNil(merged[0].words)
+    }
+
+    func testRenameSavesTheNameAndEmptyGoesBackToSpeakerN() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("schema/fixtures/sample-meeting")
+        try FileManager.default.copyItem(at: fixture, to: dir)
+        var m = try MeetingManifest.load(from: dir)
+        XCTAssertEqual(m.speakerName("s1"), "Anna")
+        XCTAssertEqual(m.speakerName("s2"), "Speaker 2")
+        XCTAssertEqual(m.speakerName("me"), "Me")
+        XCTAssertEqual(m.people, "Me + 2 others (Zoom)")
+        try MeetingManifest.rename(speaker: "s2", to: "  Bo  ", in: dir)
+        m = try MeetingManifest.load(from: dir)
+        XCTAssertEqual(m.speakerName("s2"), "Bo")
+        try MeetingManifest.rename(speaker: "s1", to: "   ", in: dir)
+        m = try MeetingManifest.load(from: dir)
+        XCTAssertNil(m.speakers?[0].name)
+        XCTAssertEqual(m.speakerName("s1"), "Speaker 1")
+        XCTAssertEqual(m.speakers?.map(\.talkSec), [17, 14.2], "the rest of the manifest is kept")
+    }
+}
+
+/// 044: Me and the first six voices differ in lightness and read at 4.5:1 on both windows' backgrounds, dark and light.
+final class SpeakerColorTests: XCTestCase {
+    func luminance(_ hex: UInt32) -> Double {
+        func lin(_ c: UInt32) -> Double { let c = Double(c) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(hex >> 16 & 0xFF) + 0.7152 * lin(hex >> 8 & 0xFF) + 0.0722 * lin(hex & 0xFF)
+    }
+    func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    func testVoicesDifferInLightnessAndReadOnTheBackground() {
+        let colors = [(dark: UInt32(0xA9D1FF), light: UInt32(0x123F85))] + Speaker.voiceHexes  // Me first, as Speaker.me
+        // The after-recording window and cards, a dark Recordings window; a light Recordings window.
+        for c in colors {
+            for bg: UInt32 in [0x1A1C20, 0x15171A, 0x1E1E1E, 0x232428] { XCTAssertGreaterThanOrEqual(contrast(c.dark, bg), 4.5, String(c.dark, radix: 16)) }
+            for bg: UInt32 in [0xFFFFFF, 0xF5F5F5, 0xECECEC] { XCTAssertGreaterThanOrEqual(contrast(c.light, bg), 4.5, String(c.light, radix: 16)) }
+        }
+        for scheme in [colors.map(\.dark), colors.map(\.light)] {
+            let l = scheme.map(luminance).sorted()
+            for (a, b) in zip(l, l.dropFirst()) { XCTAssertGreaterThan(b / a, 1.1, "two colours with about the same lightness") }
+        }
+        XCTAssertEqual(Speaker.color("s7"), Speaker.color("s1"), "a seventh voice starts the list again")
+    }
+}
+
+/// 044: the real FluidAudio diarizer on two macOS voices taking turns. Run with RECORDER_E2E=1 (downloads its models once).
+/// RECORDER_DIARIZE_MINUTES=60 repeats the talk to that length and prints how long diarizing took.
+final class DiarizerEndToEndTests: XCTestCase {
+    func say(_ voice: String, _ text: String) throws -> [Float] {
+        let caf = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: caf) }
+        try Process.run(URL(fileURLWithPath: "/usr/bin/say"), arguments: ["-v", voice, "-o", caf.path, "--data-format=LEF32@16000", text]).waitUntilExit()
+        let file = try AVAudioFile(forReading: caf)
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+    }
+
+    func testTwoVoicesAreToldApart() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RECORDER_E2E"] == "1", "set RECORDER_E2E=1")
+        let gap = [Float](repeating: 0, count: 8_000)
+        let a1 = try say("Samantha", "Thanks for joining everyone. Can you share the sign-up page so we can all look at the error together?")
+        let b1 = try say("Daniel", "Sure. When the password is too short, it just says undefined under the button, which is not helpful at all.")
+        let a2 = try say("Samantha", "Right. It should say the password must be at least eight characters, right under the password field.")
+        let b2 = try say("Daniel", "And can we keep the email after a failed attempt? People really hate typing it in again and again.")
+        let talk = a1 + gap + b1 + gap + a2 + gap + b2 + gap
+        let minutes = Double(ProcessInfo.processInfo.environment["RECORDER_DIARIZE_MINUTES"] ?? "") ?? 0
+        let samples = minutes > 0 ? Array(repeating: talk, count: Int((minutes * 60 * 16_000 / Double(talk.count)).rounded(.up))).flatMap { $0 } : talk
+
+        _ = try await ModelInstaller.diarizerModels()  // the one-time download is not part of the timing
+        let started = Date()
+        let turns = try await Diarizer.turns(samples: samples)
+        let took = Date().timeIntervalSince(started)
+        print(String(format: "Diarized %.1f min of audio in %.1f s (%d turns, %d voices)", Double(samples.count) / 16_000 / 60, took,
+                     turns.count, Set(turns.map(\.speaker)).count))
+
+        let end = { (n: Int) in Double(n) / 16_000 }
+        var t = 0.0
+        let lines = [a1, b1, a2, b2].enumerated().map { i, s -> TranscriptSegment in
+            defer { t += end(s.count + gap.count) }
+            return TranscriptSegment(start: t, end: t + end(s.count), text: "line \(i)")
+        }
+        let (assigned, speakers) = MeetingSpeakers.assign(lines, turns: turns.filter { $0.start < end(talk.count) })
+        print("E2E speakers:", assigned.map { $0.speaker ?? "?" }, speakers)
+        XCTAssertEqual(assigned.map(\.speaker), ["s1", "s2", "s1", "s2"])
+    }
 }

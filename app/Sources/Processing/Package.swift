@@ -65,8 +65,17 @@ struct MeetingManifest: Codable, Equatable, Sendable {
     var capture: Capture
     var transcription: Manifest.Transcription
     var audio: Audio
+    /// 044: the other voices in order of first speaking; nil when Others isn't split by voice (before 044, or diarization failed).
+    var speakers: [Speaker]?
     var counts: Manifest.Counts
     var tokenEstimate: Int
+
+    /// One other voice: `id` is the transcript's `speaker` ("s1", …); `name` nil means `Speaker <n>`.
+    struct Speaker: Codable, Equatable, Sendable {
+        var id: String
+        var name: String?
+        var talkSec: Double
+    }
 
     /// Throws `.notA(.meeting)` for a recording or a guide.
     static func load(from dir: URL) throws -> MeetingManifest { try loadManifest(dir, kind: .meeting) }
@@ -75,8 +84,13 @@ struct MeetingManifest: Codable, Equatable, Sendable {
 struct TranscriptSegment: Codable, Equatable, Sendable {
     var start, end: Double
     var text: String
-    /// Meetings: `"me"` (microphone) or `"others"` (system audio) for now; any string, so names can come later.
+    /// Meetings: `"me"` (microphone), `"others"` (system audio not split by voice) or a speaker id (044); any string.
     var speaker: String? = nil
+    /// Word times of a meeting line while it is processed (044 splits lines by them); never written.
+    var words: [Word]? = nil
+
+    struct Word: Equatable, Sendable { var start, end: Double; var text: String }
+    private enum CodingKeys: String, CodingKey { case start, end, text, speaker }
 }
 
 struct Click: Codable, Equatable, Sendable {

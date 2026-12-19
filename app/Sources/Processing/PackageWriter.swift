@@ -5,7 +5,8 @@ import Foundation
 /// so readers never see a half-written one. On failure the manifest says `failed` and the folder is still renamed,
 /// so the user can find and delete it.
 enum PackageWriter {
-    enum Step: Int, CaseIterable { case frames, transcript, matching, package }
+    /// `speakers` is a meeting's only (044), `matching` a recording's.
+    enum Step: Int, CaseIterable { case frames, transcript, matching, speakers, package }
 
     /// Progress and results as soon as each exists, so the window can show them before the package is written.
     enum Event: Equatable, Sendable {

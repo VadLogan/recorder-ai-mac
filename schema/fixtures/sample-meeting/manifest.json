@@ -32,6 +32,17 @@
       "bundleId": "us.zoom.xos"
     }
   },
+  "speakers": [
+    {
+      "id": "s1",
+      "name": "Anna",
+      "talkSec": 17.0
+    },
+    {
+      "id": "s2",
+      "talkSec": 14.2
+    }
+  ],
   "counts": {
     "frames": 3,
     "clicks": 0,
