@@ -24,6 +24,8 @@ struct StillMark: Equatable {
     var point: CGPoint?
     /// The exact strokes (drawing), in the order drawn.
     var strokes: [[CGPoint]] = []
+    /// Strokes of earlier drawing marks (B-043), drawn lighter on the still file only; no badge, no ring.
+    var earlier: [[CGPoint]] = []
     /// The target's size in points; the still shows the whole target.
     let size: CGSize
 }
@@ -93,15 +95,22 @@ enum StillMarker {
                 ctx.strokePath()
             }
         }
+        func lines(_ strokes: [[CGPoint]]) {
+            for s in strokes where !s.isEmpty {
+                let path = CGMutablePath()
+                path.addLines(between: s.map { StillGeometry.map($0, from: mark.size, onto: rect) })
+                stroke(path, 3 * px)
+            }
+        }
+        /// Earlier marks' strokes at 60%, so the mark's own stands out.
+        ctx.setAlpha(0.6)
+        lines(mark.earlier)
+        ctx.setAlpha(1)
         if let p = mark.point {
             let q = StillGeometry.map(p, from: mark.size, onto: rect), d = ring(w)
             stroke(CGPath(ellipseIn: CGRect(x: q.x - d / 2, y: q.y - d / 2, width: d, height: d), transform: nil), d / 12)
         }
-        for s in mark.strokes where !s.isEmpty {
-            let path = CGMutablePath()
-            path.addLines(between: s.map { StillGeometry.map($0, from: mark.size, onto: rect) })
-            stroke(path, 3 * px)
-        }
+        lines(mark.strokes)
         return ctx.makeImage() ?? image
     }
 }

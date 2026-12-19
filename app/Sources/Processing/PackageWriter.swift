@@ -77,12 +77,11 @@ enum PackageWriter {
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = .zero
-        for (mark, entry) in kept {
+        for ((mark, entry), still) in zip(kept, stillMarks(kept, size: size)) {
             // ponytail: mark times count from Record, the video from its first frame a moment later; 0.1 s back covers that gap.
             let t = min(max(0, entry.type == .click ? entry.t - 0.1 : entry.t), max(0, duration - 0.05))
             let (image, _) = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600))
-            let drawn = StillMarker.draw(StillMark(n: entry.n, kind: entry.type, point: mark.point,
-                                                   strokes: mark.stroke.isEmpty ? [] : [mark.stroke], size: size), on: image)
+            let drawn = StillMarker.draw(still, on: image)
             try KeyFrames.writeJPEG(drawn, to: dir.appendingPathComponent(entry.still))
             if let path = entry.path {
                 try fm.createDirectory(at: dir.appendingPathComponent("strokes"), withIntermediateDirectories: true)
@@ -92,6 +91,17 @@ enum PackageWriter {
         let entries = kept.map(\.entry)
         try writeJSON(entries, dir, "marks")
         return entries
+    }
+
+    /// Each kept mark as drawn on its still: its own point or stroke, plus the strokes of every earlier kept drawing mark
+    /// (B-043), so the last still shows the whole drawing. Only kept marks count, so every stroke is in some strokes/<n>.json.
+    static func stillMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], size: CGSize) -> [StillMark] {
+        var earlier: [[CGPoint]] = []
+        return kept.map { mark, entry in
+            let own = mark.stroke.isEmpty ? [] : [mark.stroke]
+            defer { earlier += own }
+            return StillMark(n: entry.n, kind: entry.type, point: mark.point, strokes: own, earlier: earlier, size: size)
+        }
     }
 
     /// First transcript phrase, cut to 60 characters at a word boundary.
