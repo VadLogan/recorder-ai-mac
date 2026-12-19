@@ -255,7 +255,7 @@ struct HUDContent: View {
             .foregroundStyle(color)
             // The panel is sized once at start; room for "10:00" and "Can't hear you" so nothing clips later.
             .frame(width: 92, alignment: .leading)
-            .help(status.help)
+            .hudHelp(status.help)
             Capsule().fill(.white.opacity(0.2)).frame(width: 32, height: 6)
                 .overlay(alignment: .leading) { Capsule().fill(color).frame(width: 32 * CGFloat(micLevel), height: 6) }
                 .accessibilityLabel("Microphone level")
@@ -264,7 +264,7 @@ struct HUDContent: View {
                 Text("\(clicks) clicks").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .fixedSize()
-            .help("Approximate cost of handing over the recording")
+            .hudHelp("Approximate cost of handing over the recording")
             Rectangle().fill(Color(white: 0.24)).frame(width: 1, height: 22).accessibilityHidden(true)
             MarkToolPicker(tool: tool, select: select)
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
@@ -303,7 +303,7 @@ struct MeetingHUDContent: View {
             // The panel is sized once at start: room for "≈ 12.3k tokens".
             Text("≈ \(TokenEstimator.format(tokens)) tokens").fontWeight(.semibold).monospacedDigit().fixedSize()
                 .frame(minWidth: 112, alignment: .leading)
-                .help("Approximate cost of handing over the meeting")
+                .hudHelp("Approximate cost of handing over the meeting")
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -321,7 +321,7 @@ struct MeetingHUDContent: View {
                     Capsule().fill(RecordingStatus.Color.green.hud).frame(width: 40 * CGFloat(value), height: 6)
                 }
         }
-        .help(help)
+        .hudHelp(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) level")
         .accessibilityValue("\(Int(value * 100)) percent")
@@ -349,9 +349,8 @@ struct MarkToolPicker: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(Self.help(t))
+                .hudHelp(Self.help(t))
                 .accessibilityLabel(t == .point ? "Point" : "Draw, only draws")
-                .accessibilityHint(Self.help(t))
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
