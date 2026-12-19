@@ -50,16 +50,16 @@ struct SpeakersCard: View {
         if editing == s.id {
             VStack(alignment: .leading, spacing: 4) {
                 row(dot: Speaker.color(s.id), talk: s.talkSec) {
-                    TextField("Speaker \(n)", text: $draft)
+                    TextField(manifest.defaultSpeakerName(n - 1), text: $draft)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 13, weight: .semibold))
                         .focused($focused)
-                        .accessibilityLabel("Name of Speaker \(n)")
+                        .accessibilityLabel("Name of \(manifest.defaultSpeakerName(n - 1))")
                         .onSubmit { save(s.id) }
                         .onExitCommand { editing = nil }
                         .onChange(of: focused) { _, isFocused in if !isFocused, editing == s.id { save(s.id) } }
                 }
-                Text("Speaker \(n) · Return to save, Esc to cancel").font(.system(size: 11)).foregroundStyle(secondary)
+                Text("\(manifest.defaultSpeakerName(n - 1)) · Return to save, Esc to cancel").font(.system(size: 11)).foregroundStyle(secondary)
                     .padding(.leading, 18)
             }
         } else {

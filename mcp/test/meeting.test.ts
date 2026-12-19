@@ -62,7 +62,7 @@ test("list_meetings: only meetings, newest first, with what was shared", async (
   ]);
 });
 
-test("get_meeting without id: header with speakers, named transcript, scene frames, estimate", async () => {
+test("get_meeting without id: header with speakers, named transcript (an unnamed voice of one app reads its name, B-045), scene frames, estimate", async () => {
   const r = await call(await library(), "get_meeting");
   expect(r.isError).toBeFalsy();
   const [head, ...labels] = texts(r);
@@ -71,10 +71,10 @@ test("get_meeting without id: header with speakers, named transcript, scene fram
     "🤖 Recorder meeting · “Thanks for joining. Can you share the sign-up page?”",
     "0:01:02 · window · Me + 2 others (Zoom) · 3 frames · voice in en",
     `id ${MEET}, recorded 2026-12-08T10:00:00Z`,
-    "Speakers: Me, Anna, Speaker 2",
+    "Speakers: Me, Anna, Zoom 2",
   ]);
   expect(lines).toContain("[0:01] Anna: Thanks for joining. Can you share the sign-up page?");
-  expect(lines).toContain("[0:11] Speaker 2: When the password is too short it just says undefined under the button.");
+  expect(lines).toContain("[0:11] Zoom 2: When the password is too short it just says undefined under the button.");
   expect(lines).toContain("[0:05] Me: Sure, sharing the Safari window now. This is the form from the last release.");
   expect(labels).toEqual(["Frame 0001 at 00:00.0 (interval)", "Frame 0002 at 00:21.4 (scene)", "Frame 0003 at 00:44.8 (scene)"]);
   expect(images(r)).toHaveLength(3);
@@ -102,7 +102,7 @@ async function oldMeeting(root: string) {
   await writeFile(file, JSON.stringify(t.map((s: any) => ({ ...s, speaker: s.speaker === "me" ? "me" : "others" }))));
 }
 
-test("get_meeting on a meeting from before 044: Me + Others, no Speakers line", async () => {
+test("get_meeting on a meeting from before 044: Me + Others, no Speakers line, others lines read the app's name (B-045)", async () => {
   const root = await library();
   await oldMeeting(root);
   const lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
@@ -112,17 +112,27 @@ test("get_meeting on a meeting from before 044: Me + Others, no Speakers line", 
     `id ${MEET}, recorded 2026-12-08T10:00:00Z`,
     "Me is the user's microphone; Others is the system audio (the other people on the call). Times are from the start.",
   ]);
-  expect(lines).toContain("[0:01] Others: Thanks for joining. Can you share the sign-up page?");
+  expect(lines).toContain("[0:01] Zoom: Thanks for joining. Can you share the sign-up page?");
   expect(lines.some((l: string) => l.startsWith("Speakers:"))).toBe(false);
 });
 
-test("get_meeting: one other voice, an empty name reads Speaker n, nobody else reads Me only", async () => {
+test("get_meeting with all apps' sound (no systemApp): Others and Speaker n as before (B-045)", async () => {
+  const root = await library();
+  await editManifest(root, MEET, (m) => (delete m.audio.systemApp, m));
+  let lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
+  expect(lines[3]).toBe("Speakers: Me, Anna, Speaker 2");
+  await oldMeeting(root);
+  lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
+  expect(lines).toContain("[0:01] Others: Thanks for joining. Can you share the sign-up page?");
+});
+
+test("get_meeting: one other voice, an empty name reads the app's name alone (B-045), nobody else reads Me only", async () => {
   const root = await library();
   await editManifest(root, MEET, (m) => ({ ...m, speakers: [{ id: "s1", name: "  ", talkSec: 31.2 }] }));
   let lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
   expect(lines[1]).toBe("0:01:02 · window · Me + 1 other (Zoom) · 3 frames · voice in en");
-  expect(lines[3]).toBe("Speakers: Me, Speaker 1");
-  expect(lines).toContain("[0:01] Speaker 1: Thanks for joining. Can you share the sign-up page?");
+  expect(lines[3]).toBe("Speakers: Me, Zoom");
+  expect(lines).toContain("[0:01] Zoom: Thanks for joining. Can you share the sign-up page?");
   await editManifest(root, MEET, (m) => ({ ...m, speakers: [] }));
   lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
   expect(lines[1]).toBe("0:01:02 · window · Me only (Zoom) · 3 frames · voice in en");

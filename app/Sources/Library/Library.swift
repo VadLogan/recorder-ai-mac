@@ -34,13 +34,23 @@ extension MeetingManifest {
         return who + (audio.systemApp.map { " (\($0.name))" } ?? "")
     }
 
-    /// "Me", "Others", a speaker's name, or "Speaker <n>" for an unnamed one; any other string as it is.
+    /// "Me", "Others", a speaker's name, or `defaultSpeakerName` for an unnamed one; any other string as it is.
+    /// When Others is one app (B-045), "others" reads the app's name.
     func speakerName(_ speaker: String) -> String {
-        guard let i = speakers?.firstIndex(where: { $0.id == speaker }) else { return Recorder.Speaker.name(speaker) }
-        return speakers![i].name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? "Speaker \(i + 1)"
+        guard let i = speakers?.firstIndex(where: { $0.id == speaker }) else {
+            return speaker == "others" ? audio.systemApp?.name ?? "Others" : Recorder.Speaker.name(speaker)
+        }
+        return speakers![i].name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? defaultSpeakerName(i)
     }
 
-    /// Renames a speaker in the package's `manifest.json`, rewritten atomically; a blank name goes back to `Speaker <n>`.
+    /// The name of the unnamed speaker at `index`: "Speaker <n>", or, when Others is one app (B-045), "YouTube"
+    /// ("YouTube <n>" when there are several speakers).
+    func defaultSpeakerName(_ index: Int) -> String {
+        guard let app = audio.systemApp?.name else { return "Speaker \(index + 1)" }
+        return (speakers?.count ?? 0) > 1 ? "\(app) \(index + 1)" : app
+    }
+
+    /// Renames a speaker in the package's `manifest.json`, rewritten atomically; a blank name goes back to the default (`defaultSpeakerName`).
     static func rename(speaker id: String, to name: String, in dir: URL) throws {
         var m = try load(from: dir)
         guard let i = m.speakers?.firstIndex(where: { $0.id == id }) else { return }

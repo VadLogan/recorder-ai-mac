@@ -44,8 +44,10 @@ enum MeetingText {
     }
 
     /// The Others level's label: "Others", "Others · Zoom", or "Zoom quit" once the app has quit.
-    /// `notice`: Area's first seconds (043), which app's sound is recorded.
-    static func othersLabel(_ others: OthersApp?, quit: Bool, notice: Bool = false) -> String {
+    /// `notice`: Area's first seconds (043), which app's sound is recorded. `noAccess`: audio capture is off for Recorder
+    /// or the tap failed (B-044); Me records on.
+    static func othersLabel(_ others: OthersApp?, quit: Bool, notice: Bool = false, noAccess: Bool = false) -> String {
+        if noAccess { return "No access to app sound" }
         if notice { return others.map { "Recording \($0.name)’s sound" } ?? "No app in front: recording all apps’ sound" }
         guard let others else { return "Others" }
         return quit ? "\(others.name) quit" : "Others · \(others.name)"
@@ -112,28 +114,7 @@ enum OthersMenu {
 
     /// Bundle ids of the processes whose audio output is running (Core Audio, macOS 14.4+). Nil when the list can't be read.
     static func playingBundleIDs() -> Set<String>? {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
-                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
-        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
-        var result = Set<String>()
-        for process in processes {
-            var running: UInt32 = 0
-            var runningSize = UInt32(MemoryLayout<UInt32>.size)
-            var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningOutput,
-                                               mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            guard AudioObjectGetPropertyData(process, &a, 0, nil, &runningSize, &running) == noErr, running != 0 else { continue }
-            var bundle: Unmanaged<CFString>?
-            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            a.mSelector = kAudioProcessPropertyBundleID
-            guard AudioObjectGetPropertyData(process, &a, 0, nil, &bundleSize, &bundle) == noErr,
-                  let id = bundle?.takeRetainedValue() as String?, !id.isEmpty else { continue }
-            result.insert(id)
-        }
-        return result
+        OthersTap.processes().map { Set($0.filter(\.playing).compactMap(\.bundleID)) }
     }
 }
 
@@ -256,7 +237,10 @@ final class MeetingWriter: @unchecked Sendable {
     /// Silence on `track` from where it ends (or the session's start) up to `time`, in `buffer`'s format, a second at a time.
     private func fillSilence(_ input: AVAssetWriterInput, _ track: Track, until time: CMTime, like buffer: CMSampleBuffer) -> Bool {
         guard let description = buffer.formatDescription else { return true }
-        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        return fillSilence(input, track, until: time, format: AVAudioFormat(cmAudioFormatDescription: description))
+    }
+
+    private func fillSilence(_ input: AVAssetWriterInput, _ track: Track, until time: CMTime, format: AVAudioFormat) -> Bool {
         var at = ends[track] ?? start
         while time - at > Self.gap {
             let frames = AVAudioFrameCount(min(format.sampleRate, ((time - at).seconds * format.sampleRate).rounded()))
@@ -302,6 +286,14 @@ final class MeetingWriter: @unchecked Sendable {
             queue.async { [self] in
                 guard started, writer.status == .writing else {
                     return c.resume(throwing: writer.error ?? CaptureError.notFound("meeting's sound"))
+                }
+                // A track that got nothing (the Others tap never delivered, B-044) is silence to the end: tracks are
+                // read by position, Me then Others, so neither may be missing.
+                let end = ends.values.max() ?? start
+                for (track, input, channels) in [(Track.me, me, 1), (.others, others, 2)] where ends[track] == nil {
+                    if let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: AVAudioChannelCount(channels)) {
+                        _ = fillSilence(input, track, until: end, format: format)
+                    }
                 }
                 video?.markAsFinished()
                 me.markAsFinished()

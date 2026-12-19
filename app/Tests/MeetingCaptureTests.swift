@@ -82,6 +82,7 @@ final class MeetingCaptureTests: XCTestCase {
         XCTAssertEqual(MeetingText.othersLabel(nil, quit: false), "Others")
         XCTAssertEqual(MeetingText.othersLabel(zoom, quit: false), "Others · Zoom")
         XCTAssertEqual(MeetingText.othersLabel(zoom, quit: true), "Zoom quit")
+        XCTAssertEqual(MeetingText.othersLabel(zoom, quit: false, noAccess: true), "No access to app sound", "B-044: audio capture denied")
         let window = CaptureTarget(mode: .window, displayID: 1, rect: .zero, appName: "Call", meeting: .init())
         XCTAssertEqual(MeetingText.sharing(window), "App window · Call")
         XCTAssertEqual(MeetingText.sharing(CaptureTarget(mode: .screen, displayID: 1, rect: .zero, meeting: .init(audioOnly: true))), "Audio only")
@@ -114,6 +115,24 @@ final class MeetingCaptureTests: XCTestCase {
         XCTAssertEqual(helpers(youtube), ["com.google.Chrome.helper", "com.google.Chrome.helper.Renderer", youtube])
         XCTAssertEqual(helpers(edgeApp), ["com.microsoft.edgemac.helper", edgeApp])
         XCTAssertEqual(helpers("\(own).app.x"), [], "Recorder never")
+    }
+
+    /// B-044: which Core Audio processes the Others tap holds (one app) or leaves out (all apps).
+    func testTheTapsProcesses() {
+        let own = "io.github.vadlogan.recorder", ownPID: pid_t = 100
+        let youtube = "com.google.Chrome.app.agimnkijcaahngcdmfeangaknmldooml"
+        var list: [OthersTap.Process] = [
+            .init(id: 1, bundleID: youtube, pid: 10), .init(id: 2, bundleID: "com.google.Chrome", pid: 11),
+            .init(id: 3, bundleID: "us.zoom.xos", pid: 12), .init(id: 4, bundleID: own, pid: ownPID),
+            .init(id: 5, bundleID: "\(own).helper", pid: 101), .init(id: 6, bundleID: nil, pid: ownPID), .init(id: 7, bundleID: nil, pid: 13),
+        ]
+        func tap(_ app: String?) -> OthersTap.Selection { OthersTap.selection(list, app: app, own: own, ownPID: ownPID) }
+        XCTAssertEqual(tap(youtube), .only([1]), "no helper playing yet: the web app's own process only")
+        list.append(.init(id: 8, bundleID: "com.google.Chrome.helper", pid: 14))
+        XCTAssertEqual(tap(youtube), .only([1, 8]), "the browser helper that starts on play is added")
+        XCTAssertEqual(tap("us.zoom.xos"), .only([3]))
+        XCTAssertEqual(tap(own), .only([]), "Recorder never, even picked")
+        XCTAssertEqual(tap(nil), .allBut([4, 5, 6]), "all apps: every process but Recorder's")
     }
 
     func testTheAppOnTopOfTheArea() {
@@ -290,6 +309,32 @@ final class MeetingCaptureTests: XCTestCase {
         XCTAssertEqual(sound(others) ?? -1, 0, accuracy: 0.15)
         XCTAssertEqual(sound(others, from: 2.5) ?? -1, 6, accuracy: 0.15, "Others comes back at 6 s, after its pause")
         XCTAssertEqual(Double(me.count) / 16_000, 8, accuracy: 0.2)
+    }
+
+    /// B-044: the Others tap never delivered (access off, no output device), yet the file still holds Me then Others,
+    /// Others silent to the end: tracks are read by position, so a missing Others would leave Me alone and a missing Me
+    /// would read Others as Me.
+    func testATrackThatGotNothingIsSilenceToTheEnd() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = try MeetingWriter(dir: dir, videoSize: nil)
+        let step = 4_800, rate = 48_000, offset = 1_000 * rate
+        for frame in stride(from: 0, to: 3 * rate, by: step) {
+            let tone = ArraySlice((0..<step).map { sin(Float($0) * 0.06) * 0.5 })
+            writer.queue.sync { writer.append(mono(tone, at: offset + frame), to: .me) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await writer.finish()
+
+        let asset = AVURLAsset(url: dir.appendingPathComponent("audio.m4a"))
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 2, "Others is in the file even though nothing came")
+        guard tracks.count == 2 else { return }
+        let me = try samples(tracks[0], asset), others = try samples(tracks[1], asset)
+        XCTAssertGreaterThan(me.map(abs).max() ?? 0, 0.1, "the first track is still Me")
+        XCTAssertEqual(others.map(abs).max() ?? 1, 0, accuracy: 0.001)
+        XCTAssertEqual(Double(others.count) / 16_000, 3, accuracy: 0.2, "Others is silence to the end")
     }
 }
 
