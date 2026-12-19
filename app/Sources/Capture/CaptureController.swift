@@ -16,6 +16,8 @@ final class CaptureController {
     @ObservationIgnored private var panels: [NSPanel] = []
     /// Dots, strokes and Draw's event tap while recording (033).
     @ObservationIgnored private var marksOverlay: MarksOverlay?
+    /// 045: the bot's "Draw only draws" bubble.
+    @ObservationIgnored private var drawOnly: DrawOnlyBubblePanel?
     /// The after-recording window (013): one, reused for each Stop.
     @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
     /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
@@ -146,6 +148,8 @@ final class CaptureController {
     private func end() {
         marksOverlay?.close()
         marksOverlay = nil
+        drawOnly?.close()
+        drawOnly = nil
         HotKey.unregisterTools()
         panels.forEach { $0.orderOut(nil) }
         panels = []
@@ -165,10 +169,17 @@ final class CaptureController {
         // A meeting has no marks: clicks reach the apps untouched (037).
         let marks = session.meeting == nil ? MarksOverlay(session: session) : nil
         marksOverlay = marks
+        let bubble = DrawOnlyBubble()
+        // 045: after the tap callback returns, so the window server isn't kept waiting.
+        marks?.onBlocked = { [weak bubble] in DispatchQueue.main.async { bubble?.blocked() } }
+        let select: (MarkTool) -> Void = { [weak marks, weak bubble] tool in
+            marks?.select(tool)
+            if tool == .point { bubble?.hide() }
+        }
         // B-048: ⌃⌥P / ⌃⌥D only while a video records; the same path as the HUD buttons.
-        if let marks { HotKey.registerTools { [weak marks] in marks?.select($0) } }
+        if marks != nil { HotKey.registerTools(select) }
         let hud = KeyPanel(frame: .zero, level: .statusBar)
-        let host = NSHostingView(rootView: HUDView(session: session, select: { [weak marks] in marks?.select($0) },
+        let host = NSHostingView(rootView: HUDView(session: session, bubble: bubble, select: select,
                                                    stop: { [weak self] in self?.stop() }))
         hud.contentView = host
         let size = host.fittingSize
@@ -184,6 +195,7 @@ final class CaptureController {
         hud.setFrame(NSRect(origin: origin, size: size), display: true)
         hud.orderFrontRegardless()
         panels.append(hud)
+        if marks != nil { drawOnly = DrawOnlyBubblePanel(bubble: bubble, hud: hud) }
     }
 
     private static func alert(_ title: String, _ error: Error) {
@@ -209,6 +221,7 @@ extension RecordingStatus.Color {
 /// Canvas 4.1–4.2 with design 011/04–05. Fixed width so a status appearing later isn't clipped.
 private struct HUDView: View {
     let session: RecordingSession
+    let bubble: DrawOnlyBubble
     let select: (MarkTool) -> Void
     let stop: () -> Void
 
@@ -228,7 +241,8 @@ private struct HUDView: View {
     private var videoHUD: some View {
         HUDContent(elapsed: session.elapsed, status: session.status, micLevel: session.micLevel,
                    tokens: session.tokens, clicks: session.input.clicks.count,
-                   movable: session.target.mode != .area, tool: session.marks.tool, select: select, stop: stop)
+                   movable: session.target.mode != .area, tool: session.marks.tool, botOrange: bubble.isShowing,
+                   select: select, stop: stop)
     }
 }
 
@@ -244,6 +258,8 @@ struct HUDContent: View {
     var movable = false
     /// 033: Point | Draw, between the counts and Stop.
     var tool = MarkTool.point
+    /// 045: the bot's ink is orange while its "Draw only draws" bubble shows.
+    var botOrange = false
     var select: (MarkTool) -> Void = { _ in }
     let stop: () -> Void
 
@@ -251,7 +267,8 @@ struct HUDContent: View {
         let color = status.color.hud
         // Compact: long texts live in the tooltip (and in the menu).
         HStack(spacing: 12) {
-            HUDBot(status: status, animated: animated)
+            HUDBot(status: status, animated: animated,
+                   ink: botOrange ? NSColor(DrawOnlyBubbleView.orange).cgColor : CGColor(gray: 1, alpha: 1))
             VStack(alignment: .leading, spacing: 1) {
                 Text(formatDuration(elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
                 Text(status.short).font(.caption).opacity(0.85)
@@ -347,10 +364,7 @@ struct MarkToolPicker: View {
                 let on = t == tool
                 let ink = on ? Color(red: 1, green: 0xB4 / 255, blue: 0x8A / 255) : Color(white: 0.8)
                 Button { select(t) } label: {
-                    HStack(spacing: 4) {
-                        if t == .draw { Self.bot(ink) }
-                        Text(t.rawValue).font(.system(size: 12, weight: .semibold))
-                    }
+                    Text(t.rawValue).font(.system(size: 12, weight: .semibold)).fixedSize()
                         .foregroundStyle(ink)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(on ? Color(red: 0x3A / 255, green: 0x2A / 255, blue: 0x20 / 255) : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -358,7 +372,7 @@ struct MarkToolPicker: View {
                 }
                 .buttonStyle(.plain)
                 .hudHelp(Self.help(t))
-                .accessibilityLabel(t == .point ? "Point" : "Draw, only draws")
+                .accessibilityLabel(t.rawValue)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
@@ -371,17 +385,8 @@ struct MarkToolPicker: View {
     static func help(_ tool: MarkTool) -> String {
         switch tool {
         case .point: "Point: every click in the target is also a mark (⌃⌥P)"
-        case .draw: "Draw: you can only draw on the target; clicks don't reach the app. Switch to Point to click or do anything else. (⌃⌥D)"
+        case .draw: "Draw: drag in the target to draw a mark (⌃⌥D)"
         }
-    }
-
-    /// B-039: the bot head on Draw says the tool takes over the mouse.
-    private static func bot(_ ink: Color) -> some View {
-        Canvas { context, _ in
-            context.withCGContext { Bot.draw($0, BotPose(eyes: .open, light: nil), ink: NSColor(ink).cgColor, side: 12) }
-        }
-        .frame(width: 12, height: 12)
-        .accessibilityHidden(true)
     }
 }
 
@@ -393,6 +398,7 @@ struct HUDBot: View {
     var size: CGFloat = 28
     /// Overrides the status's accessibility label (016: "Listening, mark 2").
     var label: String?
+    var ink = CGColor(gray: 1, alpha: 1)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -403,7 +409,7 @@ struct HUDBot: View {
             let pose = Self.pose(status, at: still ? nil : timeline.date.timeIntervalSinceReferenceDate)
             Canvas { context, _ in
                 context.translateBy(x: overhang, y: overhang)
-                context.withCGContext { Bot.draw($0, pose, ink: CGColor(gray: 1, alpha: 1), side: size) }
+                context.withCGContext { Bot.draw($0, pose, ink: ink, side: size) }
             }
             .frame(width: size + 2 * overhang, height: size + 2 * overhang)
         }

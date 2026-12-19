@@ -77,7 +77,8 @@ final class DrawTap {
         case .leftMouseDown: kind = .down
         case .leftMouseDragged: kind = .dragged
         case .leftMouseUp: kind = .up
-        case .rightMouseDown, .rightMouseDragged, .rightMouseUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp, .scrollWheel:
+        case .rightMouseDown, .otherMouseDown: kind = .press
+        case .rightMouseDragged, .rightMouseUp, .otherMouseDragged, .otherMouseUp, .scrollWheel:
             kind = .other
         default:
             // Disabled by a timeout or user input: turn it back on.
@@ -154,6 +155,12 @@ final class MarksOverlay {
         follow()
         panel.orderFrontRegardless()
         session.tick = { [weak self] in self?.follow() }
+    }
+
+    /// 045: a blocked click in the target while Draw is on (called from the tap: keep it cheap).
+    var onBlocked: () -> Void {
+        get { tap.handler.onBlocked }
+        set { tap.handler.onBlocked = newValue }
     }
 
     /// Point or Draw from the HUD. Draw needs Accessibility: without it macOS is asked and Point stays.
