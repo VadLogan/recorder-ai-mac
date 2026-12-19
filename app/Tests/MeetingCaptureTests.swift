@@ -103,6 +103,19 @@ final class MeetingCaptureTests: XCTestCase {
         XCTAssertEqual(helpers("io.github.vadlogan"), [], "Recorder never")
     }
 
+    /// B-038: a Chromium web app (`<browser>.app.<id>`) plays through its browser's helper.
+    func testAChromiumWebAppAndItsBrowsersHelpers() {
+        let own = "io.github.vadlogan.recorder"
+        let youtube = "com.google.Chrome.app.agimnkijcaahngcdmfeangaknmldooml"
+        let edgeApp = "com.microsoft.edgemac.app.abc"
+        let running = ["com.google.Chrome", "com.google.Chrome.helper", "com.google.Chrome.helper.Renderer", youtube,
+                       "com.microsoft.edgemac", "com.microsoft.edgemac.helper", edgeApp, own, "\(own).helper"]
+        func helpers(_ app: String) -> [String] { running.filter { OthersSource.isPart($0, of: app, own: own) } }
+        XCTAssertEqual(helpers(youtube), ["com.google.Chrome.helper", "com.google.Chrome.helper.Renderer", youtube])
+        XCTAssertEqual(helpers(edgeApp), ["com.microsoft.edgemac.helper", edgeApp])
+        XCTAssertEqual(helpers("\(own).app.x"), [], "Recorder never")
+    }
+
     func testTheAppOnTopOfTheArea() {
         let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let other = CGRect(x: 1440, y: 0, width: 1920, height: 1080)

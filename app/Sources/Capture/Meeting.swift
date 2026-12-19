@@ -141,10 +141,13 @@ enum OthersMenu {
 /// Audio only → the pop-up's app (nil: all apps). One app always comes with its helpers.
 enum OthersSource {
     /// `id` is `app` or one of its helpers: bundle id `app` + "." (com.google.Chrome.helper); Safari also plays through
-    /// WebKit.GPU, shared by every WebKit app. Recorder (`own`) and its helpers never.
+    /// WebKit.GPU, shared by every WebKit app. A Chromium web app (`<browser>.app.<id>`) plays through its browser's
+    /// helper (`<browser>.helper`), shared by every tab (B-038). Recorder (`own`) and its helpers never.
     static func isPart(_ id: String, of app: String, own: String?) -> Bool {
         func extends(_ base: String) -> Bool { id == base || id.hasPrefix(base + ".") }
-        return !(own.map(extends) ?? false) && (extends(app) || (app == "com.apple.Safari" && id == "com.apple.WebKit.GPU"))
+        let browser = app.range(of: ".app.").map { String(app[..<$0.lowerBound]) }
+        return !(own.map(extends) ?? false) && (extends(app) || (app == "com.apple.Safari" && id == "com.apple.WebKit.GPU")
+            || (browser.map { extends($0 + ".helper") } ?? false))
     }
 
     /// The capture bar's Others for a target; Area's is picked at Start (`front`), so nil here.
