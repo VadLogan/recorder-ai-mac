@@ -87,7 +87,7 @@ function describeMarks(r: Recording, shown: Mark[]): string[] {
   return [
     "",
     "## Marks",
-    `Each mark is a task: a place the user pointed at (click) or drew around (drawing), and the words for it. Coordinates as for clicks; each mark's still follows the key frames, with the mark drawn on it in orange (a ring around a click, the strokes of a drawing).`,
+    `Each mark is a task: a place the user pointed at (click) or drew around (drawing), and the words for it. Coordinates as for clicks; each mark's still follows the key frames, with the mark drawn on it in orange (a ring around a click, the strokes of a drawing). The fainter strokes are earlier drawings (marks before it), shown so the last drawing's still has the whole picture; they are not part of this mark.`,
     shown.length < all ? `Showing mark${shown.length === 1 ? "" : "s"} ${shown.map((k) => k.n).join(", ")} of ${all}.` : `All ${all} marks follow.`,
     ...shown.flatMap((k) => {
       const p = r.progress.marks[k.n];

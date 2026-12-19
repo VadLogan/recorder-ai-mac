@@ -55,6 +55,8 @@ test("get_recording lists every mark after the clicks, then each still after the
   expect(head.indexOf("## Marks")).toBeGreaterThan(head.indexOf("## Clicks"));
   expect(head.indexOf("## Marks")).toBeLessThan(head.indexOf("## Key frames"));
   expect(head).toContain("All 3 marks follow.");
+  // B-046: stills also carry earlier drawings, fainter (B-043); the agent must not take them for the mark.
+  expect(head).toContain("fainter strokes are earlier drawings");
   expect(head).toContain(
     [
       "Mark 1 (click) at 00:08.9: done by claude, 2026-12-05T14:30:10Z",
