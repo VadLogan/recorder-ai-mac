@@ -200,6 +200,10 @@ struct AfterRecordingView: View {
         .onChange(of: job.url) { _, url in
             if url != nil { player.replace(with: job.media) }
         }
+        // B-040: the video is playable once the capture is finalized.
+        .onChange(of: job.isFinishing) { _, finishing in
+            if !finishing { player.replace(with: job.media) }
+        }
         .onChange(of: job.isReady, initial: true) { _, ready in
             guard ready, marks == nil, let url = job.url, let rect = job.manifest?.capture.rect else { return }
             marks = MarksModel(dir: url, size: CGSize(width: rect.width, height: rect.height))
@@ -675,6 +679,8 @@ struct StepsCard: View {
     /// Index of the running (or failed) step; the step count once ready. Step 0, the media, is done when the window opens.
     /// A meeting has no matching step (039).
     static func current(_ job: ProcessingJob) -> Int {
+        // B-040: step 0 runs while the capture is finalized, and fails there if finalizing does.
+        if job.isFinishing { return 0 }
         if job.isMeeting {
             guard !job.isReady else { return 5 }
             switch job.step { case .transcript?: return 2; case .speakers?: return 3; case .package?: return 4; default: return 1 }
@@ -688,18 +694,20 @@ struct StepsCard: View {
 
     static func rows(_ job: ProcessingJob) -> [Row] {
         let words = job.transcript.map(AfterRecordingView.words)
-        if let meeting = job.meeting {
+        if job.isMeeting {
+            let meeting = job.meeting
             return rows([
-                ("Meeting saved", "", "\(formatDuration(job.durationSec)) · \(meeting.people) · \(meeting.capture.mode.title)"),
+                ("Meeting saved", "Finishing the meeting",
+                 meeting.map { "\(formatDuration(job.durationSec)) · \($0.people) · \($0.capture.mode.title)" } ?? ""),
                 job.isAudioOnly ? ("Picking key frames", AfterRecordingView.audioOnlyFrames, AfterRecordingView.audioOnlyFrames)
                     : ("Picking key frames", "Where the shared screen changes", Self.frames(job.frames?.count ?? 0) + " where the screen changed"),
                 ("Transcribing voices", "Me and Others, on-device", "\(words ?? 0) words"),
-                ("Telling voices apart", "Others split by voice, on-device", Self.voicesDetail(meeting.speakers)),
+                ("Telling voices apart", "Others split by voice, on-device", Self.voicesDetail(meeting?.speakers)),
                 ("Packaging for the agent", "Transcript and frames", "Available to the recorder MCP server"),
             ], at: current(job), error: job.error)
         }
         return rows([
-            ("Video saved", "", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
+            ("Video saved", "Finishing the recording", "\(formatDuration(job.manifest?.durationSec ?? 0)) · screen, voice and clicks"),
             ("Picking key frames", "One around each click", "\(job.frames?.count ?? 0) frames around your clicks"),
             ("Transcribing voice", "On-device speech recognition", "\(words ?? 0) words"),
             ("Matching words to marks", "What you said after each mark", Self.marksDetail(job)),

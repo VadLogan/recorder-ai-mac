@@ -19,13 +19,36 @@ final class ProcessingJob {
     /// The final `<id>` folder, set once processing has finished (or failed: the folder is renamed either way).
     private(set) var url: URL?
     private(set) var error: String?
+    /// B-040: from Stop until the capture is finalized and the raw manifest written (`finished()`), so the window
+    /// can show at once.
+    private(set) var isFinishing: Bool
+    /// A meeting, known at Stop before its manifest exists.
+    private let meetingKind: Bool
 
-    init(partial: URL, marks: [RecordingMarks.Mark] = []) {
+    init(partial: URL, marks: [RecordingMarks.Mark] = [], finishing: Bool = false, meeting: Bool = false) {
         partialURL = partial
         self.marks = marks
-        manifest = try? Manifest.load(from: partial)
-        meeting = try? MeetingManifest.load(from: partial)
-        clicks = (try? JSONDecoder().decode([Click].self, from: Data(contentsOf: partial.appendingPathComponent("clicks.json")))) ?? []
+        isFinishing = finishing
+        meetingKind = meeting
+        load()
+    }
+
+    private func load() {
+        manifest = try? Manifest.load(from: partialURL)
+        meeting = try? MeetingManifest.load(from: partialURL)
+        clicks = (try? JSONDecoder().decode([Click].self, from: Data(contentsOf: partialURL.appendingPathComponent("clicks.json")))) ?? []
+    }
+
+    /// B-040: the capture is finalized; reads the raw manifest and clicks.
+    func finished() {
+        load()
+        isFinishing = false
+    }
+
+    /// B-040: finalizing failed; shown on the first step, which stays the current one. A meeting's folder is gone (saved whole or not at all, 037).
+    func finishFailed(_ title: String, _ error: Error) {
+        self.error = "\(title): \(error.localizedDescription)"
+        url = FileManager.default.fileExists(atPath: partialURL.path) ? partialURL : nil
     }
 
     var isReady: Bool { url != nil && error == nil }
@@ -33,7 +56,7 @@ final class ProcessingJob {
     /// Where the files are now; key-frame images resolve against this.
     var folder: URL { url ?? partialURL }
 
-    var isMeeting: Bool { meeting != nil }
+    var isMeeting: Bool { meeting != nil || meetingKind }
     /// A meeting with nothing shared: `audio.m4a`, no frames.
     var isAudioOnly: Bool { meeting?.capture.mode == .audioOnly }
     var id: String? { manifest?.id ?? meeting?.id }

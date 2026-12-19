@@ -280,6 +280,46 @@ final class AfterRecordingWindowTests: XCTestCase {
         window.close()
     }
 
+    /// B-040: the window shows at Stop, before the capture is finalized, with "Finishing the recording" running;
+    /// a failed finalize is shown on that step instead of an alert over nothing.
+    func testWindowShowsBeforeTheCaptureIsFinalized() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = Library(root: root)
+        let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
+        let job = ProcessingJob(partial: root.appendingPathComponent(".a.partial"), finishing: true)
+        var resume: CheckedContinuation<URL, Error>?
+        capture.finish(job) { try await withCheckedThrowingContinuation { resume = $0 } }
+
+        let window = try XCTUnwrap(capture.afterRecording, "shown before stop() returns")
+        defer { window.close() }
+        XCTAssertTrue(window.job === job)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.current, .pending, .pending, .pending, .pending])
+        XCTAssertEqual(StepsCard.rows(job)[0].detail, "Finishing the recording")
+        XCTAssertEqual(StepsCard.header(job), "Step 1 of 5")
+
+        while resume == nil { await Task.yield() }
+        resume?.resume(throwing: CaptureError.notFound("finished video file"))
+        for _ in 0..<1000 where job.error == nil { await Task.yield() }
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.failed, .pending, .pending, .pending, .pending])
+        XCTAssertTrue(try XCTUnwrap(job.error).hasPrefix("The recording didn't finish cleanly: "))
+        XCTAssertEqual(StepsCard.header(job), "Failed")
+    }
+
+    /// B-040: a meeting is a meeting from Stop, before its manifest exists; once finalized, key frames run next.
+    func testMeetingFinishingStep() {
+        let job = ProcessingJob(partial: URL(fileURLWithPath: "/nonexistent/.m.partial"), finishing: true, meeting: true)
+        XCTAssertTrue(job.isMeeting)
+        XCTAssertEqual(StepsCard.rows(job)[0].title, "Meeting saved")
+        XCTAssertEqual(StepsCard.rows(job)[0].detail, "Finishing the meeting")
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.current, .pending, .pending, .pending, .pending])
+        job.finished()
+        XCTAssertFalse(job.isFinishing)
+        XCTAssertEqual(StepsCard.rows(job).map(\.state), [.done, .current, .pending, .pending, .pending])
+        XCTAssertEqual(StepsCard.header(job), "Step 2 of 5")
+    }
+
     /// B-027: after Stop the window joins the active Space, a full-screen app's included, and still enters its own full screen.
     func testWindowJoinsActiveSpaceAndKeepsItsFullScreen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
