@@ -63,9 +63,9 @@ final class ProcessingJob {
     }
 
     /// A meeting's run (038's processing).
-    func run(meeting transcribe: @escaping MeetingProcessor.Transcribe) async {
+    func run(meeting transcribe: @escaping MeetingProcessor.Transcribe, diarize: MeetingProcessor.Diarize? = nil) async {
         await finish {
-            try await MeetingProcessor.process(partial: partialURL, transcribe: transcribe) { [weak self] in self?.apply($0) }
+            try await MeetingProcessor.process(partial: partialURL, transcribe: transcribe, diarize: diarize) { [weak self] in self?.apply($0) }
         }
     }
 

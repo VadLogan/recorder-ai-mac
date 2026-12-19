@@ -112,7 +112,7 @@ final class CaptureController {
             let folder = try await installer.ensure(settings.model)
             return try await Transcriber.transcribeTracks(media: media, modelFolder: folder, language: settings.language)
         }
-        await job.run(meeting: transcribe)
+        await job.run(meeting: transcribe, diarize: { try await Diarizer.turns(media: $0) })
         if let error = job.error {
             log.error("Meeting failed: \(partial.path, privacy: .public): \(error, privacy: .public)")
         }

@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import FluidAudio
 import WhisperKit
 
 /// Downloads WhisperKit models into ~/Library/Application Support/Recorder/models/ and tracks progress.
@@ -49,6 +50,32 @@ final class ModelInstaller {
         } catch {
             errors[id] = error.localizedDescription
             throw error
+        }
+    }
+}
+
+extension ModelInstaller {
+    /// FluidAudio's diarization models (044), next to Whisper's.
+    nonisolated static let diarizerFolder = base.appending(path: "fluidaudio", directoryHint: .isDirectory)
+
+    /// The diarization models, downloaded the first time; loaded from disk with no network afterwards.
+    nonisolated static func diarizerModels() async throws -> OfflineDiarizerModels {
+        try await OfflineDiarizerModels.load(from: diarizerFolder)
+    }
+}
+
+/// Who speaks when on a meeting's Others track (044): FluidAudio's offline pipeline (pyannote segmentation, WeSpeaker, VBx).
+enum Diarizer {
+    static func turns(media: URL) async throws -> [SpeakerTurn] {
+        let asset = AVURLAsset(url: media)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard tracks.count > 1 else { return [] }
+        // ponytail: reads Others again after transcription (seconds an hour); hand the samples over if it shows.
+        let samples = try Transcriber.samples(of: tracks[1], in: asset)
+        let manager = OfflineDiarizerManager()
+        manager.initialize(models: try await ModelInstaller.diarizerModels())
+        return try await manager.process(audio: samples).segments.map {
+            SpeakerTurn(start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds), speaker: $0.speakerId)
         }
     }
 }
@@ -114,9 +141,14 @@ enum Transcriber {
             let text = s.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             let start = byWords ? s.words?.first?.start ?? s.start : s.start, end = byWords ? s.words?.last?.end ?? s.end : s.end
-            return TranscriptSegment(start: (Double(start) * 100).rounded() / 100, end: (Double(end) * 100).rounded() / 100, text: text)
+            var segment = TranscriptSegment(start: round(start), end: round(end), text: text)
+            // 044 splits an Others line where the voice changes.
+            if byWords { segment.words = s.words?.map { .init(start: round($0.start), end: round($0.end), text: $0.word) } }
+            return segment
         }
     }
+
+    private static func round(_ t: Float) -> Double { (Double(t) * 100).rounded() / 100 }
 
     /// Whisper's notes on a track with no talk, "[BLANK_AUDIO]", "(music)": not words anyone said.
     static func isNonSpeech(_ text: String) -> Bool {

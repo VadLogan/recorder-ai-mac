@@ -251,7 +251,7 @@ struct AfterRecordingView: View {
     static func summary(_ job: ProcessingJob, marks k: Int) -> String {
         guard let date = job.createdAt else { return "" }
         let start = "\(RecordingRow.date(date)) · \(formatDuration(job.durationSec))"
-        if let meeting = job.meeting { return "\(start) · \(meeting.speakers)" }
+        if let meeting = job.meeting { return "\(start) · \(meeting.people)" }
         let n = job.clicks.count
         return "\(start) · \(n) \(n == 1 ? "click" : "clicks")" + (k == 0 ? "" : " · \(k) \(k == 1 ? "mark" : "marks")")
     }
@@ -669,22 +669,26 @@ struct StepsCard: View {
     /// Index of the running (or failed) step; the step count once ready. Step 0, the media, is done when the window opens.
     /// A meeting has no matching step (039).
     static func current(_ job: ProcessingJob) -> Int {
-        if job.isMeeting { return job.isReady ? 4 : job.step.map { $0 == .package ? 3 : $0.rawValue + 1 } ?? 1 }
+        if job.isMeeting {
+            guard !job.isReady else { return 5 }
+            switch job.step { case .transcript?: return 2; case .speakers?: return 3; case .package?: return 4; default: return 1 }
+        }
         return job.isReady ? 5 : (job.step?.rawValue ?? 0) + 1
     }
 
     static func header(_ job: ProcessingJob) -> String {
-        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of \(job.isMeeting ? 4 : 5)"
+        job.error != nil ? "Failed" : job.isReady ? "Ready" : "Step \(current(job) + 1) of 5"
     }
 
     static func rows(_ job: ProcessingJob) -> [Row] {
         let words = job.transcript.map(AfterRecordingView.words)
         if let meeting = job.meeting {
             return rows([
-                ("Meeting saved", "", "\(formatDuration(job.durationSec)) · \(meeting.speakers) · \(meeting.capture.mode.title)"),
+                ("Meeting saved", "", "\(formatDuration(job.durationSec)) · \(meeting.people) · \(meeting.capture.mode.title)"),
                 job.isAudioOnly ? ("Picking key frames", AfterRecordingView.audioOnlyFrames, AfterRecordingView.audioOnlyFrames)
                     : ("Picking key frames", "Where the shared screen changes", Self.frames(job.frames?.count ?? 0) + " where the screen changed"),
                 ("Transcribing voices", "Me and Others, on-device", "\(words ?? 0) words"),
+                ("Telling voices apart", "Others split by voice, on-device", Self.voicesDetail(meeting.speakers)),
                 ("Packaging for the agent", "Transcript and frames", "Available to the recorder MCP server"),
             ], at: current(job), error: job.error)
         }
@@ -695,6 +699,12 @@ struct StepsCard: View {
             ("Matching words to marks", "What you said after each mark", Self.marksDetail(job)),
             ("Packaging for the agent", "Transcript, frames and click log", "Available to the recorder MCP server"),
         ], at: current(job), error: job.error)
+    }
+
+    /// 044: "2 other voices"; nil means diarization failed (or the meeting is from before 044) and Others stayed whole.
+    static func voicesDetail(_ speakers: [MeetingManifest.Speaker]?) -> String {
+        guard let n = speakers?.count else { return "Kept as Others" }
+        return n == 0 ? "No other voice" : "\(n) other \(n == 1 ? "voice" : "voices")"
     }
 
     static func frames(_ n: Int) -> String { "\(n) \(n == 1 ? "frame" : "frames")" }

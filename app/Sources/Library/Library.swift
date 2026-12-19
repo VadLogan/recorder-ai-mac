@@ -26,11 +26,31 @@ struct MeetingEntry: Identifiable, Equatable {
 }
 
 extension MeetingManifest {
-    /// "Me + Others", or "Me + Others (Zoom)" when one app's sound was recorded.
-    var speakers: String { "Me + Others" + (audio.systemApp.map { " (\($0.name))" } ?? "") }
+    /// "Me + Others", or "Me + Others (Zoom)" when one app's sound was recorded; with speakers (044) "Me + 2 others (Zoom)",
+    /// "Me + 1 other", or "Me only" when nobody else spoke.
+    var people: String {
+        let n = speakers?.count
+        let who = n == nil ? "Me + Others" : n == 0 ? "Me only" : "Me + \(n!) other\(n == 1 ? "" : "s")"
+        return who + (audio.systemApp.map { " (\($0.name))" } ?? "")
+    }
+
+    /// "Me", "Others", a speaker's name, or "Speaker <n>" for an unnamed one; any other string as it is.
+    func speakerName(_ speaker: String) -> String {
+        guard let i = speakers?.firstIndex(where: { $0.id == speaker }) else { return Recorder.Speaker.name(speaker) }
+        return speakers![i].name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? "Speaker \(i + 1)"
+    }
+
+    /// Renames a speaker in the package's `manifest.json`, rewritten atomically; a blank name goes back to `Speaker <n>`.
+    static func rename(speaker id: String, to name: String, in dir: URL) throws {
+        var m = try load(from: dir)
+        guard let i = m.speakers?.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        m.speakers![i].name = trimmed.isEmpty ? nil : trimmed
+        try PackageWriter.writeJSON(m, dir, "manifest")
+    }
     /// The submenu's line: "11 Dec, 10:00 · 52:10 · Me + Others (Zoom) · App window".
     var menuMeta: String {
-        "\(RecordingRow.date(createdAt)) · \(formatDuration(durationSec)) · \(speakers) · \(capture.mode.title)"
+        "\(RecordingRow.date(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
     }
 }
 
