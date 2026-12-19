@@ -81,20 +81,25 @@ final class CaptureController {
     func stop() {
         guard let session else { return }
         end()
+        let job = ProcessingJob(partial: session.dir, marks: session.marks.marks, finishing: true, meeting: session.meeting != nil)
+        finish(job) { try await session.stop() }
+    }
+
+    /// B-040: shows `job` at once, in the same run-loop turn as Stop, while `stop` finalizes the capture; then processes it.
+    func finish(_ job: ProcessingJob, stop: @escaping () async throws -> URL) {
+        showProcessing(job)
         Task {
-            let partial: URL
-            do { partial = try await session.stop() } catch {
-                Self.alert(session.meeting == nil ? "The recording didn't finish cleanly" : "The meeting wasn't saved", error)
+            do { _ = try await stop() } catch {
+                job.finishFailed(job.isMeeting ? "The meeting wasn't saved" : "The recording didn't finish cleanly", error)
                 return
             }
-            if session.meeting != nil { await processMeeting(partial) } else { await process(partial, marks: session.marks.marks) }
+            job.finished()
+            if job.isMeeting { await processMeeting(job) } else { await process(job) }
         }
     }
 
     /// Key frames, transcript, package; shows progress in the after-recording window.
-    private func process(_ partial: URL, marks: [RecordingMarks.Mark]) async {
-        let job = ProcessingJob(partial: partial, marks: marks)
-        showProcessing(job)
+    private func process(_ job: ProcessingJob) async {
         let transcribe: PackageWriter.Transcribe = { [installer] video, settings in
             let folder = try await installer.ensure(settings.model)
             return try await Transcriber.transcribe(audio: video, modelFolder: folder, language: settings.language)
@@ -105,16 +110,14 @@ final class CaptureController {
 
     /// A meeting's key frames and Me / Others transcript (038), shown in the after-recording window (039).
     /// Runs off the main actor, so Record next works meanwhile.
-    private func processMeeting(_ partial: URL) async {
-        let job = ProcessingJob(partial: partial)
-        showProcessing(job)
+    private func processMeeting(_ job: ProcessingJob) async {
         let transcribe: MeetingProcessor.Transcribe = { [installer] media, settings in
             let folder = try await installer.ensure(settings.model)
             return try await Transcriber.transcribeTracks(media: media, modelFolder: folder, language: settings.language)
         }
         await job.run(meeting: transcribe, diarize: { try await Diarizer.turns(media: $0) })
         if let error = job.error {
-            log.error("Meeting failed: \(partial.path, privacy: .public): \(error, privacy: .public)")
+            log.error("Meeting failed: \(job.partialURL.path, privacy: .public): \(error, privacy: .public)")
         }
         library.refresh()
     }

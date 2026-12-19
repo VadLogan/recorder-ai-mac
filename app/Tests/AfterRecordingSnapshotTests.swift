@@ -117,6 +117,27 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         window.close()
     }
 
+    /// B-040: the window at Stop, while the capture is still being finalized. Drawn from the view (no permission needed).
+    func testFinishingWindow() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
+        let out = URL(fileURLWithPath: dir)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = Library(root: root)
+        let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
+        let job = ProcessingJob(partial: root.appendingPathComponent(".x.partial"), finishing: true)
+        capture.finish(job) { try await Task.sleep(for: .seconds(60)); throw CancellationError() }
+        let window = try XCTUnwrap(capture.afterRecording)
+        window.setContentSize(NSSize(width: 1180, height: 900))
+        try await Task.sleep(for: .seconds(1.5))
+        let view = try XCTUnwrap(window.contentView)
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("013-00-finishing.png"))
+        window.close()
+    }
+
     func makePartial(_ root: URL) throws -> URL {
         let id = ULID.make()
         let dir = root.appendingPathComponent(".\(id).partial")
