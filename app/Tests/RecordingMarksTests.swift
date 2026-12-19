@@ -161,6 +161,48 @@ final class RecordingMarksTests: XCTestCase {
                        "B-039: with Draw a press on a mark is held too; it never reaches the app")
     }
 
+    /// B-049: a mark belongs to the window in front when it was made. It shows only while that window is in front, moves
+    /// with it and is clipped to it; another window in front, or none, hides it.
+    func testMarksShowOnlyOnTheirFrontWindow() {
+        let marks = RecordingMarks()
+        let w1 = AppWindow(id: 1, pid: 10, frame: CGRect(x: 150, y: 80, width: 300, height: 200))
+        let w2 = AppWindow(id: 2, pid: 20, frame: CGRect(x: 120, y: 60, width: 200, height: 200))
+        var front: AppWindow? = w1
+        marks.lookupFront = { front }
+        marks.lookupWindow = { _ in front }
+        marks.refreshFront()
+        marks.tool = .draw
+        let draw = DrawHandler(marks: marks, area: { [area] in area }, now: { 1 })
+        _ = draw.handle(.down, at: CGPoint(x: 200, y: 100), onOwnWindow: false)
+        _ = draw.handle(.dragged, at: CGPoint(x: 260, y: 120), onOwnWindow: false)
+        XCTAssertEqual(marks.liveWindow?.id, 1, "the live stroke is tied to the window in front at mouse-down")
+        _ = draw.handle(.up, at: CGPoint(x: 260, y: 120), onOwnWindow: false)
+        marks.tool = .point
+        marks.click(Click(t: 2, x: 150, y: 100, button: .left), onOwnWindow: false, at: CGPoint(x: 250, y: 150))
+        XCTAssertEqual(marks.marks.map(\.window?.id), [1, 1])
+        XCTAssertEqual(marks.visible(in: area).marks.map(\.n), [1, 2])
+
+        front = w2
+        marks.refreshFront()
+        XCTAssertTrue(marks.visible(in: area).marks.isEmpty, "another window in front hides them")
+        XCTAssertNotNil(marks.click(Click(t: 3, x: 150, y: 100, button: .left), onOwnWindow: false, at: CGPoint(x: 250, y: 150)),
+                        "a hidden mark of window 1 doesn't stop a dot on window 2")
+        XCTAssertEqual(marks.visible(in: area).marks.map(\.n), [3])
+
+        front = AppWindow(id: 1, pid: 10, frame: w1.frame.offsetBy(dx: 50, dy: 20))
+        marks.refreshFront()
+        let v = marks.visible(in: area)
+        XCTAssertEqual(v.marks.map(\.n), [1, 2], "back to window 1 shows them again")
+        XCTAssertEqual(v.marks[0].mark.stroke.first, CGPoint(x: 150, y: 70), "moved with the window")
+        XCTAssertEqual(v.marks[1].mark.point, CGPoint(x: 200, y: 120))
+        XCTAssertEqual(v.clip, CGRect(x: 100, y: 50, width: 300, height: 200), "clipped to the window, area points")
+        XCTAssertEqual(marks.marks[1].point, CGPoint(x: 150, y: 100), "the recorded mark itself is unchanged")
+
+        front = nil
+        marks.refreshFront()
+        XCTAssertTrue(marks.visible(in: area).marks.isEmpty, "window closed: hidden")
+    }
+
     func testSaidIsSplitByMarkTimes() {
         let t = [TranscriptSegment(start: 0, end: 2, text: "Before."), TranscriptSegment(start: 3, end: 5, text: "First."),
                  TranscriptSegment(start: 5.5, end: 6, text: "Also first."), TranscriptSegment(start: 9, end: 12, text: "Last.")]
