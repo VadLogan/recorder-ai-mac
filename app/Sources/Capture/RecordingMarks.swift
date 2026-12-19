@@ -24,12 +24,21 @@ struct AppWindow: Equatable, Sendable {
 
     /// On-screen layer-0 windows, front to back. One window-server query.
     private static func list() -> [AppWindow] {
-        let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return infos.compactMap { info in
+        windows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+    }
+
+    /// Below this width or height a layer-0 window is an app's helper, not a window marks belong to: Safari keeps a 66×20
+    /// one above its page and 1728×33 strips at the top of the screen, and taking one as the front window hid every mark.
+    // ponytail: size heuristic; ask Accessibility for the focused window if a real window this small ever matters.
+    static let minSide: CGFloat = 100
+
+    /// Window-server window infos → app windows, front to back.
+    static func windows(_ infos: [[String: Any]]) -> [AppWindow] {
+        infos.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   let dict = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: dict),
-                  frame.width > 1, frame.height > 1 else { return nil }
+                  frame.width >= minSide, frame.height >= minSide else { return nil }
             return AppWindow(id: id, pid: pid, frame: frame)
         }
     }

@@ -196,6 +196,24 @@ final class RecordingMarksTests: XCTestCase {
                        "B-039: with Draw a press on a mark is held too; it never reaches the app")
     }
 
+    /// B-049: an app's helper windows (Safari's 66×20 one over the page, its 1728×33 strips) are never the window in front,
+    /// or every mark was hidden or clipped to the helper.
+    func testHelperWindowsAreNotAppWindows() {
+        func info(_ id: Int, _ frame: CGRect, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            // NSNumbers, as the window server gives them.
+            [kCGWindowNumber as String: id as NSNumber, kCGWindowOwnerPID as String: 701 as NSNumber, kCGWindowLayer as String: layer as NSNumber,
+             kCGWindowAlpha as String: alpha as NSNumber, kCGWindowBounds as String: frame.dictionaryRepresentation]
+        }
+        let windows = AppWindow.windows([
+            info(2313, CGRect(x: 140, y: 99, width: 66, height: 20)),
+            info(91, CGRect(x: 0, y: 0, width: 1728, height: 33)),
+            info(852, CGRect(x: 748, y: 787, width: 106, height: 120), layer: 103),
+            info(9, CGRect(x: 0, y: 0, width: 400, height: 400), alpha: 0),
+            info(2310, CGRect(x: 124, y: 83, width: 1604, height: 928)),
+        ])
+        XCTAssertEqual(windows.map(\.id), [2310])
+    }
+
     /// B-049: a mark belongs to the window in front when it was made. It shows only while that window is in front, moves
     /// with it and is clipped to it; another window in front, or none, hides it.
     func testMarksShowOnlyOnTheirFrontWindow() {
