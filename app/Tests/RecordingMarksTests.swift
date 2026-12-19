@@ -86,6 +86,41 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertTrue(marks.marks.isEmpty)
     }
 
+    /// 045: blocked clicks in the target are reported (left press under 4 pt, right or other press); strokes, scroll,
+    /// presses outside the target, on Recorder's windows or with Point are not.
+    func testDrawReportsBlockedClicks() {
+        let marks = RecordingMarks()
+        marks.tool = .draw
+        let draw = DrawHandler(marks: marks, area: { [area] in area }, now: { 1 })
+        var blocked = 0
+        draw.onBlocked = { blocked += 1 }
+        let inside = CGPoint(x: 200, y: 100), outside = CGPoint(x: 20, y: 20)
+        _ = draw.handle(.down, at: inside, onOwnWindow: false)
+        XCTAssertEqual(blocked, 0, "not on press: it may become a stroke")
+        _ = draw.handle(.dragged, at: CGPoint(x: 203, y: 100), onOwnWindow: false)
+        _ = draw.handle(.up, at: CGPoint(x: 203, y: 100), onOwnWindow: false)
+        XCTAssertEqual(blocked, 1, "left press released under 4 pt")
+        _ = draw.handle(.press, at: inside, onOwnWindow: false)
+        XCTAssertEqual(blocked, 2, "right or other press")
+        // A stroke, scroll and other button events that aren't a press.
+        _ = draw.handle(.down, at: inside, onOwnWindow: false)
+        _ = draw.handle(.dragged, at: CGPoint(x: 240, y: 100), onOwnWindow: false)
+        _ = draw.handle(.up, at: CGPoint(x: 240, y: 100), onOwnWindow: false)
+        _ = draw.handle(.other, at: inside, onOwnWindow: false)
+        // Outside, on Recorder's windows.
+        for (p, own) in [(outside, false), (inside, true)] {
+            _ = draw.handle(.down, at: p, onOwnWindow: own)
+            _ = draw.handle(.up, at: p, onOwnWindow: own)
+            _ = draw.handle(.press, at: p, onOwnWindow: own)
+        }
+        marks.tool = .point
+        _ = draw.handle(.down, at: inside, onOwnWindow: false)
+        _ = draw.handle(.up, at: inside, onOwnWindow: false)
+        _ = draw.handle(.press, at: inside, onOwnWindow: false)
+        XCTAssertEqual(blocked, 2)
+        XCTAssertEqual(marks.marks.count, 1, "the stroke")
+    }
+
     /// B-039: dragging appends to the live stroke and asks for one redraw; it never invalidates observers of the marks,
     /// so the finished marks (MarksLayer) don't re-render on every mouse event.
     func testDrawDragAppendsWithoutInvalidatingMarks() {

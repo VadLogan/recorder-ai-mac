@@ -168,8 +168,8 @@ final class RecordingMarks {
 /// Pure, so it is tested without a tap.
 @MainActor
 final class DrawHandler {
-    /// `.other`: a right or other button event or a scroll.
-    enum Event { case down, dragged, up, other }
+    /// `.press`: a right or other button going down. `.other`: any other right or other button event, or a scroll.
+    enum Event { case down, dragged, up, press, other }
     enum Action: Equatable { case pass, swallow }
 
     static let threshold: CGFloat = 4
@@ -180,6 +180,9 @@ final class DrawHandler {
     let now: () -> Double
     /// Called when `marks.liveStroke` changes (sets the live view's needsDisplay, which AppKit draws once per frame).
     var redraw: () -> Void = {}
+    /// 045: a blocked click in the target (a left press that never became a stroke, or a right or other press).
+    /// Called from the tap on the main thread: keep it cheap.
+    var onBlocked: () -> Void = {}
     /// The press being held: its area, its path in area points, and whether it moved past the threshold.
     /// `window`: the window in front at mouse-down (B-049), owner of the stroke.
     private var press: (area: CGRect, path: [CGPoint], drawing: Bool, window: RecordingMarks.Mark.Owner?)?
@@ -196,11 +199,12 @@ final class DrawHandler {
     /// window-server query).
     func handle(_ event: Event, at global: CGPoint, onOwnWindow: @autoclosure () -> Bool) -> Action {
         switch event {
-        case .down, .other:
+        case .down, .press, .other:
             guard marks.tool == .draw, let area = area(), area.contains(global), !onOwnWindow() else { return .pass }
             if event == .down {
                 press = (area, [Self.local(global, in: area)], false, .init(marks.front, areaOrigin: area.origin))
             }
+            if event == .press { onBlocked() }
             return .swallow
         case .dragged:
             guard var p = press else { return .pass }
@@ -225,6 +229,8 @@ final class DrawHandler {
                 p.path.append(Self.local(global, in: p.area))
                 marks.addDrawing(p.path, t: now(), window: p.window)
                 redraw()
+            } else {
+                onBlocked()
             }
             return .swallow
         }
