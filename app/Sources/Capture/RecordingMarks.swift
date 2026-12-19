@@ -5,6 +5,36 @@ import Foundation
 /// The HUD's mark tool (033). Point at every recording start; there is no "off".
 enum MarkTool: String, CaseIterable, Sendable { case point = "Point", draw = "Draw" }
 
+/// An app's on-screen normal window (layer 0), Quartz global frame (B-049).
+struct AppWindow: Equatable, Sendable {
+    let id: CGWindowID
+    let pid: pid_t
+    let frame: CGRect
+
+    /// The frontmost app's topmost window. While Recorder itself is frontmost (the HUD was clicked), the topmost window
+    /// that isn't ours. Nil when the front app has no window on screen.
+    @MainActor static func front() -> AppWindow? {
+        let own = getpid()
+        let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return list().first { app == nil || app == own ? $0.pid != own : $0.pid == app }
+    }
+
+    /// The topmost window (not ours) under a Quartz global point: the one a click there brings to the front.
+    static func at(_ global: CGPoint) -> AppWindow? { list().first { $0.pid != getpid() && $0.frame.contains(global) } }
+
+    /// On-screen layer-0 windows, front to back. One window-server query.
+    private static func list() -> [AppWindow] {
+        let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return infos.compactMap { info in
+            guard (info[kCGWindowLayer as String] as? Int) == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: dict),
+                  frame.width > 1, frame.height > 1 else { return nil }
+            return AppWindow(id: id, pid: pid, frame: frame)
+        }
+    }
+}
+
 /// Marks made while recording (031/033): a left click inside the target with Point, a stroke with Draw.
 /// Coordinates are points from the capture area's top-left, as in `clicks.json`; times are seconds from the start.
 /// While recording a mark only says where (042); `said` is filled after Stop (`MarkWords`), `fix` is written after recording.
@@ -18,6 +48,30 @@ final class RecordingMarks {
         /// A drawing's stroke, in the order drawn.
         var stroke: [CGPoint] = []
         var element: RecordingMark.Element?
+        /// The window it was made on (B-049), nil when there was none. In memory only: not in the package.
+        var window: Owner?
+
+        /// A window and, `offset`, what turns the mark's area points into points from that window's origin.
+        struct Owner: Equatable, Sendable {
+            let id: CGWindowID
+            let pid: pid_t
+            let offset: CGVector
+
+            /// `window` as owner of points made while the capture area's origin was `areaOrigin` (Quartz global).
+            init?(_ window: AppWindow?, areaOrigin: CGPoint) {
+                guard let window else { return nil }
+                id = window.id
+                pid = window.pid
+                offset = CGVector(dx: areaOrigin.x - window.frame.minX, dy: areaOrigin.y - window.frame.minY)
+            }
+        }
+
+        func shifted(by d: CGVector) -> Mark {
+            var m = self
+            m.point = point.map { CGPoint(x: $0.x + d.dx, y: $0.y + d.dy) }
+            m.stroke = stroke.map { CGPoint(x: $0.x + d.dx, y: $0.y + d.dy) }
+            return m
+        }
 
         var bounds: CGRect? {
             guard let x0 = stroke.map(\.x).min(), let y0 = stroke.map(\.y).min(),
@@ -31,15 +85,46 @@ final class RecordingMarks {
     /// The Draw stroke being dragged, not yet a mark. Not observed (B-039): it changes on every mouse event, and observing it
     /// re-rendered every mark; `LiveStrokeView` draws it, told by `DrawHandler.redraw`.
     @ObservationIgnored var liveStroke: [CGPoint] = []
+    /// The window the live stroke is drawn on (B-049).
+    @ObservationIgnored var liveWindow: Mark.Owner?
+    /// The window in front now (B-049), refreshed each tick (`refreshFront`). Marks show only over their own window.
+    private(set) var front: AppWindow?
+    /// Window lookups, injectable for tests: the front window, and the window under a click (Quartz global).
+    @ObservationIgnored var lookupFront: @MainActor () -> AppWindow? = AppWindow.front
+    @ObservationIgnored var lookupWindow: (CGPoint) -> AppWindow? = AppWindow.at
 
     /// Within this of a dot's centre or a stroke's path, a press is on the mark (033: 6 pt around a stroke).
     static let reach: CGFloat = 6
 
-    /// The topmost mark at an area point, if any.
-    func hit(_ p: CGPoint) -> UUID? {
-        marks.last { m in
-            if let c = m.point { return hypot(p.x - c.x, p.y - c.y) <= Self.reach }
-            return zip(m.stroke, m.stroke.dropFirst()).contains { Self.distance(p, $0, $1) <= Self.reach }
+    /// Re-reads the front window; true when it changed (moved, resized, another one, none).
+    @discardableResult
+    func refreshFront() -> Bool {
+        let w = lookupFront()
+        guard w != front else { return false }
+        front = w
+        return true
+    }
+
+    /// The marks to show now (B-049), with their numbers: only those made on the front window, moved to where it is now,
+    /// in points of the capture area `area` (Quartz global, now). `clip` is that window's frame in the same points.
+    func visible(in area: CGRect) -> (marks: [(n: Int, mark: Mark)], clip: CGRect?) {
+        let shown = marks.enumerated().compactMap { i, m -> (n: Int, mark: Mark)? in
+            guard m.window?.id == front?.id else { return nil }
+            guard let w = m.window, let f = front else { return (i + 1, m) }
+            return (i + 1, m.shifted(by: CGVector(dx: w.offset.dx + f.frame.minX - area.minX, dy: w.offset.dy + f.frame.minY - area.minY)))
+        }
+        return (shown, front.map { $0.frame.offsetBy(dx: -area.minX, dy: -area.minY) })
+    }
+
+    /// The topmost mark at an area point made on `window`, if any (window points, so the area may have moved since).
+    func hit(_ p: CGPoint, on window: Mark.Owner? = nil) -> UUID? {
+        func local(_ q: CGPoint, _ o: Mark.Owner?) -> CGPoint { CGPoint(x: q.x + (o?.offset.dx ?? 0), y: q.y + (o?.offset.dy ?? 0)) }
+        let p = local(p, window)
+        return marks.last { m in
+            guard m.window?.id == window?.id else { return false }
+            if let c = m.point.map({ local($0, m.window) }) { return hypot(p.x - c.x, p.y - c.y) <= Self.reach }
+            let s = m.stroke.map { local($0, m.window) }
+            return zip(s, s.dropFirst()).contains { Self.distance(p, $0, $1) <= Self.reach }
         }?.id
     }
 
@@ -53,21 +138,26 @@ final class RecordingMarks {
 
     /// A click InputRecorder kept (inside the target). With Point, a left click not on Recorder's own windows and not on
     /// an existing mark (042) is a mark, at the click's own time and point so it matches `clicks.json`.
-    /// The click itself always reaches the app.
+    /// The click itself always reaches the app. `global` (Quartz) finds the window clicked, which the click brings to the
+    /// front (B-049); a dot on a window behind would otherwise belong to the window it leaves.
     @discardableResult
-    func click(_ click: Click, onOwnWindow: Bool, element: () -> RecordingMark.Element? = { nil }) -> Mark? {
+    func click(_ click: Click, onOwnWindow: Bool, at global: CGPoint? = nil,
+               element: () -> RecordingMark.Element? = { nil }) -> Mark? {
         let point = CGPoint(x: click.x, y: click.y)
-        guard tool == .point, click.button == .left, !onOwnWindow, hit(point) == nil else { return nil }
-        marks.append(Mark(kind: .click, t: click.t, point: point, element: element()))
+        guard tool == .point, click.button == .left, !onOwnWindow else { return nil }
+        let window = global.flatMap { g in Mark.Owner(lookupWindow(g), areaOrigin: CGPoint(x: g.x - point.x, y: g.y - point.y)) }
+        guard hit(point, on: window) == nil else { return nil }
+        marks.append(Mark(kind: .click, t: click.t, point: point, element: element(), window: window))
         return marks.last
     }
 
     /// A finished Draw stroke, area points. Draw stays selected.
     @discardableResult
-    func addDrawing(_ stroke: [CGPoint], t: Double) -> Mark? {
+    func addDrawing(_ stroke: [CGPoint], t: Double, window: Mark.Owner? = nil) -> Mark? {
         liveStroke = []
+        liveWindow = nil
         guard stroke.count > 1 else { return nil }
-        marks.append(Mark(kind: .drawing, t: t, stroke: stroke))
+        marks.append(Mark(kind: .drawing, t: t, stroke: stroke, window: window))
         return marks.last
     }
 }
@@ -91,7 +181,8 @@ final class DrawHandler {
     /// Called when `marks.liveStroke` changes (sets the live view's needsDisplay, which AppKit draws once per frame).
     var redraw: () -> Void = {}
     /// The press being held: its area, its path in area points, and whether it moved past the threshold.
-    private var press: (area: CGRect, path: [CGPoint], drawing: Bool)?
+    /// `window`: the window in front at mouse-down (B-049), owner of the stroke.
+    private var press: (area: CGRect, path: [CGPoint], drawing: Bool, window: RecordingMarks.Mark.Owner?)?
 
     init(marks: RecordingMarks, area: @escaping () -> CGRect?, now: @escaping () -> Double) {
         self.marks = marks
@@ -107,7 +198,9 @@ final class DrawHandler {
         switch event {
         case .down, .other:
             guard marks.tool == .draw, let area = area(), area.contains(global), !onOwnWindow() else { return .pass }
-            if event == .down { press = (area, [Self.local(global, in: area)], false) }
+            if event == .down {
+                press = (area, [Self.local(global, in: area)], false, .init(marks.front, areaOrigin: area.origin))
+            }
             return .swallow
         case .dragged:
             guard var p = press else { return .pass }
@@ -119,6 +212,7 @@ final class DrawHandler {
                 redraw()
             } else if hypot(point.x - p.path[0].x, point.y - p.path[0].y) > Self.threshold {
                 p.drawing = true
+                marks.liveWindow = p.window
                 marks.liveStroke = p.path
                 redraw()
             }
@@ -129,7 +223,7 @@ final class DrawHandler {
             press = nil
             if p.drawing {
                 p.path.append(Self.local(global, in: p.area))
-                marks.addDrawing(p.path, t: now())
+                marks.addDrawing(p.path, t: now(), window: p.window)
                 redraw()
             }
             return .swallow

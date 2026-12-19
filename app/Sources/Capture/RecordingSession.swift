@@ -136,7 +136,7 @@ final class RecordingSession {
         }
         if meeting == nil {
             input.onClick = { [marks] click, global, own in
-                marks.click(click, onOwnWindow: own) { ElementProbe.element(at: global) }
+                marks.click(click, onOwnWindow: own, at: global) { ElementProbe.element(at: global) }
             }
             input.begin()
         }
