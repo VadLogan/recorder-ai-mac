@@ -38,6 +38,7 @@ targets:
         LSUIElement: true
         CFBundleDisplayName: Recorder
         NSMicrophoneUsageDescription: Recorder records your voice so Claude Code gets your explanation along with the screen.
+        NSAudioCaptureUsageDescription: Recorder records the other people on a call (the sound of the app you share) as the meeting's Others track.
     entitlements:
       path: Sources/App/Recorder.entitlements
       properties:

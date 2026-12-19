@@ -145,10 +145,15 @@ export function meetingHeader(g: Pick<Meeting, "manifest" | "transcript" | "fram
   return [`🤖 Recorder meeting · “${oneLine(m.title)}”`, [hms, shared(m), `${people}${app}`, frames, voice].join(" · ")].join("\n");
 }
 
-/** Display names by segment speaker: Me, Others, and each speaker's name or `Speaker <n>` (044). */
+/** Display names by segment speaker: Me, Others, and each speaker's name or `Speaker <n>` (044). When Others is one
+ * app (B-045), `others` and an unnamed speaker read the app's name (`YouTube`; `YouTube <n>` when there are several). */
 export function speakerNames(m: Meeting["manifest"]): Record<string, string> {
-  const names: Record<string, string> = { me: "Me", others: "Others" };
-  m.speakers?.forEach((s, i) => (names[s.id] = s.name?.trim() ? oneLine(s.name) : `Speaker ${i + 1}`));
+  const app = m.audio.systemApp ? oneLine(m.audio.systemApp.name) : undefined;
+  const several = (m.speakers?.length ?? 0) > 1;
+  const names: Record<string, string> = { me: "Me", others: app ?? "Others" };
+  m.speakers?.forEach(
+    (s, i) => (names[s.id] = s.name?.trim() ? oneLine(s.name) : app ? (several ? `${app} ${i + 1}` : app) : `Speaker ${i + 1}`),
+  );
   return names;
 }
 

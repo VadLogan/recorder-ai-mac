@@ -350,7 +350,7 @@ final class MeetingSpeakersTests: XCTestCase {
         try FileManager.default.copyItem(at: fixture, to: dir)
         var m = try MeetingManifest.load(from: dir)
         XCTAssertEqual(m.speakerName("s1"), "Anna")
-        XCTAssertEqual(m.speakerName("s2"), "Speaker 2")
+        XCTAssertEqual(m.speakerName("s2"), "Zoom 2", "an unnamed voice of one app reads its name (B-045)")
         XCTAssertEqual(m.speakerName("me"), "Me")
         XCTAssertEqual(m.people, "Me + 2 others (Zoom)")
         try MeetingManifest.rename(speaker: "s2", to: "  Bo  ", in: dir)
@@ -359,8 +359,23 @@ final class MeetingSpeakersTests: XCTestCase {
         try MeetingManifest.rename(speaker: "s1", to: "   ", in: dir)
         m = try MeetingManifest.load(from: dir)
         XCTAssertNil(m.speakers?[0].name)
-        XCTAssertEqual(m.speakerName("s1"), "Speaker 1")
+        XCTAssertEqual(m.speakerName("s1"), "Zoom 1")
         XCTAssertEqual(m.speakers?.map(\.talkSec), [17, 14.2], "the rest of the manifest is kept")
+    }
+
+    /// B-045: one app's sound is labelled with the app's name; all apps' sound and old meetings as before.
+    func testOneAppsVoicesReadTheAppsName() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("schema/fixtures/sample-meeting")
+        var m = try MeetingManifest.load(from: fixture)
+        m.audio.systemApp = .init(name: "YouTube", bundleId: "com.google.Chrome.app.agimnkijcaahngcdmfeangaknmldooml")
+        m.speakers = [.init(id: "s1", name: nil, talkSec: 3), .init(id: "s2", name: "Anna", talkSec: 2), .init(id: "s3", name: " ", talkSec: 1)]
+        XCTAssertEqual(["s1", "s2", "s3", "others", "me"].map(m.speakerName), ["YouTube 1", "Anna", "YouTube 3", "YouTube", "Me"])
+        m.speakers = [.init(id: "s1", name: nil, talkSec: 3)]
+        XCTAssertEqual(m.speakerName("s1"), "YouTube", "one voice: the app's name alone")
+        XCTAssertEqual(m.defaultSpeakerName(0), "YouTube")
+        m.audio.systemApp = nil
+        XCTAssertEqual(["s1", "others"].map(m.speakerName), ["Speaker 1", "Others"])
     }
 }
 

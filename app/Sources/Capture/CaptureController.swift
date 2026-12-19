@@ -213,7 +213,8 @@ private struct HUDView: View {
         if let meeting = session.meeting {
             MeetingHUDContent(elapsed: session.elapsed, meLevel: session.micLevel, othersLevel: session.othersLevel,
                               others: MeetingText.othersLabel(meeting.others, quit: session.othersQuit,
-                                                              notice: session.target.mode == .area && !meeting.audioOnly && session.elapsed < 5),
+                                                              notice: session.target.mode == .area && !meeting.audioOnly && session.elapsed < 5,
+                                                              noAccess: session.othersNoAccess),
                               sharing: MeetingText.sharing(session.target), tokens: session.tokens,
                               movable: session.target.mode != .area || meeting.audioOnly, stop: stop)
         } else {
@@ -283,7 +284,7 @@ struct MeetingHUDContent: View {
     let elapsed: Double
     let meLevel: Float
     let othersLevel: Float
-    /// "Others", "Others · Zoom" or "Zoom quit".
+    /// "Others", "Others · Zoom", "Zoom quit" or "No access to app sound".
     let others: String
     /// "Audio only", "This screen", "App window · Zoom", "Area".
     let sharing: String

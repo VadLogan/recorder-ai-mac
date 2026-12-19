@@ -36,6 +36,8 @@ final class RecordingSession {
     private(set) var othersLevel: Float = 0
     /// The picked Others app has quit; recording goes on.
     private(set) var othersQuit = false
+    /// Audio capture is off for Recorder, or the Others tap couldn't start (B-044): Others is silence, Me records on.
+    private(set) var othersNoAccess = false
     /// A meeting's stream stopped with an error (on the main actor). The controller discards the meeting.
     @ObservationIgnored var failed: ((Error) -> Void)?
     let input: InputRecorder
@@ -48,8 +50,8 @@ final class RecordingSession {
 
     @ObservationIgnored private let stream: SCStream
     @ObservationIgnored private let sink: StreamSink
-    /// One app picked as Others: the stream whose filter holds only that app, for its sound.
-    @ObservationIgnored private var othersStream: SCStream?
+    /// A meeting's Others (B-044): one app's or all apps' sound, never Recorder's.
+    @ObservationIgnored private var othersTap: OthersTap?
     @ObservationIgnored private var quitObserver: NSObjectProtocol?
     @ObservationIgnored private var ticker: Timer?
     /// Area in Quartz global points at the start (window mode: the window's frame then).
@@ -97,13 +99,8 @@ final class RecordingSession {
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.captureMicrophone = true
-        if let meeting {
-            // All apps: system audio from this stream; one app (always in App window, 043): from `othersStream`.
-            // Never Recorder's own sounds.
-            config.capturesAudio = meeting.others == nil
-            config.excludesCurrentProcessAudio = true
-            if meeting.audioOnly { Self.idle(config) }
-        }
+        // A meeting's Others comes from `othersTap`, not this stream (B-044).
+        if meeting?.audioOnly == true { Self.idle(config) }
 
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         input = InputRecorder(start: start, area: area)
@@ -114,11 +111,7 @@ final class RecordingSession {
             stream = SCStream(filter: filter, configuration: config, delegate: meeting == nil ? nil : sink)
             if let meeting {
                 if !meeting.audioOnly { try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue) }
-                if let app = meeting.others {
-                    othersStream = try await Self.othersStream(app, display: target.displayID, sink: sink)
-                } else {
-                    try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
-                }
+                othersTap = OthersTap(app: meeting.others?.bundleID, bufferQueue: sink.queue) { [sink] in sink.others($0) }
             } else {
                 let recording = SCRecordingOutputConfiguration()
                 recording.outputURL = dir.appendingPathComponent("video.mp4")
@@ -128,9 +121,14 @@ final class RecordingSession {
             }
             try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
             try await stream.startCapture()
-            do { try await othersStream?.startCapture() } catch {
-                try? await stream.stopCapture()
-                throw CaptureError.systemAudio(error.localizedDescription)
+            if let othersTap {
+                // Denied, the tap records silence; a tap that won't start leaves Others silent (the writer fills it). Me records on.
+                othersNoAccess = OthersTap.accessDenied()
+                do { try othersTap.start() } catch {
+                    log.error("Others tap: \(error.localizedDescription, privacy: .public)")
+                    othersNoAccess = true
+                    self.othersTap = nil
+                }
             }
         } catch {
             try? FileManager.default.removeItem(at: dir)
@@ -195,26 +193,6 @@ final class RecordingSession {
         windows.filter { $0.layer == 0 && !picked.contains($0.id) }.map(\.id)
     }
 
-    /// The one-app Others stream (037): its filter holds only the app and its helpers (043), so only their sound is captured;
-    /// its picture is the smallest and slowest there is and never read. ScreenCaptureKit keeps sending (silent) buffers
-    /// after the app quits (037 spike), so the Others track runs on.
-    private static func othersStream(_ app: OthersApp, display displayID: CGDirectDisplayID, sink: StreamSink) async throws -> SCStream {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureError.notFound("display") }
-        let own = Bundle.main.bundleIdentifier
-        let running = content.applications.filter { OthersSource.isPart($0.bundleIdentifier, of: app.bundleID, own: own) }
-        guard running.contains(where: { $0.bundleIdentifier == app.bundleID }) else {
-            throw CaptureError.systemAudio("\(app.name) isn't running.")
-        }
-        let config = SCStreamConfiguration()
-        idle(config)
-        config.capturesAudio = true
-        config.excludesCurrentProcessAudio = true
-        let stream = SCStream(filter: SCContentFilter(display: display, including: running, exceptingWindows: []), configuration: config, delegate: sink)
-        try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
-        return stream
-    }
-
     /// A stream whose picture isn't recorded: 2 × 2 px, one frame a second.
     private static func idle(_ config: SCStreamConfiguration) {
         config.width = 2
@@ -262,7 +240,7 @@ final class RecordingSession {
         elapsed = Date().timeIntervalSince(start)
         try await stream.stopCapture()
         if let writer = sink.writer {
-            try? await othersStream?.stopCapture()
+            othersTap?.stop()
             try await writer.finish()
             return
         }
@@ -342,7 +320,7 @@ final class RecordingSession {
 }
 
 /// Receives microphone buffers (for the level meter and the voice check) and the recording output's finish callback,
-/// both on ScreenCaptureKit's queues. A meeting (037): every buffer goes to its writer, system audio sets the Others level,
+/// both on ScreenCaptureKit's queues. A meeting (037): every buffer goes to its writer, Others (`others`) sets the Others level,
 /// and a stream that stops with an error calls `stopped`.
 private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRecordingOutputDelegate, @unchecked Sendable {
     let queue: DispatchQueue
@@ -373,9 +351,7 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
             switch type {
             case .screen: writer.append(buffer, to: .video)
             case .microphone: writer.append(buffer, to: .me)
-            case .audio:
-                writer.append(buffer, to: .others)
-                if let (rms, _) = Self.measure(buffer) { lock.withLock { _othersLevel = Self.meter(rms) } }
+            case .audio: others(buffer)
             @unknown default: break
             }
         }
@@ -385,6 +361,12 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
             _level = Self.meter(rms)
             _voice = check.add(time: time, rmsDb: rms, peakDb: peak)
         }
+    }
+
+    /// A meeting's Others buffer (B-044: from the tap), on `queue`: to the writer and the Others level.
+    func others(_ buffer: CMSampleBuffer) {
+        writer?.append(buffer, to: .others)
+        if let (rms, _) = Self.measure(buffer) { lock.withLock { _othersLevel = Self.meter(rms) } }
     }
 
     /// RMS and peak in dBFS of the first channel.
