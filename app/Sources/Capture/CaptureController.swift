@@ -209,7 +209,8 @@ private struct HUDView: View {
     var body: some View {
         if let meeting = session.meeting {
             MeetingHUDContent(elapsed: session.elapsed, meLevel: session.micLevel, othersLevel: session.othersLevel,
-                              others: MeetingText.othersLabel(meeting.others, quit: session.othersQuit),
+                              others: MeetingText.othersLabel(meeting.others, quit: session.othersQuit,
+                                                              notice: session.target.mode == .area && !meeting.audioOnly && session.elapsed < 5),
                               sharing: MeetingText.sharing(session.target), tokens: session.tokens,
                               movable: session.target.mode != .area || meeting.audioOnly, stop: stop)
         } else {

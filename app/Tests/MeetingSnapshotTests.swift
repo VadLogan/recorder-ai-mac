@@ -59,7 +59,13 @@ final class MeetingSnapshotTests: XCTestCase {
                                     tokens: TokenEstimator.meetingProjected(seconds: 754, area: CGSize(width: 1240, height: 760)), stop: {})
         let quit = MeetingHUDContent(elapsed: 754, meLevel: 0.4, othersLevel: 0, others: "Zoom quit", sharing: "Audio only",
                                      tokens: TokenEstimator.meetingProjected(seconds: 754, area: nil), stop: {})
-        for (name, view) in [("hud", hud), ("hud-quit", quit)] {
+        // 043: Area's notice at Start.
+        let notice = MeetingHUDContent(elapsed: 2, meLevel: 0.4, othersLevel: 0.6,
+                                       others: MeetingText.othersLabel(OthersApp(name: "Zoom", bundleID: "us.zoom.xos"), quit: false, notice: true),
+                                       sharing: "Area", tokens: TokenEstimator.meetingProjected(seconds: 2, area: CGSize(width: 800, height: 600)), stop: {})
+        let none = MeetingHUDContent(elapsed: 2, meLevel: 0.4, othersLevel: 0.6, others: MeetingText.othersLabel(nil, quit: false, notice: true),
+                                     sharing: "Area", tokens: TokenEstimator.meetingProjected(seconds: 2, area: CGSize(width: 800, height: 600)), stop: {})
+        for (name, view) in [("hud", hud), ("hud-quit", quit), ("hud-area-notice", notice), ("hud-area-no-app", none)] {
             let host = NSHostingView(rootView: view.padding(20).background(Color(white: 0.5)))
             host.frame = CGRect(origin: .zero, size: host.fittingSize)
             try png(host, name)
@@ -68,7 +74,7 @@ final class MeetingSnapshotTests: XCTestCase {
 
     /// The real pop-up menu, opened on screen and captured with the bar under it.
     func testOthersMenuOpen() throws {
-        let m = try model(.window)
+        let m = try model(.screen)  // App window and Area have no pop-up (043)
         let (window, view) = window(m)
         window.level = .floating
         window.setFrame(NSScreen.main!.frame, display: true)

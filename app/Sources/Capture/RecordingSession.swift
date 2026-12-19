@@ -69,6 +69,9 @@ final class RecordingSession {
     var now: Double { (Date().timeIntervalSince(start) * 100).rounded() / 100 }
 
     init(target: CaptureTarget, root: URL) async throws {
+        var target = target
+        // Area's Others is the app on top of its display now, at Start (043); later focus changes change nothing.
+        if target.mode == .area, target.meeting?.audioOnly == false { target.meeting?.others = OthersSource.front(on: target.displayID) }
         self.target = target
         meeting = target.meeting
         let meeting = target.meeting
@@ -95,7 +98,8 @@ final class RecordingSession {
         config.showsCursor = true
         config.captureMicrophone = true
         if let meeting {
-            // All apps: system audio from this stream; one app: from `othersStream`. Never Recorder's own sounds.
+            // All apps: system audio from this stream; one app (always in App window, 043): from `othersStream`.
+            // Never Recorder's own sounds.
             config.capturesAudio = meeting.others == nil
             config.excludesCurrentProcessAudio = true
             if meeting.audioOnly { Self.idle(config) }
@@ -191,20 +195,22 @@ final class RecordingSession {
         windows.filter { $0.layer == 0 && !picked.contains($0.id) }.map(\.id)
     }
 
-    /// The one-app Others stream (037): its filter holds only the picked app, so only that app's sound is captured;
+    /// The one-app Others stream (037): its filter holds only the app and its helpers (043), so only their sound is captured;
     /// its picture is the smallest and slowest there is and never read. ScreenCaptureKit keeps sending (silent) buffers
     /// after the app quits (037 spike), so the Others track runs on.
     private static func othersStream(_ app: OthersApp, display displayID: CGDirectDisplayID, sink: StreamSink) async throws -> SCStream {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureError.notFound("display") }
-        guard let running = content.applications.first(where: { $0.bundleIdentifier == app.bundleID }) else {
+        let own = Bundle.main.bundleIdentifier
+        let running = content.applications.filter { OthersSource.isPart($0.bundleIdentifier, of: app.bundleID, own: own) }
+        guard running.contains(where: { $0.bundleIdentifier == app.bundleID }) else {
             throw CaptureError.systemAudio("\(app.name) isn't running.")
         }
         let config = SCStreamConfiguration()
         idle(config)
         config.capturesAudio = true
         config.excludesCurrentProcessAudio = true
-        let stream = SCStream(filter: SCContentFilter(display: display, including: [running], exceptingWindows: []), configuration: config, delegate: sink)
+        let stream = SCStream(filter: SCContentFilter(display: display, including: running, exceptingWindows: []), configuration: config, delegate: sink)
         try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
         return stream
     }
