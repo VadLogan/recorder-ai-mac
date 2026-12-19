@@ -74,7 +74,7 @@ final class MeetingCaptureTests: XCTestCase {
         m.others = OthersApp(name: "Zoom", bundleID: "us.zoom.xos")
         m.choice = .area
         m.rect = CGRect(x: 10, y: 10, width: 800, height: 600)
-        XCTAssertEqual(m.meetingLabel, "Area · 800 × 600 · mic and Zoom’s sound")
+        XCTAssertEqual(m.meetingLabel, "Area · 800 × 600 · mic and the front app’s sound", "043: Area follows the app on top")
     }
 
     func testHUDTexts() {
@@ -86,6 +86,60 @@ final class MeetingCaptureTests: XCTestCase {
         XCTAssertEqual(MeetingText.sharing(window), "App window · Call")
         XCTAssertEqual(MeetingText.sharing(CaptureTarget(mode: .screen, displayID: 1, rect: .zero, meeting: .init(audioOnly: true))), "Audio only")
         XCTAssertEqual(MeetingText.sharing(CaptureTarget(mode: .area, displayID: 1, rect: .zero, meeting: .init())), "Area")
+    }
+
+    // MARK: Others source (043)
+
+    func testAnAppAndItsHelpers() {
+        let own = "io.github.vadlogan.recorder"
+        let running = ["com.google.Chrome", "com.google.Chrome.helper", "com.google.Chrome.helper.Renderer", "com.google.Chromecast",
+                       "com.microsoft.teams2", "com.microsoft.teams2.helper", "com.microsoft.teams2.modulehost",
+                       "com.apple.Safari", "com.apple.WebKit.GPU", own, "\(own).helper"]
+        func helpers(_ app: String) -> [String] { running.filter { OthersSource.isPart($0, of: app, own: own) } }
+        XCTAssertEqual(helpers("com.google.Chrome"), ["com.google.Chrome", "com.google.Chrome.helper", "com.google.Chrome.helper.Renderer"],
+                       "prefix plus a dot: Chromecast is another app")
+        XCTAssertEqual(helpers("com.microsoft.teams2"), ["com.microsoft.teams2", "com.microsoft.teams2.helper", "com.microsoft.teams2.modulehost"])
+        XCTAssertEqual(helpers("com.apple.Safari"), ["com.apple.Safari", "com.apple.WebKit.GPU"], "Safari plays through WebKit.GPU")
+        XCTAssertEqual(helpers("io.github.vadlogan"), [], "Recorder never")
+    }
+
+    func testTheAppOnTopOfTheArea() {
+        let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let other = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let windows: [OthersSource.Window] = [
+            .init(pid: 9, layer: 25, frame: display),                                 // a panel above everything
+            .init(pid: 1, layer: 0, frame: CGRect(x: 1600, y: 100, width: 800, height: 600)), // on the other display
+            .init(pid: 4, layer: 0, frame: CGRect(x: 100, y: 100, width: 800, height: 600)),  // Recorder
+            .init(pid: 2, layer: 0, frame: CGRect(x: 300, y: 300, width: 800, height: 600)),
+            .init(pid: 3, layer: 0, frame: CGRect(x: 0, y: 0, width: 1440, height: 900)),
+        ]
+        XCTAssertEqual(OthersSource.frontPID(windows, display: display, ownPID: 4), 2)
+        XCTAssertEqual(OthersSource.frontPID(windows, display: other, ownPID: 4), 1)
+        XCTAssertNil(OthersSource.frontPID(Array(windows.prefix(3)), display: display, ownPID: 4), "only the desktop: all apps")
+    }
+
+    func testWhichOthersEachTargetGets() {
+        let zoom = OthersApp(name: "Zoom", bundleID: "us.zoom.xos")
+        let chrome = OthersApp(name: "Google Chrome", bundleID: "com.google.Chrome")
+        let m = model()
+        m.kind = .meeting
+        m.others = zoom
+        m.choice = .audioOnly
+        XCTAssertEqual(m.target?.meeting?.others, zoom, "Audio only: the pop-up's app")
+        m.choice = .screen
+        XCTAssertEqual(m.target?.meeting?.others, zoom, "This screen: the pop-up's app")
+        m.others = nil
+        XCTAssertNil(m.target?.meeting?.others, "This screen: all apps by default")
+        m.others = zoom
+        m.choice = .area
+        m.rect = CGRect(x: 10, y: 10, width: 800, height: 600)
+        XCTAssertNil(m.target?.meeting?.others, "Area: picked at Start, not from the pop-up")
+        XCTAssertEqual(m.meetingLabel, "Area · 800 × 600 · mic and the front app’s sound")
+        XCTAssertEqual(OthersSource.others(mode: .window, audioOnly: false, picked: zoom, window: chrome), chrome, "App window: its app")
+        XCTAssertNil(OthersSource.others(mode: .window, audioOnly: false, picked: zoom, window: nil), "no window yet")
+        XCTAssertEqual(OthersSource.others(mode: .window, audioOnly: true, picked: zoom, window: chrome), zoom, "Audio only over a window mode")
+        XCTAssertEqual(MeetingText.othersLabel(zoom, quit: false, notice: true), "Recording Zoom’s sound")
+        XCTAssertEqual(MeetingText.othersLabel(nil, quit: false, notice: true), "No app in front: recording all apps’ sound")
     }
 
     // MARK: Others

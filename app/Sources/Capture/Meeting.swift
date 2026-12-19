@@ -44,7 +44,9 @@ enum MeetingText {
     }
 
     /// The Others level's label: "Others", "Others · Zoom", or "Zoom quit" once the app has quit.
-    static func othersLabel(_ others: OthersApp?, quit: Bool) -> String {
+    /// `notice`: Area's first seconds (043), which app's sound is recorded.
+    static func othersLabel(_ others: OthersApp?, quit: Bool, notice: Bool = false) -> String {
+        if notice { return others.map { "Recording \($0.name)’s sound" } ?? "No app in front: recording all apps’ sound" }
         guard let others else { return "Others" }
         return quit ? "\(others.name) quit" : "Others · \(others.name)"
     }
@@ -82,10 +84,9 @@ enum OthersMenu {
         }
     }
 
-    /// An app plays sound itself or through a helper whose bundle id extends its own (com.google.Chrome.helper).
-    // ponytail: helpers with another bundle id (Safari's sound comes from com.apple.WebKit.GPU) don't mark their app as playing.
+    /// An app plays sound itself or through one of its helpers (`OthersSource.isPart`).
     static func isPlaying(_ bundleID: String, _ playing: Set<String>) -> Bool {
-        playing.contains { $0 == bundleID || $0.hasPrefix(bundleID + ".") }
+        playing.contains { OthersSource.isPart($0, of: bundleID, own: nil) }
     }
 
     /// The remembered app if it is running now, else nil (All apps).
@@ -133,6 +134,50 @@ enum OthersMenu {
             result.insert(id)
         }
         return result
+    }
+}
+
+/// Whose sound is Others (043): App window → the window's app, Area → the app on top at Start, This screen and
+/// Audio only → the pop-up's app (nil: all apps). One app always comes with its helpers.
+enum OthersSource {
+    /// `id` is `app` or one of its helpers: bundle id `app` + "." (com.google.Chrome.helper); Safari also plays through
+    /// WebKit.GPU, shared by every WebKit app. Recorder (`own`) and its helpers never.
+    static func isPart(_ id: String, of app: String, own: String?) -> Bool {
+        func extends(_ base: String) -> Bool { id == base || id.hasPrefix(base + ".") }
+        return !(own.map(extends) ?? false) && (extends(app) || (app == "com.apple.Safari" && id == "com.apple.WebKit.GPU"))
+    }
+
+    /// The capture bar's Others for a target; Area's is picked at Start (`front`), so nil here.
+    static func others(mode: Manifest.Capture.Mode, audioOnly: Bool, picked: OthersApp?, window: OthersApp?) -> OthersApp? {
+        if audioOnly { return picked }
+        switch mode {
+        case .screen: return picked
+        case .window: return window
+        case .area: return nil
+        }
+    }
+
+    struct Window { var pid: pid_t; var layer: Int; var frame: CGRect }
+
+    /// The owner of the topmost normal (layer 0) window on `display`, not Recorder. `windows` front to back.
+    static func frontPID(_ windows: [Window], display: CGRect, ownPID: pid_t) -> pid_t? {
+        windows.first { $0.layer == 0 && $0.pid != ownPID && $0.frame.intersects(display) }?.pid
+    }
+
+    /// The app on top of the display now; nil (all apps) if only the desktop is there.
+    static func front(on displayID: CGDirectDisplayID) -> OthersApp? {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let windows = info.compactMap { w -> Window? in
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, let layer = w[kCGWindowLayer as String] as? Int,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: dict) else { return nil }
+            return Window(pid: pid, layer: layer, frame: frame)
+        }
+        return frontPID(windows, display: CGDisplayBounds(displayID), ownPID: getpid())
+            .flatMap(NSRunningApplication.init(processIdentifier:)).flatMap(app)
+    }
+
+    static func app(_ running: NSRunningApplication) -> OthersApp? {
+        running.bundleIdentifier.map { OthersApp(name: running.localizedName ?? $0, bundleID: $0) }
     }
 }
 

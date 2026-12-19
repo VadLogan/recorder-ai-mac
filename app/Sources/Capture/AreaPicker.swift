@@ -263,7 +263,7 @@ final class PickerModel {
     }
 
     var target: CaptureTarget? {
-        let meeting = kind == .meeting ? CaptureTarget.Meeting(audioOnly: audioOnly, others: others) : nil
+        let meeting = kind == .meeting ? CaptureTarget.Meeting(audioOnly: audioOnly, others: meetingOthers) : nil
         if audioOnly { return CaptureTarget(mode: .screen, displayID: displayID, rect: bounds, meeting: meeting) }
         guard let selection else { return nil }
         guard mode == .window else { return CaptureTarget(mode: mode, displayID: displayID, rect: selection, meeting: meeting) }
@@ -271,10 +271,19 @@ final class PickerModel {
                              appName: app?.localizedName, meeting: meeting)
     }
 
+    /// Whose sound Others records (043): the pop-up's app in This screen and Audio only, the window's app in App window;
+    /// nil in Area, whose app is picked at Start.
+    var meetingOthers: OthersApp? {
+        OthersSource.others(mode: mode, audioOnly: audioOnly, picked: others, window: app.flatMap(OthersSource.app))
+    }
+
+    /// The Others pop-up: This screen and Audio only; App window and Area follow what is recorded (043).
+    var showsOthersMenu: Bool { kind == .meeting && (audioOnly || mode == .screen) }
+
     /// Above the bar in Meeting (037): what is shared and "mic and <Others>". Nil in Video, or with no window picked.
     var meetingLabel: String? {
         guard kind == .meeting else { return nil }
-        let sources = MeetingText.sources(others)
+        let sources = shown == .area ? "mic and the front app’s sound" : MeetingText.sources(meetingOthers)
         if audioOnly { return "Audio only · \(sources)" }
         guard let selection else { return nil }
         let size = "\(Int(selection.width)) × \(Int(selection.height))"
@@ -579,7 +588,7 @@ struct PickerView: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
 
-            if model.kind == .meeting {
+            if model.showsOthersMenu {
                 othersMenu
             }
 
