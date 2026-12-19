@@ -28,8 +28,9 @@ final class RecordingMarks {
 
     var tool = MarkTool.point
     private(set) var marks: [Mark] = []
-    /// The Draw stroke being dragged, not yet a mark.
-    var liveStroke: [CGPoint] = []
+    /// The Draw stroke being dragged, not yet a mark. Not observed (B-039): it changes on every mouse event, and observing it
+    /// re-rendered every mark; `LiveStrokeView` draws it, told by `DrawHandler.redraw`.
+    @ObservationIgnored var liveStroke: [CGPoint] = []
 
     /// Within this of a dot's centre or a stroke's path, a press is on the mark (033: 6 pt around a stroke).
     static let reach: CGFloat = 6
@@ -71,13 +72,15 @@ final class RecordingMarks {
     }
 }
 
-/// Draw (033): an active event tap holds a left press inside the target. Past 4 pt the drag is a stroke and never reaches
-/// the app; released before that, the held press is replayed as a normal click. Pure, so it is tested without a tap.
+/// Draw (033, B-039): only draws. An active event tap holds every left press inside the target (marks included): past 4 pt
+/// the drag is a stroke, released before that it is nothing, and either way the app never sees it. Right and other buttons and
+/// scroll inside the target are swallowed too. Outside the target and on Recorder's own windows (the HUD) everything passes.
+/// Pure, so it is tested without a tap.
 @MainActor
 final class DrawHandler {
-    enum Event { case down, dragged, up }
-    /// `.replay`: post the held mouse-down, then let this mouse-up through.
-    enum Action: Equatable { case pass, swallow, replay }
+    /// `.other`: a right or other button event or a scroll.
+    enum Event { case down, dragged, up, other }
+    enum Action: Equatable { case pass, swallow }
 
     static let threshold: CGFloat = 4
 
@@ -85,6 +88,9 @@ final class DrawHandler {
     /// Capture area in Quartz global points, now (window mode follows the window).
     let area: () -> CGRect?
     let now: () -> Double
+    /// Called when `marks.liveStroke` changes (sets the live view's needsDisplay, which AppKit draws once per frame).
+    var redraw: () -> Void = {}
+    /// The press being held: its area, its path in area points, and whether it moved past the threshold.
     private var press: (area: CGRect, path: [CGPoint], drawing: Bool)?
 
     init(marks: RecordingMarks, area: @escaping () -> CGRect?, now: @escaping () -> Double) {
@@ -95,26 +101,37 @@ final class DrawHandler {
 
     var isHolding: Bool { press != nil }
 
-    /// `global` is the left button event's location in Quartz global points.
-    func handle(_ event: Event, at global: CGPoint, onOwnWindow: Bool) -> Action {
+    /// `global` is the event's location in Quartz global points. `onOwnWindow` is asked only when it decides (it costs a
+    /// window-server query).
+    func handle(_ event: Event, at global: CGPoint, onOwnWindow: @autoclosure () -> Bool) -> Action {
         switch event {
-        case .down:
-            guard marks.tool == .draw, !onOwnWindow, let area = area(), area.contains(global),
-                  marks.hit(Self.local(global, in: area)) == nil else { return .pass }
-            press = (area, [global], false)
+        case .down, .other:
+            guard marks.tool == .draw, let area = area(), area.contains(global), !onOwnWindow() else { return .pass }
+            if event == .down { press = (area, [Self.local(global, in: area)], false) }
             return .swallow
         case .dragged:
             guard var p = press else { return .pass }
-            p.path.append(global)
-            if !p.drawing, hypot(global.x - p.path[0].x, global.y - p.path[0].y) > Self.threshold { p.drawing = true }
+            press = nil  // no copy-on-write of the path while it is appended
+            let point = Self.local(global, in: p.area)
+            p.path.append(point)
+            if p.drawing {
+                marks.liveStroke.append(point)
+                redraw()
+            } else if hypot(point.x - p.path[0].x, point.y - p.path[0].y) > Self.threshold {
+                p.drawing = true
+                marks.liveStroke = p.path
+                redraw()
+            }
             press = p
-            if p.drawing { marks.liveStroke = p.path.map { Self.local($0, in: p.area) } }
             return .swallow
         case .up:
-            guard let p = press else { return .pass }
+            guard var p = press else { return .pass }
             press = nil
-            guard p.drawing else { return .replay }
-            marks.addDrawing((p.path + [global]).map { Self.local($0, in: p.area) }, t: now())
+            if p.drawing {
+                p.path.append(Self.local(global, in: p.area))
+                marks.addDrawing(p.path, t: now())
+                redraw()
+            }
             return .swallow
         }
     }

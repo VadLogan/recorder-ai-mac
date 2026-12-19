@@ -29,18 +29,17 @@ final class DrawTap {
     let handler: DrawHandler
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    /// The swallowed mouse-down, replayed if the press turns out to be a click.
-    private var held: CGEvent?
 
     init(handler: DrawHandler) { self.handler = handler }
 
     /// False when the tap can't be made (no Accessibility).
     func start() -> Bool {
         if tap != nil { return true }
-        let mask = [CGEventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
+        let mask = [CGEventType.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseDragged, .rightMouseUp,
+                    .otherMouseDown, .otherMouseDragged, .otherMouseUp, .scrollWheel].reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
         let callback: CGEventTapCallBack = { proxy, type, event, info in
             let tap = Unmanaged<DrawTap>.fromOpaque(info!).takeUnretainedValue()
-            return MainActor.assumeIsolated { tap.handle(proxy, type, event) }
+            return MainActor.assumeIsolated { tap.handle(type, event) }
         }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: callback,
@@ -59,31 +58,54 @@ final class DrawTap {
         CFMachPortInvalidate(tap)
         self.tap = nil
         source = nil
-        held = nil
     }
 
-    private func handle(_ proxy: CGEventTapProxy, _ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    /// Runs on the main thread for every mouse event while Draw is on, and the window server waits for it: keep it cheap
+    /// (B-039). Drawing only appends a point and marks the live view dirty.
+    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let kind: DrawHandler.Event
         switch type {
         case .leftMouseDown: kind = .down
         case .leftMouseDragged: kind = .dragged
         case .leftMouseUp: kind = .up
+        case .rightMouseDown, .rightMouseDragged, .rightMouseUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp, .scrollWheel:
+            kind = .other
         default:
             // Disabled by a timeout or user input: turn it back on.
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        switch handler.handle(kind, at: event.location, onOwnWindow: kind == .down && OwnWindows.hit(event)) {
-        case .pass:
-            return Unmanaged.passUnretained(event)
-        case .swallow:
-            if kind == .down { held = event.copy() } else if kind == .up { held = nil }
-            return nil
-        case .replay:
-            held?.tapPostEvent(proxy)
-            held = nil
-            return Unmanaged.passUnretained(event)
+        switch handler.handle(kind, at: event.location, onOwnWindow: OwnWindows.hit(event)) {
+        case .pass: return Unmanaged.passUnretained(event)
+        case .swallow: return nil
         }
+    }
+}
+
+/// The Draw stroke being dragged (B-039), apart from the finished marks so they don't redraw on every mouse event.
+/// `needsDisplay` is set per event; AppKit draws at most once per display frame.
+final class LiveStrokeView: NSView {
+    let marks: RecordingMarks
+
+    init(marks: RecordingMarks) {
+        self.marks = marks
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let points = marks.liveStroke
+        guard points.count > 1, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.addLines(between: points)
+        context.setStrokeColor(NSColor(MarkStyle.orange).cgColor)
+        context.setLineWidth(3)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.strokePath()
     }
 }
 
@@ -97,11 +119,21 @@ final class MarksOverlay {
 
     init(session: RecordingSession) {
         self.session = session
-        tap = DrawTap(handler: DrawHandler(marks: session.marks, area: session.area, now: { [weak session] in session?.now ?? 0 }))
+        let handler = DrawHandler(marks: session.marks, area: session.area, now: { [weak session] in session?.now ?? 0 })
+        tap = DrawTap(handler: handler)
         panel = KeyPanel(frame: .zero, level: .floating)
         panel.sharingType = .none
         panel.ignoresMouseEvents = true
-        panel.contentView = NSHostingView(rootView: MarksLayer(marks: session.marks, size: session.target.rect.size))
+        let marksView = NSHostingView(rootView: MarksLayer(marks: session.marks, size: session.target.rect.size))
+        let live = LiveStrokeView(marks: session.marks)
+        handler.redraw = { [weak live] in live?.needsDisplay = true }
+        let content = NSView(frame: NSRect(origin: .zero, size: session.target.rect.size))
+        for view in [marksView, live] {
+            view.frame = content.bounds
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+        }
+        panel.contentView = content
         follow()
         panel.orderFrontRegardless()
         session.tick = { [weak self] in self?.follow() }
@@ -134,6 +166,7 @@ final class MarksOverlay {
 }
 
 /// Designs 1–2 (031 canvas, as 042 changes them): 8 pt dots and 3 pt strokes, always solid orange. Area points.
+/// Finished marks only: the stroke being drawn is `LiveStrokeView`, on top.
 struct MarksLayer: View {
     let marks: RecordingMarks
     let size: CGSize
@@ -145,9 +178,6 @@ struct MarksLayer: View {
                 Group { if mark.kind == .click { dot(mark) } else { stroke(mark.stroke) } }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Mark \(i + 1), \(mark.kind == .click ? "point" : "drawing")")
-            }
-            if marks.liveStroke.count > 1 {
-                stroke(marks.liveStroke).accessibilityLabel("Drawing in progress")
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)

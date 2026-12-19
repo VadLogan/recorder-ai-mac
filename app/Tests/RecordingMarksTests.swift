@@ -34,7 +34,7 @@ final class RecordingMarksTests: XCTestCase {
         input.record(.other, at: CGPoint(x: 180, y: 110))
         input.record(.left, at: CGPoint(x: 180, y: 110), onOwnWindow: true)  // on the HUD, a dot, an input
         marks.tool = .draw
-        input.record(.left, at: CGPoint(x: 180, y: 110))  // a Draw click replayed to the app
+        input.record(.left, at: CGPoint(x: 180, y: 110))  // with Draw (DrawTap swallows it in the app)
         XCTAssertEqual(input.clicks.count, 4, "outside the target isn't recorded at all")
         XCTAssertTrue(marks.marks.isEmpty)
     }
@@ -61,22 +61,52 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertEqual(marks.tool, .draw, "Draw stays on")
     }
 
-    func testDrawPressWithoutMovingIsReplayedAsAClick() {
+    /// B-039: Draw only draws. A press that never moves is swallowed (no click reaches the app, no mark).
+    func testDrawPressWithoutMovingIsSwallowedNoClickNoMark() {
         let marks = RecordingMarks()
         marks.tool = .draw
         let draw = DrawHandler(marks: marks, area: { [area] in area }, now: { 1 })
         XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 200, y: 100), onOwnWindow: false), .swallow)
         XCTAssertEqual(draw.handle(.dragged, at: CGPoint(x: 202, y: 102), onOwnWindow: false), .swallow)
-        XCTAssertEqual(draw.handle(.up, at: CGPoint(x: 202, y: 102), onOwnWindow: false), .replay)
+        XCTAssertEqual(draw.handle(.up, at: CGPoint(x: 202, y: 102), onOwnWindow: false), .swallow, "no replayed click")
         XCTAssertTrue(marks.marks.isEmpty)
+        // Right and other buttons and scroll inside the target are swallowed too; outside it or on the HUD they pass.
+        XCTAssertEqual(draw.handle(.other, at: CGPoint(x: 200, y: 100), onOwnWindow: false), .swallow)
+        XCTAssertEqual(draw.handle(.other, at: CGPoint(x: 20, y: 20), onOwnWindow: false), .pass)
+        XCTAssertEqual(draw.handle(.other, at: CGPoint(x: 200, y: 100), onOwnWindow: true), .pass)
         // Not held: outside, on Recorder's windows, or with Point.
         XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 20, y: 20), onOwnWindow: false), .pass)
         XCTAssertEqual(draw.handle(.up, at: CGPoint(x: 20, y: 20), onOwnWindow: false), .pass)
         XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 200, y: 100), onOwnWindow: true), .pass)
+        XCTAssertEqual(draw.handle(.up, at: CGPoint(x: 200, y: 100), onOwnWindow: true), .pass, "the HUD's own click ends there")
         marks.tool = .point
         XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 200, y: 100), onOwnWindow: false), .pass)
         XCTAssertEqual(draw.handle(.dragged, at: CGPoint(x: 260, y: 100), onOwnWindow: false), .pass)
+        XCTAssertEqual(draw.handle(.other, at: CGPoint(x: 200, y: 100), onOwnWindow: false), .pass)
         XCTAssertTrue(marks.marks.isEmpty)
+    }
+
+    /// B-039: dragging appends to the live stroke and asks for one redraw; it never invalidates observers of the marks,
+    /// so the finished marks (MarksLayer) don't re-render on every mouse event.
+    func testDrawDragAppendsWithoutInvalidatingMarks() {
+        let marks = RecordingMarks()
+        marks.tool = .draw
+        let draw = DrawHandler(marks: marks, area: { [area] in area }, now: { 1 })
+        var redraws = 0
+        draw.redraw = { redraws += 1 }
+        final class Flag: @unchecked Sendable { var on = false }
+        let invalidated = Flag()
+        withObservationTracking { _ = marks.marks; _ = marks.tool } onChange: { invalidated.on = true }
+        _ = draw.handle(.down, at: CGPoint(x: 200, y: 100), onOwnWindow: false)
+        for i in 1...500 { _ = draw.handle(.dragged, at: CGPoint(x: 200 + CGFloat(i) * 0.5, y: 100), onOwnWindow: false) }
+        XCTAssertFalse(invalidated.on, "a drag doesn't re-render the marks layer")
+        XCTAssertEqual(marks.liveStroke.count, 501)
+        XCTAssertEqual(marks.liveStroke.last, CGPoint(x: 350, y: 50))
+        XCTAssertEqual(redraws, 492, "one redraw request per drawing drag event; AppKit coalesces them to the display")
+        _ = draw.handle(.up, at: CGPoint(x: 460, y: 100), onOwnWindow: false)
+        XCTAssertTrue(invalidated.on, "the finished stroke is a mark")
+        XCTAssertEqual(marks.marks.last?.stroke.count, 502)
+        XCTAssertTrue(marks.liveStroke.isEmpty)
     }
 
     /// 042: clicking an existing mark is only the app's click, not a new mark (and nothing opens).
@@ -100,8 +130,8 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertNil(marks.hit(CGPoint(x: 50, y: 207)))
         marks.tool = .draw
         let draw = DrawHandler(marks: marks, area: { CGRect(x: 0, y: 0, width: 400, height: 300) }, now: { 3 })
-        XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 50, y: 202), onOwnWindow: false), .pass,
-                       "a press on a mark is the mark's click, not a new stroke")
+        XCTAssertEqual(draw.handle(.down, at: CGPoint(x: 50, y: 202), onOwnWindow: false), .swallow,
+                       "B-039: with Draw a press on a mark is held too; it never reaches the app")
     }
 
     func testSaidIsSplitByMarkTimes() {
@@ -150,6 +180,7 @@ final class MarksSnapshotTests: XCTestCase {
                     Color.white
                     Text("Cloud Console · Service map").font(.headline).foregroundStyle(.black).padding(16)
                     layer
+                    Live(marks: marks).frame(width: size.width, height: size.height)
                 }
                 .frame(width: size.width, height: size.height)
                 .overlay(Rectangle().strokeBorder(Color(red: 0.9, green: 0.28, blue: 0.3), lineWidth: 3))
@@ -164,6 +195,13 @@ final class MarksSnapshotTests: XCTestCase {
         marks.tool = .point
         marks.liveStroke = []
         try snap(scene(MarksLayer(marks: marks, size: size)), "042-point", dir)
+    }
+
+    /// The overlay's live stroke view, as MarksOverlay stacks it over MarksLayer.
+    struct Live: NSViewRepresentable {
+        let marks: RecordingMarks
+        func makeNSView(context: Context) -> LiveStrokeView { LiveStrokeView(marks: marks) }
+        func updateNSView(_ view: LiveStrokeView, context: Context) {}
     }
 
     func snap(_ view: some View, _ name: String, _ dir: String) throws {
