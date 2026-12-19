@@ -7,9 +7,16 @@ import XCTest
 @MainActor
 final class DrawOnlyBubbleTests: XCTestCase {
     var clock = 100.0
+    /// A throwaway store, so tests never touch the real defaults.
+    let defaults = UserDefaults(suiteName: "DrawOnlyBubbleTests")!
+
+    override func setUp() {
+        super.setUp()
+        defaults.removePersistentDomain(forName: "DrawOnlyBubbleTests")
+    }
 
     func make() -> (DrawOnlyBubble, () -> [Bool]) {
-        let bubble = DrawOnlyBubble(now: { [unowned self] in clock })
+        let bubble = DrawOnlyBubble(now: { [unowned self] in clock }, defaults: defaults)
         var changes: [Bool] = []
         bubble.changed = { changes.append($0) }
         return (bubble, { changes })
@@ -75,12 +82,46 @@ final class DrawOnlyBubbleTests: XCTestCase {
         XCTAssertEqual(changes(), [true, false, true])
     }
 
+    /// × turns it off for good, also for a later recording's bubble on the same store.
+    func testCloseTurnsItOffForGood() {
+        let (bubble, changes) = make()
+        bubble.blocked()
+        bubble.dismiss()
+        XCTAssertFalse(bubble.isShowing)
+        bubble.blocked()
+        XCTAssertFalse(bubble.isShowing)
+        XCTAssertEqual(changes(), [true, false])
+        let (later, laterChanges) = make()
+        XCTAssertTrue(later.isDismissed)
+        later.blocked()
+        XCTAssertFalse(later.isShowing)
+        XCTAssertEqual(laterChanges(), [])
+    }
+
+    /// Time running out, Point / ⌃⌥P and Stop (all `hide`) don't turn it off.
+    func testOtherHidesDontTurnItOff() {
+        let (bubble, _) = make()
+        bubble.blocked()
+        clock += 3
+        bubble.tick()
+        XCTAssertFalse(bubble.isShowing)
+        bubble.blocked()
+        bubble.hide()
+        XCTAssertFalse(bubble.isDismissed)
+        let panel = DrawOnlyBubblePanel(bubble: bubble, hud: KeyPanel(frame: NSRect(x: 400, y: 400, width: 600, height: 56), level: .statusBar))
+        bubble.blocked()
+        panel.close()
+        XCTAssertFalse(bubble.isDismissed)
+        bubble.blocked()
+        XCTAssertTrue(bubble.isShowing, "shows again")
+    }
+
     func testPanelIsOutOfCaptureUnderTheHUDAndMovesWithIt() throws {
         let screen = try XCTUnwrap(NSScreen.main).visibleFrame
         let hud = KeyPanel(frame: NSRect(x: screen.midX, y: screen.midY, width: 600, height: 56), level: .statusBar)
         hud.orderFrontRegardless()
         defer { hud.orderOut(nil) }
-        let bubble = DrawOnlyBubble()
+        let bubble = DrawOnlyBubble(defaults: defaults)
         let panel = DrawOnlyBubblePanel(bubble: bubble, hud: hud)
         bubble.blocked()
         XCTAssertTrue(panel.panel.isVisible)
@@ -108,7 +149,7 @@ final class DrawOnlyBubbleTests: XCTestCase {
         let out = URL(fileURLWithPath: dir)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let status = RecordingStatus(length: .ok, voice: [])
-        let bubble = DrawOnlyBubble(now: { [unowned self] in clock })
+        let bubble = DrawOnlyBubble(now: { [unowned self] in clock }, defaults: defaults)
         bubble.blocked()
         clock += 1.1
         bubble.hover(true)  // the line holds at ~62 %

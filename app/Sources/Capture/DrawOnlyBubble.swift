@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// 045: the HUD bot's "Draw only draws" bubble. Shows for 3 s after a blocked click in Draw; another blocked click restarts
-/// the 3 s, hovering holds them. Hidden at once by ×, Point (button or ⌃⌥P) and Stop. The clock is injected for tests.
+/// the 3 s, hovering holds them. Hidden at once by ×, Point (button or ⌃⌥P) and Stop. × also turns it off for good, in this
+/// and every later recording (kept in `defaults`). The clock and defaults are injected for tests.
 @Observable @MainActor
 final class DrawOnlyBubble {
     static let duration: Double = 3
@@ -14,16 +15,25 @@ final class DrawOnlyBubble {
     private(set) var held: Double?
     @ObservationIgnored private var deadline = 0.0
     @ObservationIgnored private let now: () -> Double
+    @ObservationIgnored private let defaults: UserDefaults
+    static let dismissedKey = "drawOnlyBubbleDismissed"
     @ObservationIgnored private var timer: Timer?
     /// The panel: shows on true, hides on false.
     @ObservationIgnored var changed: (Bool) -> Void = { _ in }
 
-    init(now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) { self.now = now }
+    init(now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }, defaults: UserDefaults = .standard) {
+        self.now = now
+        self.defaults = defaults
+    }
+
+    /// The user closed it with ×: it never shows again.
+    var isDismissed: Bool { defaults.bool(forKey: Self.dismissedKey) }
 
     /// Seconds left of the 3 s.
     var remaining: Double { held ?? max(0, deadline - now()) }
 
     func blocked() {
+        guard !isDismissed else { return }
         if held != nil { held = Self.duration } else { deadline = now() + Self.duration }
         schedule()
         guard !isShowing else { return }
@@ -47,6 +57,12 @@ final class DrawOnlyBubble {
     func tick() {
         guard isShowing, held == nil else { return }
         if now() >= deadline { hide() } else { schedule() }
+    }
+
+    /// ×: hides it and turns it off for good. The 3 s running out, Point, ⌃⌥P and Stop only `hide`.
+    func dismiss() {
+        defaults.set(true, forKey: Self.dismissedKey)
+        hide()
     }
 
     func hide() {
@@ -99,7 +115,7 @@ final class DrawOnlyBubblePanel {
     private func show() {
         guard let hud, let screen = hud.screen ?? NSScreen.main else { return }
         let content = HoverView { [weak bubble] in bubble?.hover($0) }
-        let host = NSHostingView(rootView: DrawOnlyBubbleView(bubble: bubble, tailUp: true, close: { [weak bubble] in bubble?.hide() }))
+        let host = NSHostingView(rootView: DrawOnlyBubbleView(bubble: bubble, tailUp: true, close: { [weak bubble] in bubble?.dismiss() }))
         let size = host.fittingSize
         let pad = DrawOnlyBubbleView.outline
         let gap: CGFloat = 8, tail = DrawOnlyBubbleView.tail.height
@@ -107,7 +123,7 @@ final class DrawOnlyBubblePanel {
         var frame = NSRect(x: hud.frame.minX - pad, y: hud.frame.minY - gap + tail + pad - size.height, width: size.width, height: size.height)
         let below = frame.minY >= screen.visibleFrame.minY
         if !below {
-            host.rootView = DrawOnlyBubbleView(bubble: bubble, tailUp: false, close: { [weak bubble] in bubble?.hide() })
+            host.rootView = DrawOnlyBubbleView(bubble: bubble, tailUp: false, close: { [weak bubble] in bubble?.dismiss() })
             frame.origin.y = hud.frame.maxY + gap - tail - pad
         }
         host.frame = NSRect(origin: .zero, size: size)
