@@ -334,15 +334,21 @@ struct MarkToolPicker: View {
         HStack(spacing: 0) {
             ForEach(MarkTool.allCases, id: \.self) { t in
                 let on = t == tool
+                let ink = on ? Color(red: 1, green: 0xB4 / 255, blue: 0x8A / 255) : Color(white: 0.8)
                 Button { select(t) } label: {
-                    Text(t.rawValue).font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(on ? Color(red: 1, green: 0xB4 / 255, blue: 0x8A / 255) : Color(white: 0.8))
+                    HStack(spacing: 4) {
+                        if t == .draw { Self.bot(ink) }
+                        Text(t.rawValue).font(.system(size: 12, weight: .semibold))
+                    }
+                        .foregroundStyle(ink)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(on ? Color(red: 0x3A / 255, green: 0x2A / 255, blue: 0x20 / 255) : .clear, in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(t == .point ? "Point: every click in the target is also a mark" : "Draw: drag in the target to draw a mark")
+                .help(Self.help(t))
+                .accessibilityLabel(t == .point ? "Point" : "Draw, only draws")
+                .accessibilityHint(Self.help(t))
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
@@ -350,6 +356,22 @@ struct MarkToolPicker: View {
         .background(Color(red: 0x26 / 255, green: 0x2A / 255, blue: 0x33 / 255), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Mark tool")
+    }
+
+    static func help(_ tool: MarkTool) -> String {
+        switch tool {
+        case .point: "Point: every click in the target is also a mark"
+        case .draw: "Draw: you can only draw on the target; clicks don't reach the app. Switch to Point to click or do anything else."
+        }
+    }
+
+    /// B-039: the bot head on Draw says the tool takes over the mouse.
+    private static func bot(_ ink: Color) -> some View {
+        Canvas { context, _ in
+            context.withCGContext { Bot.draw($0, BotPose(eyes: .open, light: nil), ink: NSColor(ink).cgColor, side: 12) }
+        }
+        .frame(width: 12, height: 12)
+        .accessibilityHidden(true)
     }
 }
 
