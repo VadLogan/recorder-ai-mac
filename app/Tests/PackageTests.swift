@@ -127,7 +127,8 @@ final class PackageTests: XCTestCase {
         XCTAssertEqual(m.counts.clicks, 0)
         let data = try Data(contentsOf: meetingFixture.appendingPathComponent("transcript.json"))
         let speakers = try JSONDecoder().decode([TranscriptSegment].self, from: data).map(\.speaker)
-        XCTAssertEqual(Set(speakers), ["me", "others"])
+        XCTAssertEqual(Set(speakers), ["me", "s1", "s2"])
+        XCTAssertEqual(m.speakers, [.init(id: "s1", name: "Anna", talkSec: 17), .init(id: "s2", talkSec: 14.2)])
     }
 
     func testMeetingWithoutSystemAppAndAudioOnly() throws {

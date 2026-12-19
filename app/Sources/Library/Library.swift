@@ -143,6 +143,12 @@ final class Library {
         refresh()
     }
 
+    /// 044: renames a meeting's speaker in its manifest; every window showing the meeting updates.
+    func renameSpeaker(_ id: String, to name: String, in dir: URL) throws {
+        try MeetingManifest.rename(speaker: id, to: name, in: dir)
+        refresh()
+    }
+
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.
     func trash(_ recording: Recording) throws { try trash(at: recording.url) }
 

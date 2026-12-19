@@ -71,7 +71,8 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         let library = Library(root: root)
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
         let transcript = try transcript
-        let me = transcript.filter { $0.speaker == "me" }, others = transcript.filter { $0.speaker == "others" }
+        // As 038 hands them over: no speakers yet.
+        let me = transcript.filter { $0.speaker == "me" }, others = transcript.filter { $0.speaker != "me" }.map { var s = $0; s.speaker = nil; return s }
 
         // Shared, processing: frames picked, transcribing.
         let processingDir = try partial(audioOnly: false)
@@ -118,6 +119,48 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         try await shoot(recordings, out.appendingPathComponent("039-03-recordings-meeting.png"))
         library.select(audio.id, meetings: true)
         try await shoot(recordings, out.appendingPathComponent("039-03-recordings-meeting-audio-only.png"))
+        recordings.close()
+    }
+
+    /// 044: a ready meeting with two other voices, Speaker 1 renamed to Anna and Speaker 2's name being edited;
+    /// then the Recordings window's meeting detail with its Speakers card.
+    func testSpeakers() async throws {
+        let library = Library(root: root)
+        let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
+        let transcript = try transcript
+        let me = transcript.filter { $0.speaker == "me" }, others = transcript.filter { $0.speaker != "me" }.map { var s = $0; s.speaker = nil; return s }
+        // The diarizer's turns: the fixture's own speakers under its lines.
+        let turns = transcript.filter { $0.speaker != "me" }.map { SpeakerTurn(start: $0.start - 0.2, end: $0.end + 0.2, speaker: "v-" + $0.speaker!) }
+
+        SpeakersCard.editingAtStart = ("s2", "Ben")
+        defer { SpeakersCard.editingAtStart = nil }
+        let job = ProcessingJob(partial: try partial(audioOnly: false))
+        capture.showProcessing(job)
+        await job.run(meeting: { _, _ in [me, others] }, diarize: { _ in turns })
+        XCTAssertTrue(job.isReady, job.error ?? "")
+        XCTAssertEqual(job.meeting?.speakers?.map(\.id), ["s1", "s2"])
+        try job.renameSpeaker("s1", to: "Anna")
+        library.refresh()
+        let window = try XCTUnwrap(capture.afterRecording)
+        window.setContentSize(NSSize(width: 1180, height: 1000))
+        window.player.seek(12)
+        try await Task.sleep(for: .seconds(1.5))
+        try await shoot(window, out.appendingPathComponent("044-01-after-recording-speakers.png"))
+        window.close()
+        SpeakersCard.editingAtStart = nil
+
+        let agent = AgentMonitor(dir: library.agentDir)
+        library.select(job.id, meetings: true)
+        let host = NSHostingView(rootView: RecordingsView(library: library, agent: agent))
+        host.sceneBridgingOptions = [.toolbars, .title]
+        let recordings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 1150), styleMask: [.titled, .closable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+        recordings.isReleasedWhenClosed = false
+        recordings.title = "Recordings"
+        recordings.contentView = host
+        NSApp.activate()
+        recordings.makeKeyAndOrderFront(nil)
+        try await shoot(recordings, out.appendingPathComponent("044-02-recordings-meeting-speakers.png"))
         recordings.close()
     }
 }

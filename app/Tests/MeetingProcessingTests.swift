@@ -363,3 +363,72 @@ final class MeetingSpeakersTests: XCTestCase {
         XCTAssertEqual(m.speakers?.map(\.talkSec), [17, 14.2], "the rest of the manifest is kept")
     }
 }
+
+/// 044: Me and the first six voices differ in lightness and read at 4.5:1 on both windows' backgrounds, dark and light.
+final class SpeakerColorTests: XCTestCase {
+    func luminance(_ hex: UInt32) -> Double {
+        func lin(_ c: UInt32) -> Double { let c = Double(c) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(hex >> 16 & 0xFF) + 0.7152 * lin(hex >> 8 & 0xFF) + 0.0722 * lin(hex & 0xFF)
+    }
+    func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    func testVoicesDifferInLightnessAndReadOnTheBackground() {
+        let colors = [(dark: UInt32(0xA9D1FF), light: UInt32(0x123F85))] + Speaker.voiceHexes  // Me first, as Speaker.me
+        // The after-recording window and cards, a dark Recordings window; a light Recordings window.
+        for c in colors {
+            for bg: UInt32 in [0x1A1C20, 0x15171A, 0x1E1E1E, 0x232428] { XCTAssertGreaterThanOrEqual(contrast(c.dark, bg), 4.5, String(c.dark, radix: 16)) }
+            for bg: UInt32 in [0xFFFFFF, 0xF5F5F5, 0xECECEC] { XCTAssertGreaterThanOrEqual(contrast(c.light, bg), 4.5, String(c.light, radix: 16)) }
+        }
+        for scheme in [colors.map(\.dark), colors.map(\.light)] {
+            let l = scheme.map(luminance).sorted()
+            for (a, b) in zip(l, l.dropFirst()) { XCTAssertGreaterThan(b / a, 1.1, "two colours with about the same lightness") }
+        }
+        XCTAssertEqual(Speaker.color("s7"), Speaker.color("s1"), "a seventh voice starts the list again")
+    }
+}
+
+/// 044: the real FluidAudio diarizer on two macOS voices taking turns. Run with RECORDER_E2E=1 (downloads its models once).
+/// RECORDER_DIARIZE_MINUTES=60 repeats the talk to that length and prints how long diarizing took.
+final class DiarizerEndToEndTests: XCTestCase {
+    func say(_ voice: String, _ text: String) throws -> [Float] {
+        let caf = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: caf) }
+        try Process.run(URL(fileURLWithPath: "/usr/bin/say"), arguments: ["-v", voice, "-o", caf.path, "--data-format=LEF32@16000", text]).waitUntilExit()
+        let file = try AVAudioFile(forReading: caf)
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+    }
+
+    func testTwoVoicesAreToldApart() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RECORDER_E2E"] == "1", "set RECORDER_E2E=1")
+        let gap = [Float](repeating: 0, count: 8_000)
+        let a1 = try say("Samantha", "Thanks for joining everyone. Can you share the sign-up page so we can all look at the error together?")
+        let b1 = try say("Daniel", "Sure. When the password is too short, it just says undefined under the button, which is not helpful at all.")
+        let a2 = try say("Samantha", "Right. It should say the password must be at least eight characters, right under the password field.")
+        let b2 = try say("Daniel", "And can we keep the email after a failed attempt? People really hate typing it in again and again.")
+        let talk = a1 + gap + b1 + gap + a2 + gap + b2 + gap
+        let minutes = Double(ProcessInfo.processInfo.environment["RECORDER_DIARIZE_MINUTES"] ?? "") ?? 0
+        let samples = minutes > 0 ? Array(repeating: talk, count: Int((minutes * 60 * 16_000 / Double(talk.count)).rounded(.up))).flatMap { $0 } : talk
+
+        _ = try await ModelInstaller.diarizerModels()  // the one-time download is not part of the timing
+        let started = Date()
+        let turns = try await Diarizer.turns(samples: samples)
+        let took = Date().timeIntervalSince(started)
+        print(String(format: "Diarized %.1f min of audio in %.1f s (%d turns, %d voices)", Double(samples.count) / 16_000 / 60, took,
+                     turns.count, Set(turns.map(\.speaker)).count))
+
+        let end = { (n: Int) in Double(n) / 16_000 }
+        var t = 0.0
+        let lines = [a1, b1, a2, b2].enumerated().map { i, s -> TranscriptSegment in
+            defer { t += end(s.count + gap.count) }
+            return TranscriptSegment(start: t, end: t + end(s.count), text: "line \(i)")
+        }
+        let (assigned, speakers) = MeetingSpeakers.assign(lines, turns: turns.filter { $0.start < end(talk.count) })
+        print("E2E speakers:", assigned.map { $0.speaker ?? "?" }, speakers)
+        XCTAssertEqual(assigned.map(\.speaker), ["s1", "s2", "s1", "s2"])
+    }
+}

@@ -71,7 +71,11 @@ enum Diarizer {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard tracks.count > 1 else { return [] }
         // ponytail: reads Others again after transcription (seconds an hour); hand the samples over if it shows.
-        let samples = try Transcriber.samples(of: tracks[1], in: asset)
+        return try await turns(samples: try Transcriber.samples(of: tracks[1], in: asset))
+    }
+
+    /// `samples`: 16 kHz mono.
+    static func turns(samples: [Float]) async throws -> [SpeakerTurn] {
         let manager = OfflineDiarizerManager()
         manager.initialize(models: try await ModelInstaller.diarizerModels())
         return try await manager.process(audio: samples).segments.map {

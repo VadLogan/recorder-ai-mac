@@ -295,7 +295,8 @@ struct AfterRecordingView: View {
                             Text("No speech in this \(noun).")
                         } else {
                             VStack(alignment: .leading, spacing: 4) {
-                                TranscriptList(segments: segments, player: player, timeColor: Palette.yellow, highlight: Palette.yellow)
+                                TranscriptList(segments: segments, player: player, timeColor: Palette.yellow, highlight: Palette.yellow,
+                                               name: { job.meeting?.speakerName($0) ?? Speaker.name($0) })
                                     .font(.system(size: 14)).foregroundStyle(Palette.text)
                             }
                             .padding(.horizontal, -6)
@@ -338,6 +339,11 @@ struct AfterRecordingView: View {
     private var right: some View {
         VStack(alignment: .leading, spacing: 16) {
             StepsCard(job: job)
+            if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
+                SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
+                    do { try job.renameSpeaker(id, to: name); library.refresh() } catch { deleteError = error.localizedDescription }
+                })
+            }
             HandOffCard(job: job, mark: marks?.selectedItem?.n, latestID: library.ready.first?.id)
             VStack(spacing: 8) {
                 Button(action: recordNext) {
@@ -673,7 +679,7 @@ struct StepsCard: View {
             guard !job.isReady else { return 5 }
             switch job.step { case .transcript?: return 2; case .speakers?: return 3; case .package?: return 4; default: return 1 }
         }
-        return job.isReady ? 5 : (job.step?.rawValue ?? 0) + 1
+        return job.isReady ? 5 : job.step == .package ? 4 : (job.step?.rawValue ?? 0) + 1
     }
 
     static func header(_ job: ProcessingJob) -> String {
