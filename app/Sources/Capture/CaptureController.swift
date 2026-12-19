@@ -146,6 +146,7 @@ final class CaptureController {
     private func end() {
         marksOverlay?.close()
         marksOverlay = nil
+        HotKey.unregisterTools()
         panels.forEach { $0.orderOut(nil) }
         panels = []
         state = .idle
@@ -164,6 +165,8 @@ final class CaptureController {
         // A meeting has no marks: clicks reach the apps untouched (037).
         let marks = session.meeting == nil ? MarksOverlay(session: session) : nil
         marksOverlay = marks
+        // B-048: ⌃⌥P / ⌃⌥D only while a video records; the same path as the HUD buttons.
+        if let marks { HotKey.registerTools { [weak marks] in marks?.select($0) } }
         let hud = KeyPanel(frame: .zero, level: .statusBar)
         let host = NSHostingView(rootView: HUDView(session: session, select: { [weak marks] in marks?.select($0) },
                                                    stop: { [weak self] in self?.stop() }))
@@ -269,6 +272,8 @@ struct HUDContent: View {
             Rectangle().fill(Color(white: 0.24)).frame(width: 1, height: 22).accessibilityHidden(true)
             MarkToolPicker(tool: tool, select: select)
             Button("Stop", action: stop).buttonStyle(.borderedProminent).tint(.red)
+                .hudHelp(Self.stopHelp)
+                .accessibilityLabel("Stop recording")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.11).opacity(0.95))
@@ -276,6 +281,8 @@ struct HUDContent: View {
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
     }
+
+    static let stopHelp = "Stop recording (⌃⌥R)"
 }
 
 /// Design 037/02: the meeting HUD. Red dot, timer, a level for Me and one for Others, what is shared, tokens, Stop.
@@ -363,8 +370,8 @@ struct MarkToolPicker: View {
 
     static func help(_ tool: MarkTool) -> String {
         switch tool {
-        case .point: "Point: every click in the target is also a mark"
-        case .draw: "Draw: you can only draw on the target; clicks don't reach the app. Switch to Point to click or do anything else."
+        case .point: "Point: every click in the target is also a mark (⌃⌥P)"
+        case .draw: "Draw: you can only draw on the target; clicks don't reach the app. Switch to Point to click or do anything else. (⌃⌥D)"
         }
     }
 

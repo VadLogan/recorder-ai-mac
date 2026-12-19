@@ -44,7 +44,7 @@ final class HUDTooltipTests: XCTestCase {
         XCTAssertFalse(tip.panel.isVisible)
     }
 
-    /// Every help text in the video HUD (status, tokens, Point, Draw) has an always-active hover region.
+    /// Every help text in the video HUD (status, tokens, Point, Draw, Stop) has an always-active hover region.
     func testVideoHUDControlsHaveAlwaysActiveHoverRegions() {
         let status = RecordingStatus(length: .ok, voice: [])
         let hud = HUDContent(elapsed: 42, status: status, micLevel: 0.6, tokens: 3400, clicks: 5, animated: false, stop: {})
@@ -56,9 +56,30 @@ final class HUDTooltipTests: XCTestCase {
         func regions(_ v: NSView) -> [HUDHelpRegion] { ((v as? HUDHelpRegion).map { [$0] } ?? []) + v.subviews.flatMap(regions) }
         let found = regions(host)
         XCTAssertEqual(Set(found.map(\.text)), [status.help, "Approximate cost of handing over the recording",
-                                               MarkToolPicker.help(.point), MarkToolPicker.help(.draw)])
+                                               MarkToolPicker.help(.point), MarkToolPicker.help(.draw), HUDContent.stopHelp])
+        // B-048: each tool's tooltip names its shortcut.
+        XCTAssertTrue(MarkToolPicker.help(.point).hasSuffix("(⌃⌥P)"))
+        XCTAssertTrue(MarkToolPicker.help(.draw).hasSuffix("(⌃⌥D)"))
+        XCTAssertEqual(HUDContent.stopHelp, "Stop recording (⌃⌥R)")
         for region in found {
             XCTAssertTrue(region.trackingAreas.contains { $0.options.contains([.activeAlways, .mouseEnteredAndExited]) }, region.text)
+        }
+    }
+
+    /// B-048: the Point, Draw and Stop tooltips as PNGs for review. Skipped unless RECORDER_SNAPSHOTS names a folder.
+    func testToolTooltipSnapshots() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
+        let out = URL(fileURLWithPath: dir)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let tip = HUDTooltip(delay: 0)
+        for (name, text) in [("point", MarkToolPicker.help(.point)), ("draw", MarkToolPicker.help(.draw)), ("stop", HUDContent.stopHelp)] {
+            tip.enter(NSView(), text: text, around: NSRect(x: 400, y: 300, width: 60, height: 24))
+            try await Task.sleep(for: .milliseconds(150))
+            let view = try XCTUnwrap(tip.panel.contentView)
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("B-048-\(name).png"))
+            tip.clicked()
         }
     }
 }
