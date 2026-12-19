@@ -81,6 +81,10 @@ def check_meeting(pkg: Path, doc) -> list[str]:
             errors.append(f"counts.{key} is {m['counts'][key]}, package has {actual}")
     if shared and max(m["capture"]["frameSize"].values()) > 1280:
         errors.append("frameSize long side is over 1280")
+    if "speakers" in m:
+        ids = [s["id"] for s in m["speakers"]]
+        errors += [f"speaker {i} is listed twice" for i in sorted(set(ids)) if ids.count(i) > 1]
+        errors += [f"transcript speaker {s} isn't in manifest.speakers" for s in sorted({t.get("speaker") for t in doc["transcript"]} - {None, "me", "others"} - set(ids))]
     return errors
 
 

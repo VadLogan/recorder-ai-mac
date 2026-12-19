@@ -150,6 +150,19 @@
             }
           }
         },
+        "speakers": {
+          "type": "array",
+          "description": "044: the other voices on the system audio, in order of first speaking. Missing means not split by voice (before 044, or diarization failed). Renaming rewrites manifest.json atomically.",
+          "items": {
+            "type": "object",
+            "required": ["id", "talkSec"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^s[1-9][0-9]*$", "description": "s1, s2, … as used in transcript speaker." },
+              "name": { "type": "string", "description": "Name given in the app. Missing or empty means Speaker <n>." },
+              "talkSec": { "$ref": "#/$defs/seconds", "description": "Seconds this speaker talks." }
+            }
+          }
+        },
         "counts": { "$ref": "#/$defs/manifest/properties/counts", "description": "As a recording's; clicks is 0 and marks missing." },
         "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." }
       }
@@ -161,7 +174,7 @@
         "start": { "$ref": "#/$defs/seconds" },
         "end": { "$ref": "#/$defs/seconds" },
         "text": { "type": "string" },
-        "speaker": { "type": "string", "description": "Meetings: who spoke, \"me\" (microphone) or \"others\" (system audio) for now. Readers accept any string, so names can come later." }
+        "speaker": { "type": "string", "description": "Meetings: who spoke, \"me\" (microphone), \"others\" (system audio not split by voice) or a speaker id from manifest.speakers (044). Readers accept any string." }
       }
     },
     "click": {

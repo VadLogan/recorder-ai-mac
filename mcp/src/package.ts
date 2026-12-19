@@ -48,9 +48,11 @@ export const MeetingManifest = Manifest.extend({
     system: z.boolean(),
     systemApp: z.object({ name: z.string().min(1), bundleId: z.string().min(1) }).optional(),
   }),
+  /** 044: the other voices in order of first speaking; `name` missing → `Speaker <n>`. */
+  speakers: z.array(z.object({ id: z.string().min(1), name: z.string().optional(), talkSec: seconds })).optional(),
 });
 
-/** `speaker` is set in meetings: "me" or "others" for now, any string later. */
+/** `speaker` is set in meetings: "me", "others" or a speaker id from `speakers` (044); readers accept any string. */
 export const Segment = z.object({ start: seconds, end: seconds, text: z.string(), speaker: z.string().optional() });
 export const Click = z.object({ t: seconds, x: z.number().min(0), y: z.number().min(0), button: z.enum(["left", "right", "other"]) });
 export const CursorSample = z.object({ t: seconds, x: z.number(), y: z.number() });

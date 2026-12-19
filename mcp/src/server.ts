@@ -140,22 +140,33 @@ export function meetingHeader(g: Pick<Meeting, "manifest" | "transcript" | "fram
   const total = g.frames.length;
   const frames = !total ? "no frames" : shown < total ? `${shown} of ${total} frames` : `${total} frames`;
   const voice = g.transcript.length ? `voice in ${m.transcription.language}` : "no voice";
-  return [`🤖 Recorder meeting · “${oneLine(m.title)}”`, [hms, shared(m), `Me + Others${app}`, frames, voice].join(" · ")].join("\n");
+  const n = m.speakers?.length;
+  const people = n === undefined ? "Me + Others" : n === 0 ? "Me only" : `Me + ${n} other${n === 1 ? "" : "s"}`;
+  return [`🤖 Recorder meeting · “${oneLine(m.title)}”`, [hms, shared(m), `${people}${app}`, frames, voice].join(" · ")].join("\n");
 }
 
-const speakers: Record<string, string> = { me: "Me", others: "Others" };
+/** Display names by segment speaker: Me, Others, and each speaker's name or `Speaker <n>` (044). */
+export function speakerNames(m: Meeting["manifest"]): Record<string, string> {
+  const names: Record<string, string> = { me: "Me", others: "Others" };
+  m.speakers?.forEach((s, i) => (names[s.id] = s.name?.trim() ? oneLine(s.name) : `Speaker ${i + 1}`));
+  return names;
+}
 
 function describeMeeting(g: Meeting, shown: number): string {
   const m = g.manifest;
   const total = g.frames.length;
+  const names = speakerNames(m);
   return [
     meetingHeader(g, shown),
     `id ${m.id}, recorded ${m.createdAt}`,
-    "Me is the user's microphone; Others is the system audio (the other people on the call). Times are from the start.",
+    ...(m.speakers ? [`Speakers: ${["me", ...m.speakers.map((s) => s.id)].map((id) => names[id]).join(", ")}`] : []),
+    m.speakers
+      ? "Me is the user's microphone; the other names are voices of the system audio (the other people on the call), told apart by voice. Times are from the start."
+      : "Me is the user's microphone; Others is the system audio (the other people on the call). Times are from the start.",
     "",
     `## Transcript (${m.transcription.model}, ${m.transcription.language})`,
     ...(g.transcript.length
-      ? g.transcript.map((s) => `[${clock(s.start)}] ${s.speaker ? (speakers[s.speaker] ?? s.speaker) : "?"}: ${oneLine(s.text)}`)
+      ? g.transcript.map((s) => `[${clock(s.start)}] ${s.speaker ? (names[s.speaker] ?? s.speaker) : "?"}: ${oneLine(s.text)}`)
       : ["(no speech)"]),
     "",
     "## Key frames",
@@ -323,7 +334,7 @@ export function createServer(root = recordingsDir(), status: AgentStatus = agent
     {
       title: "Get meeting",
       description:
-        "Loads one meeting: the transcript with who spoke (Me = the user, Others = the other side of the call) and times, and key frames of what was shared as images. Omit id for the latest meeting.",
+        "Loads one meeting: the transcript with who spoke (Me = the user; the other side of the call as Others, or by speaker name or Speaker n when told apart by voice) and times, and key frames of what was shared as images. Omit id for the latest meeting.",
       inputSchema: { id: z.string().optional().describe("Meeting id from list_meetings. Omit for the latest.") },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
