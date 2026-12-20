@@ -290,3 +290,17 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(BuildInfo(info: [:]).rows[2].1, "unknown")
     }
 }
+
+/// 046 (02): the package stats as header chips; a meeting has no clicks.
+@MainActor
+final class PackageChipsTests: XCTestCase {
+    func testChips() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("schema/fixtures")
+        let recording = ProcessingJob(package: fixtures.appendingPathComponent("sample-recording"))
+        XCTAssertEqual(PackageChips.cells(recording).map(\.label), ["frames", "clicks", "tokens", "schema"])
+        XCTAssertEqual(PackageChips.cells(recording)[1].value, "\(recording.manifest?.counts.clicks ?? -1)")
+        let meeting = ProcessingJob(package: fixtures.appendingPathComponent("sample-meeting"))
+        XCTAssertEqual(PackageChips.cells(meeting).map(\.label), ["frames", "tokens", "schema"])
+    }
+}

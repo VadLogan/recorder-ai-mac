@@ -121,31 +121,60 @@ struct AfterRecordingView: View {
                 Text(job.isMeeting ? "MEETING" : "TITLE")
                     .font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundStyle(Palette.tertiary)
             }
-            HStack(alignment: .center, spacing: 10) {
-                if job.isReady {
-                    TextField("Title", text: $title)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 18, weight: .bold))
-                        .padding(.horizontal, 10).frame(height: 38)
-                        .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
-                        .onSubmit(rename)
-                        .accessibilityLabel("Title")
-                } else {
-                    Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).frame(maxWidth: .infinity, alignment: .leading)
+            // The buttons sit right of the title, or wrap under it when the column is too narrow for both.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) {
+                    titleField.frame(minWidth: 240)
+                    actions
                 }
-                HStack(spacing: 8) {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
-                        .buttonStyle(DarkButton())
-                    Button("Delete") { confirmDelete = true }
-                        .buttonStyle(DarkButton(destructive: true))
-                        .disabled(!job.isFinished)
+                VStack(alignment: .leading, spacing: 10) {
+                    titleField
+                    actions
                 }
-                .fixedSize()
             }
             Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
+            if job.isReady { PackageChips(job: job) }
             if let error { Text(error).font(.caption).foregroundStyle(Palette.redText) }
         }
+    }
+
+    @ViewBuilder private var titleField: some View {
+        if job.isReady {
+            TextField("Title", text: $title)
+                .textFieldStyle(.plain)
+                .font(.system(size: 18, weight: .bold))
+                .padding(.horizontal, 10).frame(height: 38)
+                .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                .onSubmit(rename)
+                .accessibilityLabel("Title")
+        } else {
+            Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 046 (02): Record next, a compact red button, then Show in Finder and Delete.
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button(action: recordNext) {
+                HStack(spacing: 8) {
+                    Circle().fill(Palette.onRed).frame(width: 10, height: 10)
+                    Text(job.isMeeting ? "Record next meeting" : "Record next").font(.system(size: 13, weight: .bold))
+                }
+                .foregroundStyle(Palette.onRed)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Palette.red, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
+                .buttonStyle(DarkButton())
+            Button("Delete") { confirmDelete = true }
+                .buttonStyle(DarkButton(destructive: true))
+                .disabled(!job.isFinished)
+        }
+        .fixedSize()
     }
 
     private func rename() {
@@ -260,38 +289,22 @@ struct AfterRecordingView: View {
 
     // MARK: Right column
 
+    /// 046 (02): the hand-off first, then marks; the steps stay on top while processing and move to the bottom, as
+    /// the "Ready for Claude" row, once done.
     private var right: some View {
         VStack(alignment: .leading, spacing: 14) {
-            steps
+            if !job.isReady { steps }
+            HandOffCard(job: job, mark: marks?.selectedItem?.n, latestID: library.ready.first?.id)
             if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
                 SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
                     do { try job.renameSpeaker(id, to: name); library.refresh() } catch { self.error = error.localizedDescription }
                 })
             }
             if let marks { MarksCard(model: marks, id: job.id) }
-            HandOffCard(job: job, mark: marks?.selectedItem?.n, latestID: library.ready.first?.id)
-            if job.isReady { PackageCard(job: job) }
-            VStack(spacing: 8) {
-                Button(action: recordNext) {
-                    HStack(spacing: 10) {
-                        Circle().fill(Color(hex: 0x1A0A07)).frame(width: 12, height: 12)
-                        Text(job.isMeeting ? "Record next meeting" : "Record next").font(.system(size: 15, weight: .bold))
-                    }
-                    .foregroundStyle(Color(hex: 0x1A0A07))
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Palette.red, in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Text(job.isMeeting ? "Opens the bar in Meeting · this meeting keeps processing in the background"
-                                   : "⌃⌥R · this recording keeps processing in the background")
-                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
-                    .multilineTextAlignment(.center)
-            }
+            if job.isReady { steps }
         }
     }
 
-    /// 046: the steps while processing; once ready one "Ready for Claude" line that opens them again (013's steps stay).
     @ViewBuilder private var steps: some View {
         let open = stepsOpen ?? !job.isReady
         if job.isReady && !open {
@@ -325,19 +338,38 @@ struct AfterRecordingView: View {
 }
 
 /// 046/02: the marks with a checkbox each (ticks the mark done, 034) and the two prompts the menu's submenu had.
-private struct MarksCard: View {
+/// 046 (02): the marks with a checkbox each and the two Copy Prompt buttons. The heading (chevron, "Marks", the count)
+/// collapses them; the count stays. Starts expanded.
+struct MarksCard: View {
     let model: MarksModel
     let id: String?
+    @State var open = true
 
     var body: some View {
         let left = model.marks.map(\.n).filter { !model.isDone($0) }
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Marks").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Text(MarkState(done: model.marks.count - left.count, of: model.marks.count).text)
-                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            let count = MarkState(done: model.marks.count - left.count, of: model.marks.count).text
+            Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text("Marks").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text(count).font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Marks, \(count)")
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open { marksList(left) }
+        }
+        .padding(16)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    @ViewBuilder private func marksList(_ left: [Int]) -> some View {
             ForEach(model.marks, id: \.n) { mark in
                 let done = model.isDone(mark.n)
                 Toggle(isOn: Binding(get: { done }, set: { _ in model.toggleDone(mark.n) })) {
@@ -356,10 +388,6 @@ private struct MarksCard: View {
             }
             .buttonStyle(DarkButton(fill: true))
             .padding(.top, 4)
-        }
-        .padding(16)
-        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
     }
 
     private func copy(_ text: String) {
@@ -375,30 +403,35 @@ private struct MarksCard: View {
 }
 
 /// 007's package card, as design 046/02's grid: frames, clicks (not for a meeting), ≈ tokens, schema version.
-private struct PackageCard: View {
+/// 046 (02): the package's frames, clicks (not for meetings), ≈ tokens and schema as chips under the date line.
+struct PackageChips: View {
     let job: ProcessingJob
 
-    var body: some View {
+    static func cells(_ job: ProcessingJob) -> [(value: String, label: String)] {
         let counts = job.manifest?.counts ?? job.meeting?.counts
         let tokens = job.manifest?.tokenEstimate ?? job.meeting?.tokenEstimate ?? 0
         let schema = job.manifest?.schemaVersion ?? job.meeting?.schemaVersion ?? 0
         var cells = [("\(counts?.frames ?? 0)", "frames")]
         if !job.isMeeting { cells.append(("\(counts?.clicks ?? 0)", "clicks")) }
-        cells += [("≈\(TokenEstimator.format(Double(tokens)))", "tokens"), ("\(schema)", "schema")]
-        return HStack(alignment: .top, spacing: 8) {
-            ForEach(cells, id: \.1) { value, label in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(value).font(.system(size: 15, weight: .semibold))
-                    Text(label).font(.system(size: 11)).foregroundStyle(Palette.tertiary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        return cells + [("≈\(TokenEstimator.format(Double(tokens)))", "tokens"), ("\(schema)", "schema")]
+    }
+
+    var body: some View {
+        let cells = Self.cells(job)
+        HStack(spacing: 8) {
+            ForEach(cells, id: \.label) { cell in
+                // "schema 1": the label leads; the counts lead with their number.
+                let value = Text(cell.value).fontWeight(.semibold).foregroundColor(Palette.cream)
+                let label = Text(cell.label)
+                (cell.label == "schema" ? label + Text(" ") + value : value + Text(" ") + label)
+                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background(Palette.card, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.line))
             }
         }
-        .padding(12)
-        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Package for the agent: " + cells.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
+        .accessibilityLabel("Package for the agent: " + cells.map { "\($0.value) \($0.label)" }.joined(separator: ", "))
     }
 }
 
