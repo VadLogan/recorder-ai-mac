@@ -42,6 +42,13 @@ final class CaptureController {
             guard let self else { return [] }
             return jobs.filter { !$0.isFinished }.map(\.itemID) + library.recordings.map(\.id) + library.meetings.map(\.id)
         }
+        nav.changed = { [weak self] in
+            guard let self else { return }
+            // A finished job whose folder went to the Trash would still resolve.
+            jobs.removeAll { $0.isFinished && !FileManager.default.fileExists(atPath: $0.folder.path) }
+            library.refresh()
+            nav.updateDetail()
+        }
     }
 
     /// Opens the main window at `destination` (nil keeps what it shows) and brings it forward.

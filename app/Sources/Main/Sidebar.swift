@@ -21,7 +21,7 @@ struct SidebarView: View {
                     .padding(.horizontal, 16).padding(.vertical, 8)
             }
             list
-            footer
+            if nav.selecting && nav.confirming { confirm } else if nav.selecting { selectBar } else if !nav.lastTrashed.isEmpty { undoBar } else { footer }
             pages
         }
         .frame(width: 280)
@@ -45,6 +45,17 @@ struct SidebarView: View {
             .padding(.horizontal, 10).frame(height: 32)
             .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+            Button { nav.toggleSelecting() } label: {
+                Text(nav.selecting ? "Done" : "Select").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(nav.selecting ? .white : Palette.cream)
+                    .padding(.horizontal, 10).frame(height: 32)
+                    .background(nav.selecting ? Palette.blue : Palette.control, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(nav.selecting ? "Leave select mode" : "Select items to delete")
+            .accessibilityAddTraits(nav.selecting ? .isSelected : [])
             SidebarToggle(nav: nav, size: 32)
         }
         .padding(EdgeInsets(top: 12, leading: 12, bottom: 4, trailing: 12))
@@ -72,6 +83,10 @@ struct SidebarView: View {
             .focusEffectDisabled()
             .onKeyPress(.upArrow) { nav.move(-1, in: visibleIDs); return .handled }
             .onKeyPress(.downArrow) { nav.move(1, in: visibleIDs); return .handled }
+            .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                nav.askDelete(open: rows.first { $0.id == nav.selectedID })
+                return .handled
+            }
             .onChange(of: nav.selectedID) { _, id in
                 if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
             }
@@ -86,6 +101,8 @@ struct SidebarView: View {
     }
 
     private var visibleIDs: [String] { SidebarModel.visibleIDs(sections, closed: nav.closed) }
+    /// Every listed row in order, for ⇧-click ranges and the next item after a delete.
+    private var rows: [SidebarItem] { sections.flatMap(\.items) }
 
     @ViewBuilder private func sectionView(_ section: SidebarSection) -> some View {
         let open = !nav.closed.contains(section.kind)
@@ -105,6 +122,7 @@ struct SidebarView: View {
             .accessibilityLabel("\(section.title), \(section.items.count)")
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityAddTraits(.isHeader)
+            if nav.selecting { pickAllBox(section) }
             if open {
                 ForEach(section.days, id: \.title) { day in
                     Text(day.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.tertiary)
@@ -118,11 +136,25 @@ struct SidebarView: View {
         }
     }
 
-    private func row(_ item: SidebarItem) -> some View {
+    @ViewBuilder private func row(_ item: SidebarItem) -> some View {
+        if nav.selecting { pickRow(item) } else { browseRow(item) }
+    }
+
+    private func browseRow(_ item: SidebarItem) -> some View {
         let selected = nav.selectedID == item.id
         let read = agent.snapshot.lastRead(of: item.id) != nil
         return Button {
-            nav.destination = .item(item.id)
+            // ⌘-click and ⇧-click pick several items without the Select button.
+            let flags = NSEvent.modifierFlags
+            if flags.contains(.command) {
+                if let open = rows.first(where: { $0.id == nav.selectedID }), !open.isProcessing { nav.pick(open) }
+                nav.pick(item)
+            } else if flags.contains(.shift) {
+                nav.pickRange(to: item, in: rows)
+            } else {
+                nav.lastTrashed = []
+                nav.destination = .item(item.id)
+            }
             listFocused = true
         } label: {
             SidebarRow(item: item, read: read)
@@ -133,6 +165,60 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Select mode: a checkbox instead of the icon; a processing item is dimmed and can't be picked.
+    private func pickRow(_ item: SidebarItem) -> some View {
+        let picked = nav.picked.contains(item.id)
+        return Button {
+            if NSEvent.modifierFlags.contains(.shift) { nav.pickRange(to: item, in: rows) } else { nav.pick(item) }
+            listFocused = true
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                PickBox(state: picked ? .all : .none).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                    Text(item.createdAt.formatted(date: .omitted, time: .shortened) + " · " + Self.pickMeta(item))
+                        .font(.system(size: 11.5)).foregroundStyle(Palette.tertiary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .background(picked ? Palette.picked : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .opacity(item.isProcessing ? 0.5 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(item.isProcessing)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(item.isProcessing ? "Processing, can’t delete yet" : picked ? "Selected" : "Not selected")
+        .accessibilityAddTraits(.isToggle)
+    }
+
+    static func pickMeta(_ item: SidebarItem) -> String {
+        switch item.state {
+        case .processing: "Processing, can’t delete yet"
+        case .failed: "Failed"
+        case .ready: formatDuration(item.durationSec) + " · " + (item.marks?.text ?? item.sizeBytes.formatted(.byteCount(style: .file)))
+        }
+    }
+
+    /// "All recordings 2 of 5": empty, checked or a dash.
+    private func pickAllBox(_ section: SidebarSection) -> some View {
+        let (state, text) = nav.pickState(section)
+        let label = "All \(section.title.lowercased())"
+        return Button { nav.pickAll(section) } label: {
+            HStack(spacing: 10) {
+                PickBox(state: state)
+                Text(label).font(.system(size: 12.5, weight: .semibold))
+                Text(text).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Palette.tertiary)
+            }
+            .padding(.horizontal, 10).frame(minHeight: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(text) selected")
     }
 
     // MARK: Footer and pages
@@ -148,12 +234,81 @@ struct SidebarView: View {
             .overlay(alignment: .top) { Palette.line.frame(height: 1) }
     }
 
+    /// Select mode: "3 selected" and Delete….
+    private var selectBar: some View {
+        HStack(spacing: 8) {
+            Text(nav.pickedText).font(.system(size: 12.5, weight: .semibold))
+            Spacer()
+            Button { nav.askDelete() } label: {
+                Text("Delete…").font(.system(size: 12.5, weight: .bold)).foregroundStyle(Palette.onRed)
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .background(nav.picked.isEmpty ? Palette.redDisabled : Palette.red, in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .disabled(nav.picked.isEmpty)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Palette.bar)
+        .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+    }
+
+    /// "Move 3 items to the Trash?" in place of the bar.
+    private var confirm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(nav.confirmTitle).font(.system(size: 13, weight: .semibold))
+            Text("Their folders go to the macOS Trash and leave the list. Agents can no longer read them. Empty the Trash to delete them for good.")
+                .font(.system(size: 12)).lineSpacing(2).foregroundStyle(Palette.confirmText)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                Button { nav.confirming = false } label: {
+                    Text("Cancel").font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .background(Palette.control, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.controlBorder))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                Button { nav.confirmDelete(rows) } label: {
+                    Text("Move to Trash").font(.system(size: 12.5, weight: .bold)).foregroundStyle(Palette.onRed)
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .background(Palette.red, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(12)
+        .background(Palette.confirm)
+        .overlay(alignment: .top) { Palette.red.frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Confirm delete")
+    }
+
+    /// After a delete, until the next action: "Moved 3 items to the Trash" and Undo.
+    private var undoBar: some View {
+        HStack(spacing: 8) {
+            Text(nav.undoText).font(.system(size: 12)).foregroundStyle(Palette.cream)
+            Spacer()
+            Button { nav.undoTrash() } label: {
+                Text("Undo").font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(Palette.control, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.controlBorder))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 10))
+        .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+        .accessibilityElement(children: .contain)
+    }
+
     private var pages: some View {
         VStack(spacing: 2) {
             ForEach(SidebarPage.allCases, id: \.self) { page in
                 let selected = nav.destination == page.destination
                 let note = page.note(permissions: permissions, agent: agent)
-                Button { nav.destination = page.destination } label: {
+                Button { nav.lastTrashed = []; nav.destination = page.destination } label: {
                     HStack(spacing: 10) {
                         page.icon(agent: agent).frame(width: 22)
                         Text(page.title).font(.system(size: 13, weight: .medium))
@@ -180,6 +335,23 @@ struct SidebarView: View {
         }
         .padding(8)
         .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+    }
+}
+
+/// A checkbox drawn as in the design: empty, red with a tick, or red with a dash.
+struct PickBox: View {
+    let state: MainNav.PickState
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(state == .none ? Color.clear : Palette.red)
+            .overlay {
+                if state == .none { RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.boxBorder, lineWidth: 1.5) }
+                if state == .all { Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white) }
+                if state == .some { Capsule().fill(.white).frame(width: 8, height: 2) }
+            }
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
     }
 }
 

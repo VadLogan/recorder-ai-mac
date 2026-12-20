@@ -23,7 +23,7 @@ struct MainView: View {
                 }
             }
             .overlay(alignment: .trailing) { Palette.line.frame(width: 1) }
-            detail
+            detail(items)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Palette.window)
         }
@@ -52,13 +52,13 @@ struct MainView: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private var detail: some View {
+    @ViewBuilder private func detail(_ items: [SidebarItem]) -> some View {
         switch nav.destination {
         case .item:
             if let detail = nav.detail {
                 AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent,
                                    recordNext: { capture.start(kind: detail.job.isMeeting ? .meeting : .video) },
-                                   delete: { trash(detail.job) })
+                                   delete: { trash(detail.id, items: items) })
                     .id(ObjectIdentifier(detail))
             } else {
                 empty
@@ -76,9 +76,10 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func trash(_ job: ProcessingJob) {
-        try? library.trash(at: job.folder)
-        nav.destination = .list
+    /// The detail's Delete (it asked already): the same path as bulk delete, with Undo and the next item opening.
+    private func trash(_ id: String, items: [SidebarItem]) {
+        let rows = SidebarModel.sections(items).flatMap(\.items)
+        nav.trash(rows.filter { $0.id == id }, list: rows)
     }
 }
 

@@ -27,6 +27,14 @@ enum Palette {
     static let yellow = Color(hex: 0xFFC83D)
     static let red = Color(hex: 0xFF4F3A)
     static let redText = Color(hex: 0xFF8A7A)
+    /// Bulk delete: a picked row, the bar, the confirm panel and its text, the disabled Delete…, text on red.
+    static let picked = Color(hex: 0x3A2422)
+    static let bar = Color(hex: 0x1E2024)
+    static let confirm = Color(hex: 0x241615)
+    static let confirmText = Color(hex: 0xD9CFC8)
+    static let redDisabled = Color(hex: 0x5A3A36)
+    static let onRed = Color(hex: 0x1A0A07)
+    static let boxBorder = Color(hex: 0x6E6A63)
 }
 
 extension Color {

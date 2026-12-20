@@ -141,3 +141,123 @@ final class SidebarTests: XCTestCase {
         XCTAssertGreaterThan(list.convert(list.bounds, to: nil).minY, 150, "list rows scroll under the footer and pages")
     }
 }
+
+/// Spec 046: bulk delete: picking, the count text, the Trash, Undo, and the next item opening.
+extension SidebarTests {
+    struct Bulk { let sections: [SidebarSection]; let trash: URL; let library: Library; let nav: MainNav }
+
+    /// Three recordings (newest r3) and a meeting, a processing recording on top, a nav whose Trash is a folder here.
+    func setUpList() throws -> Bulk {
+        let now = Date()
+        for n in 1...3 { try add("sample-recording", "r\(n)", ["id": rid(n), "createdAt": iso(now.addingTimeInterval(Double(-600 * (4 - n))))]) }
+        try add("sample-meeting", "m1", ["id": mid(1)])
+        let trash = root.appendingPathComponent("Trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let library = Library(root: root)
+        let nav = MainNav(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        nav.trashItem = { url in
+            let to = trash.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: to)
+            return to
+        }
+        nav.changed = { library.refresh() }
+        let job = ProcessingJob(partial: root.appendingPathComponent(".\(rid(9)).partial"), finishing: true)
+        return Bulk(sections: SidebarModel.sections(SidebarModel.items(recordings: library.recordings, meetings: library.meetings, jobs: [job])),
+                    trash: trash, library: library, nav: nav)
+    }
+
+    func testSelectAllSkipsProcessingAndCounts() throws {
+        let bulk = try setUpList()
+        let (sections, trash, library, nav) = (bulk.sections, bulk.trash, bulk.library, bulk.nav)
+        _ = (trash, library)
+        let recordings = sections[0]
+        XCTAssertEqual(recordings.items.count, 4)
+        XCTAssertEqual(nav.pickState(recordings).text, "0 of 3", "the processing item never counts")
+        XCTAssertEqual(nav.pickedText, "Select items to delete")
+
+        nav.pickAll(recordings)
+        XCTAssertEqual(nav.picked, [rid(1), rid(2), rid(3)])
+        XCTAssertEqual(nav.pickState(recordings).state, .all)
+        XCTAssertEqual(nav.pickedText, "3 selected")
+        XCTAssertEqual(nav.confirmTitle, "Move 3 items to the Trash?")
+
+        nav.pick(recordings.items[1])
+        XCTAssertEqual(nav.pickState(recordings).state, .some)
+        XCTAssertEqual(nav.pickState(recordings).text, "2 of 3")
+        nav.pickAll(recordings)
+        XCTAssertEqual(nav.pickState(recordings).state, .all, "mixed picks all")
+        nav.pickAll(recordings)
+        XCTAssertEqual(nav.pickState(recordings).state, .none, "checked clears")
+
+        nav.pick(recordings.items[0])
+        XCTAssertTrue(nav.picked.isEmpty, "a processing item can't be picked")
+        nav.pick(sections[1].items[0])
+        XCTAssertEqual(nav.confirmTitle, "Move 1 item to the Trash?")
+        XCTAssertEqual(nav.pickState(sections[1]).text, "1 of 1")
+    }
+
+    func testShiftClickPicksARange() throws {
+        let bulk = try setUpList()
+        let (sections, trash, library, nav) = (bulk.sections, bulk.trash, bulk.library, bulk.nav)
+        _ = (trash, library)
+        let rows = sections.flatMap(\.items)
+        nav.pick(rows[1])
+        nav.pickRange(to: rows[4], in: rows)
+        XCTAssertEqual(nav.picked, [rid(3), rid(2), rid(1), mid(1)])
+        XCTAssertTrue(nav.selecting)
+    }
+
+    func testConfirmTrashesExactlyThePickedFoldersAndUndoRestoresThem() throws {
+        let bulk = try setUpList()
+        let (sections, trash, library, nav) = (bulk.sections, bulk.trash, bulk.library, bulk.nav)
+        _ = (trash, library)
+        let rows = sections.flatMap(\.items)
+        nav.toggleSelecting()
+        nav.pick(rows[1])
+        nav.pick(rows[4])
+        nav.askDelete()
+        XCTAssertTrue(nav.confirming)
+
+        nav.confirmDelete(rows)
+
+        let trashed = try FileManager.default.contentsOfDirectory(atPath: trash.path).sorted()
+        XCTAssertEqual(trashed, ["m1", "r3"])
+        XCTAssertEqual(library.recordings.map(\.id), [rid(2), rid(1)])
+        XCTAssertTrue(library.meetings.isEmpty)
+        XCTAssertFalse(nav.selecting, "leaves select mode")
+        XCTAssertEqual(nav.undoText, "Moved 2 items to the Trash")
+
+        nav.undoTrash()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+        XCTAssertEqual(library.recordings.map(\.id), [rid(3), rid(2), rid(1)])
+        XCTAssertEqual(library.meetings.map(\.id), [mid(1)])
+        XCTAssertTrue(nav.lastTrashed.isEmpty)
+    }
+
+    func testDeletingTheOpenItemOpensTheNextOne() throws {
+        let bulk = try setUpList()
+        let (sections, trash, library, nav) = (bulk.sections, bulk.trash, bulk.library, bulk.nav)
+        _ = (trash, library)
+        let rows = sections.flatMap(\.items)
+        nav.resolve = { id in library.recordings.first { $0.id == id }.map { ProcessingJob(package: $0.url) } }
+        nav.destination = .item(rid(2))
+        nav.trash([rows[2]], list: rows)
+        XCTAssertEqual(nav.destination, .item(rid(1)), "the next one in the list")
+
+        nav.trash([rows[3]], list: [rows[0], rows[1], rows[3]])
+        XCTAssertEqual(nav.destination, .item(rid(3)), "the last one went: the one before it")
+    }
+
+    func testDeleteKeyAsksAboutTheOpenItem() throws {
+        let bulk = try setUpList()
+        let (sections, trash, library, nav) = (bulk.sections, bulk.trash, bulk.library, bulk.nav)
+        _ = (trash, library)
+        nav.askDelete(open: sections[0].items[2])
+        XCTAssertTrue(nav.confirming)
+        XCTAssertEqual(nav.picked, [rid(2)])
+        nav.confirming = false
+        nav.toggleSelecting()
+        nav.askDelete(open: sections[0].items[0])
+        XCTAssertFalse(nav.confirming, "a processing item can't be deleted")
+    }
+}

@@ -100,6 +100,14 @@ final class MainWindowSnapshotTests: XCTestCase {
             capture.nav.collapsed = true
             try shot(window, "046-09-collapsed-\(suffix)")
             capture.nav.collapsed = false
+            capture.showMain(.item(capture.jobs[0].itemID))
+            capture.nav.toggleSelecting()
+            capture.nav.picked = ["01JEB5R2X0Q8M4N7T9V3W6Y1R3", "01JEB5R2X0Q8M4N7T9V3W6Y1R4", "01JEMX7Q2B4C6D8E9F0G1H2JM3"]
+            try shot(window, "046-10-bulk-select-\(suffix)")
+            capture.nav.confirming = true
+            try shot(window, "046-11-bulk-confirm-\(suffix)")
+            capture.nav.toggleSelecting()
+            capture.nav.collapsed = false
             for page in [Destination.permissions, .agent, .settings, .about] {
                 capture.showMain(page)
                 try shot(window, "046-page-\(page)-\(suffix)")
