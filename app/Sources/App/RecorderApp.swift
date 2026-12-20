@@ -90,167 +90,57 @@ struct MenuContent: View {
         }
     }
 
-    @ViewBuilder private var idle: some View {
-        agentRow
-        Divider()
-        if !onboardingDone {
-            Button("Finish Setup…") { openWindow(id: "onboarding"); NSApp.activate() }
-            Divider()
+    private var idle: some View {
+        ForEach(Array(MenuModel.rows(library: library, agent: agent, onboardingDone: onboardingDone).enumerated()), id: \.offset) { _, row in
+            self.row(row)
         }
-        Button("Start Recording") { capture.start() }
-            .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
-            .disabled(!capture.isIdle)
-        Text("Screen and microphone · clicks and cursor · no keystrokes")
-        Divider()
+        .onAppear { permissions.refresh() }
+    }
 
-        if !library.ready.isEmpty {
-            Text("Recent")
-            ForEach(library.ready.prefix(3)) { recording in
-                if recording.hasMarks {
-                    MarksMenu(recording: recording, library: library, open: { showRecordings(recording.id) })
+    @ViewBuilder private func row(_ row: MenuModel.Row) -> some View {
+        switch row {
+        case .agent: agentRow
+        case .connect: Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
+        case .finishSetup: Button("Finish Setup…") { openWindow(id: "onboarding"); NSApp.activate() }
+        case .startRecording:
+            Button("Start Recording") { capture.start() }
+                .keyboardShortcut(KeyEquivalent(HotKey.key), modifiers: [.control, .option])
+                .disabled(!capture.isIdle)
+        case .caption: Text("Screen and microphone · clicks and cursor · no keystrokes")
+        case .recentHeader: Text("Recent")
+        case let .recent(item):
+            Button { capture.showMain(item.destination) } label: {
+                Label(item.text, systemImage: item.symbol).labelStyle(.titleAndIcon)
+            }
+        case .page(.openRecorder): Button("Open Recorder…") { capture.showMain(.list) }
+        case .page(.permissions):
+            Button { capture.showMain(.permissions) } label: {
+                if permissions.allGranted {
+                    Text(MenuModel.permissionsText(permissions))
                 } else {
-                    Button("\(recording.manifest.title)  \(formatDuration(recording.manifest.durationSec))\(agent.menuMark(recording.id))") {
-                        showRecordings(recording.id)
-                    }
+                    Label(MenuModel.permissionsText(permissions), systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon)
                 }
             }
+        case .page(.settings): Button("Settings…") { capture.showMain(.settings) }.keyboardShortcut(",")
+        case .quit: Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
+        case .divider: Divider()
         }
-        Button("Show All Recordings…") { showRecordings(nil) }
-        Divider()
-        // 039: hidden until there is a ready meeting.
-        let meetings = library.menuMeetings
-        if !meetings.isEmpty {
-            Text("Meetings")
-            ForEach(meetings) { meeting in
-                MeetingMenu(meeting: meeting, mark: agent.menuMark(meeting.id), open: { showRecordings(meeting.id, meetings: true) })
-            }
-            Button("Show All Meetings…") { showRecordings(nil, meetings: true) }
-            Divider()
-        }
-        permissionsMenu
-        Button("Settings…") { capture.showMain(.settings) }.keyboardShortcut(",")
-        Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
     }
 
     /// Design 010/01: is an agent connected, and what did it last read.
     @ViewBuilder private var agentRow: some View {
         let row = AgentMenuRow(agent: agent, library: library)
         Button {
-            if row.state == .none { NSWorkspace.shared.open(AgentMonitor.connectHelp) } else { showRecordings(row.recordingID) }
+            // 010: the item it reads or last read; with none, the Agent page.
+            if row.state == .none { NSWorkspace.shared.open(AgentMonitor.connectHelp) } else { capture.showMain(row.recordingID.map { .item($0) } ?? .agent) }
         } label: {
             Label {
                 Text(row.title)
                 if let detail = row.detail { Text(detail) }
             } icon: { Image(nsImage: AgentDot.image(row.state)) }
         }
-        if row.state == .none {
-            Button("Connect Claude Code…") { NSWorkspace.shared.open(AgentMonitor.connectHelp) }
-        }
     }
 
-    /// Status of each permission, with a way to fix it. Refreshed every time the menu opens.
-    private var permissionsMenu: some View {
-        Menu("Permissions · \(permissions.grantedCount) of \(Permissions.Kind.allCases.count) allowed") {
-            ForEach(Permissions.Kind.allCases) { kind in
-                let granted = permissions.granted[kind] == true
-                Menu {
-                    Text(kind.reason)
-                    Divider()
-                    Button(granted ? "Open System Settings…" : "Allow…") { permissions.request(kind) }
-                } label: {
-                    Label("\(kind.title) — \(granted ? "Allowed" : "Not allowed")",
-                          systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                }
-            }
-        }
-        .onAppear { permissions.refresh() }
-    }
-
-    private func showRecordings(_ id: String?, meetings: Bool = false) {
-        capture.showMain(id.map { .item($0) } ?? .list)
-    }
-}
-
-/// Design 034/5 (from 018): a recording with marks, its progress, and a submenu with its marks and prompts.
-private struct MarksMenu: View {
-    let recording: Recording
-    let library: Library
-    let open: () -> Void
-
-    var body: some View {
-        let state = recording.markState
-        let m = recording.manifest
-        Menu {
-            Text(m.title)
-            Text("\(shortDate(m.createdAt)) · \(recording.marks.count) marks · \(state == .done ? "all done" : state.text)")
-            Divider()
-            // A checkmark item per mark (menuitemcheckbox): clicking ticks or unticks it.
-            ForEach(recording.marks, id: \.n) { mark in
-                Toggle(isOn: Binding(get: { recording.progress.isDone(mark.n) }, set: { set([mark.n], done: $0) })) {
-                    Text("Mark \(mark.n) · \(Self.short(mark.fix))")
-                    Text(recording.status(of: mark.n))
-                }
-            }
-            Divider()
-            Button { copy(recording.promptForLeft) } label: {
-                Text("Copy Prompt for What’s Left")
-                Text(recording.promptForLeft ?? "Nothing left to do")
-            }
-            .disabled(recording.promptForLeft == nil)
-            Button { copy(recording.promptForAll) } label: {
-                Text("Copy Prompt for All Marks")
-                Text(recording.promptForAll)
-            }
-            Divider()
-            Button("Open Recording…", action: open)
-        } label: {
-            // A submenu's label shows one text and an SF Symbol only (an NSImage icon isn't drawn there).
-            Label("\(m.title)  \(state.text)", systemImage: state.symbol).labelStyle(.titleAndIcon)
-        }
-    }
-
-    private func set(_ marks: [Int], done: Bool) {
-        try? recording.set(marks, done: done)
-        library.refreshProgress()
-    }
-
-    private func copy(_ text: String?) {
-        guard let text else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    /// Keeps the menu narrow: a mark's fix, cut to 60 characters.
-    static func short(_ text: String) -> String {
-        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return line.count > 60 ? line.prefix(59) + "…" : line
-    }
-}
-
-/// Design 039/01: a meeting's row (waveform, title, length, Read) and its submenu.
-private struct MeetingMenu: View {
-    let meeting: MeetingEntry
-    let mark: String
-    let open: () -> Void
-
-    var body: some View {
-        Menu {
-            Text(meeting.manifest.title)
-            Text(meeting.manifest.menuMeta)
-            Divider()
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(meeting.prompt, forType: .string)
-            } label: {
-                Text("Copy prompt")
-                Text(meeting.prompt)
-            }
-            Button("Open Meeting…", action: open)
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([meeting.url]) }
-        } label: {
-            Label(meeting.menuTitle(mark: mark), systemImage: "waveform").labelStyle(.titleAndIcon)
-        }
-    }
 }
 
 /// The first menu row's text (design 010/01).

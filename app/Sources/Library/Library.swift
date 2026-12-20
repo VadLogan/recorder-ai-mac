@@ -22,7 +22,6 @@ struct MeetingEntry: Identifiable, Equatable {
     var prompt: String { Self.prompt(id) }
     static func prompt(_ id: String) -> String { "/recorder:meeting \(id)" }
     /// The menu row: "<title>  <length>" and the agent's Read mark (010).
-    func menuTitle(mark: String) -> String { "\(manifest.title)  \(formatDuration(manifest.durationSec))\(mark)" }
 }
 
 extension MeetingManifest {
@@ -115,8 +114,6 @@ final class Library {
 
     var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
     var ready: [Recording] { recordings.filter { $0.manifest.status == .ready } }
-    /// The menu's Meetings section: the 3 newest ready meetings; empty hides the section.
-    var menuMeetings: [MeetingEntry] { Array(meetings.filter { $0.manifest.status == .ready }.prefix(3)) }
 
     func refresh() {
         let new = Self.scan(root)

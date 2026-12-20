@@ -134,8 +134,8 @@ private struct MenuMock: View {
             item("Start Recording")
             Divider().padding(.vertical, 4)
             Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 10)
-            ForEach(library.ready.prefix(3)) { r in
-                item("\(r.manifest.title)  \(formatDuration(r.manifest.durationSec))\(agent.menuMark(r.id))")
+            ForEach(MenuModel.recent(library: library, agent: agent), id: \.id) { r in
+                item(r.text)
             }
         }
         .font(.system(size: 13))

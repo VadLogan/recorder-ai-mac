@@ -35,25 +35,25 @@ final class MeetingMenuTests: XCTestCase {
 
     // MARK: Menu
 
-    func testNoMeetingsHidesTheSection() throws {
-        try add("sample-recording", "r")
+    func testNoReadyItemsHidesRecent() throws {
+        try add("sample-meeting", "failed", ["id": id(5), "status": "failed"])
         let library = Library(root: recordings)
-        XCTAssertEqual(library.menuMeetings, [])
-        XCTAssertEqual(library.recordings.count, 1)
+        XCTAssertEqual(MenuModel.recent(library: library, agent: AgentMonitor(dir: library.agentDir, isAlive: { _ in false })), [])
     }
 
-    func testThreeNewestReadyMeetingsAndListsKeptApart() throws {
-        for n in 1...4 { try add("sample-meeting", "m\(n)", ["id": id(n), "createdAt": day(n), "title": "Meeting \(n)"]) }
+    /// 046: the 3 newest ready items, recordings and meetings mixed; failed and processing ones left out.
+    func testRecentIsTheThreeNewestReadyItemsMixed() throws {
+        for n in 1...3 { try add("sample-meeting", "m\(n)", ["id": id(n), "createdAt": day(n * 2), "title": "Meeting \(n)"]) }
         try add("sample-meeting", "failed", ["id": id(5), "createdAt": day(9), "status": "failed"])
         try add("sample-meeting", "processing", ["id": id(6), "createdAt": day(9), "status": "processing"])
-        try add("sample-recording", "r", ["createdAt": day(8)])
+        try add("sample-recording", "r", ["createdAt": day(5), "title": "Login flow fixes"])
         let library = Library(root: recordings)
+        let recent = MenuModel.recent(library: library, agent: AgentMonitor(dir: library.agentDir, isAlive: { _ in false }))
 
-        XCTAssertEqual(library.menuMeetings.map(\.manifest.title), ["Meeting 4", "Meeting 3", "Meeting 2"])
-        // The Recordings window's lists: meetings never among recordings, and the other way round.
-        XCTAssertEqual(library.meetings.map(\.id), [id(5), id(4), id(3), id(2), id(1)])
-        XCTAssertEqual(library.recordings.count, 1)
-        XCTAssertFalse(library.recordings.contains { $0.id.hasPrefix("01JEMX7Q2B4C6D8E9F0G1H2JM") })
+        XCTAssertEqual(recent.map(\.title), ["Meeting 3", "Login flow fixes", "Meeting 2"], "newest first, kinds mixed")
+        XCTAssertEqual(recent.map(\.icon), [.meeting, .marks("circle.lefthalf.filled"), .meeting], "the fixture recording has 3 marks, 1 done")
+        XCTAssertEqual(recent[1].text, "Login flow fixes  0:24 · 1 of 3 done")
+        XCTAssertEqual(recent.map(\.destination), [.item(id(3)), .item(library.recordings[0].id), .item(id(2))])
     }
 
     func testRowShowsLengthAndReadMark() throws {
@@ -66,9 +66,30 @@ final class MeetingMenuTests: XCTestCase {
         let library = Library(root: recordings)
         let agent = AgentMonitor(dir: library.agentDir, isAlive: { _ in false })
 
-        let rows = library.menuMeetings.map { $0.menuTitle(mark: agent.menuMark($0.id)) }
+        let rows = MenuModel.recent(library: library, agent: agent).map(\.text)
         let title = "Thanks for joining. Can you share the sign-up page?"
-        XCTAssertEqual(rows, ["\(title)  1:02", "\(title)  1:02  ·  ✓ Read"])
+        XCTAssertEqual(rows, ["\(title)  1:02", "\(title)  1:02 · Read"])
+    }
+
+    /// 046: the idle menu is flat, in the spec's order.
+    func testMenuRowsInOrderWithNoSubmenus() throws {
+        try add("sample-meeting", "m1", ["id": id(1)])
+        let library = Library(root: recordings)
+        let agent = AgentMonitor(dir: library.agentDir, isAlive: { _ in false })
+        let recent = MenuModel.recent(library: library, agent: agent)
+        XCTAssertEqual(MenuModel.rows(library: library, agent: agent, onboardingDone: false),
+                       [.agent, .connect, .divider, .finishSetup, .divider, .startRecording, .caption, .divider,
+                        .recentHeader, .recent(recent[0]), .page(.openRecorder), .divider, .page(.permissions), .page(.settings),
+                        .divider, .quit])
+        XCTAssertFalse(MenuModel.rows(library: library, agent: agent, onboardingDone: true).contains(.finishSetup))
+    }
+
+    /// 046: Open Recorder…, Permissions and Settings… open the main window at the list and at their pages.
+    func testPageRowsOpenTheirDestinations() {
+        XCTAssertEqual(MenuModel.Page.allCases.map(\.destination), [.list, .permissions, .settings])
+        let permissions = Permissions()
+        XCTAssertEqual(MenuModel.permissionsText(permissions),
+                       "Permissions · \(permissions.grantedCount) of \(Permissions.Kind.allCases.count) allowed")
     }
 
     func testSubmenuLineSaysWhatWasSharedAndWhoseSound() throws {

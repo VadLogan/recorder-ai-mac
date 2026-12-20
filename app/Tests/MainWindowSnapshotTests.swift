@@ -118,4 +118,63 @@ final class MainWindowSnapshotTests: XCTestCase {
             }
         }
     }
+
+    /// 046: the flat menu's rows (MenuModel), drawn offscreen like an NSMenu: the real menu needs an unlocked screen
+    /// (MenuSnapshotTests.testFlatMenu).
+    func testFlatMenu() throws {
+        let (_, window, _) = try makeWindow()
+        window.close()
+        let permissions = Permissions()
+        let library = Library(root: root)
+        let agent = AgentMonitor(dir: library.agentDir)
+        let rows = MenuModel.rows(library: library, agent: agent, onboardingDone: true)
+        let view = VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                switch row {
+                case .agent: MenuMockRow(text: agent.state.title, icon: nil)
+                case .connect: MenuMockRow(text: "Connect Claude Code…", icon: nil)
+                case .finishSetup: MenuMockRow(text: "Finish Setup…", icon: nil)
+                case .startRecording: MenuMockRow(text: "Start Recording", icon: nil, key: "⌃⌥R")
+                case .caption: MenuMockRow(text: "Screen and microphone · clicks and cursor · no keystrokes", icon: nil, dim: true)
+                case .recentHeader: MenuMockRow(text: "Recent", icon: nil, dim: true)
+                case let .recent(item): MenuMockRow(text: item.text, icon: item.symbol)
+                case .page(.openRecorder): MenuMockRow(text: "Open Recorder…", icon: nil)
+                case .page(.permissions):
+                    MenuMockRow(text: MenuModel.permissionsText(permissions), icon: permissions.allGranted ? nil : "exclamationmark.triangle.fill")
+                case .page(.settings): MenuMockRow(text: "Settings…", icon: nil, key: "⌘,")
+                case .quit: MenuMockRow(text: "Quit Recorder", icon: nil, key: "⌘Q")
+                case .divider: Divider().padding(.vertical, 5).padding(.horizontal, 10)
+                }
+            }
+        }
+        .padding(.vertical, 5)
+        .frame(width: 360)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: view)
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame.size = host.fittingSize
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("046-12-menu.png"))
+    }
+}
+
+private struct MenuMockRow: View {
+    let text: String
+    let icon: String?
+    var key: String?
+    var dim = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon { Image(systemName: icon).frame(width: 16) }
+            Text(text).lineLimit(1)
+            Spacer()
+            if let key { Text(key).foregroundStyle(.secondary) }
+        }
+        .font(.system(size: dim ? 11.5 : 13))
+        .foregroundStyle(dim ? .secondary : .primary)
+        .padding(.horizontal, 15).frame(minHeight: dim ? 18 : 24)
+    }
 }
