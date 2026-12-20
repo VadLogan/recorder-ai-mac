@@ -147,8 +147,7 @@ struct AfterRecordingView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(job.isMeeting ? "Opens the bar in Meeting · this meeting keeps processing in the background"
-                                        : "⌃⌥R · this recording keeps processing in the background")
+                    .help(job.meeting.map(\.recordNextHelp) ?? "⌃⌥R · this recording keeps processing in the background")
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
                         .buttonStyle(DarkButton())
                     Button("Delete") { confirmDelete = true }

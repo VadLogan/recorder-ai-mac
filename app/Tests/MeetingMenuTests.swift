@@ -112,6 +112,14 @@ final class MeetingMenuTests: XCTestCase {
         }
     }
 
+    /// 046 (03): Record next meeting's tooltip names the target the bar opens with.
+    func testRecordNextMeetingTooltip() throws {
+        var m = try MeetingManifest.load(from: fixtures.appendingPathComponent("sample-meeting"))
+        XCTAssertEqual(m.recordNextHelp, "Opens the capture bar in Meeting, Zoom window")
+        m.capture.mode = .audioOnly
+        XCTAssertEqual(m.recordNextHelp, "Opens the capture bar in Meeting, Audio only")
+    }
+
     func testCopyPromptNamesTheMeeting() throws {
         let dir = try add("sample-meeting", "m1", ["id": id(1)])
         let meeting = try XCTUnwrap(Library.scanMeetings(recordings).first)

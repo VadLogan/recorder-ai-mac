@@ -61,6 +61,13 @@ extension MeetingManifest {
     var menuMeta: String {
         "\(shortDate(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
     }
+
+    /// Record next meeting's tooltip (046): the bar opens in Meeting with this meeting's target,
+    /// "Opens the capture bar in Meeting, Zoom window".
+    var recordNextHelp: String {
+        let target = capture.mode == .window ? audio.systemApp.map { "\($0.name) window" } ?? capture.mode.title : capture.mode.title
+        return "Opens the capture bar in Meeting, \(target)"
+    }
 }
 
 /// Length rule from the requirements: no warning, yellow after 5 min, red after 10 min.
