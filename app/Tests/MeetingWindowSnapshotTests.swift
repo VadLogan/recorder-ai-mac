@@ -82,7 +82,7 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         processing.apply(.frames(try JSONDecoder().decode([KeyFrame].self, from: Data(contentsOf: fixture.appendingPathComponent("frames.json")))))
         processing.apply(.step(.transcript))
         capture.showProcessing(processing)
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         window.setContentSize(NSSize(width: 1180, height: 1000))
         try await shoot(window, out.appendingPathComponent("039-02-meeting-processing.png"))
 
@@ -91,7 +91,7 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         capture.showProcessing(shared)
         await shared.run(meeting: { _, _ in [me, others] })
         library.refresh()
-        window.player.seek(12)
+        capture.nav.detail!.player.seek(12)
         try await Task.sleep(for: .seconds(1.5))
         try await shoot(window, out.appendingPathComponent("039-02-meeting-shared.png"))
 
@@ -102,24 +102,13 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         XCTAssertTrue(audio.isReady, audio.error ?? "")
         library.refresh()
         try await shoot(window, out.appendingPathComponent("039-02-meeting-audio-only.png"))
-        window.close()
 
-        // The Recordings window on the shared meeting.
-        let agent = AgentMonitor(dir: library.agentDir)
-        library.select(shared.id, meetings: true)
-        let host = NSHostingView(rootView: RecordingsView(library: library, agent: agent))
-        host.sceneBridgingOptions = [.toolbars, .title]
-        let recordings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 1050), styleMask: [.titled, .closable, .miniaturizable],
-                                  backing: .buffered, defer: false)
-        recordings.isReleasedWhenClosed = false
-        recordings.title = "Recordings"
-        recordings.contentView = host
-        NSApp.activate()
-        recordings.makeKeyAndOrderFront(nil)
-        try await shoot(recordings, out.appendingPathComponent("039-03-recordings-meeting.png"))
-        library.select(audio.id, meetings: true)
-        try await shoot(recordings, out.appendingPathComponent("039-03-recordings-meeting-audio-only.png"))
-        recordings.close()
+        // 046: the main window on the finished shared meeting, built from its package.
+        capture.showMain(.item(try XCTUnwrap(shared.id)))
+        try await shoot(window, out.appendingPathComponent("039-03-recordings-meeting.png"))
+        capture.showMain(.item(try XCTUnwrap(audio.id)))
+        try await shoot(window, out.appendingPathComponent("039-03-recordings-meeting-audio-only.png"))
+        window.close()
     }
 
     /// 044: a ready meeting with two other voices, Speaker 1 renamed to Anna and Speaker 2's name being edited;
@@ -141,26 +130,15 @@ final class MeetingWindowSnapshotTests: XCTestCase {
         XCTAssertEqual(job.meeting?.speakers?.map(\.id), ["s1", "s2"])
         try job.renameSpeaker("s1", to: "Anna")
         library.refresh()
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         window.setContentSize(NSSize(width: 1180, height: 1000))
-        window.player.seek(12)
+        capture.nav.detail!.player.seek(12)
         try await Task.sleep(for: .seconds(1.5))
         try await shoot(window, out.appendingPathComponent("044-01-after-recording-speakers.png"))
-        window.close()
         SpeakersCard.editingAtStart = nil
 
-        let agent = AgentMonitor(dir: library.agentDir)
-        library.select(job.id, meetings: true)
-        let host = NSHostingView(rootView: RecordingsView(library: library, agent: agent))
-        host.sceneBridgingOptions = [.toolbars, .title]
-        let recordings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 1150), styleMask: [.titled, .closable, .miniaturizable],
-                                  backing: .buffered, defer: false)
-        recordings.isReleasedWhenClosed = false
-        recordings.title = "Recordings"
-        recordings.contentView = host
-        NSApp.activate()
-        recordings.makeKeyAndOrderFront(nil)
-        try await shoot(recordings, out.appendingPathComponent("044-02-recordings-meeting-speakers.png"))
-        recordings.close()
+        capture.showMain(.item(try XCTUnwrap(job.id)))
+        try await shoot(window, out.appendingPathComponent("044-02-recordings-meeting-speakers.png"))
+        window.close()
     }
 }

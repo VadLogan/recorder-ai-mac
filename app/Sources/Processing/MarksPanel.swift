@@ -169,7 +169,7 @@ struct MarksSection: View {
             }
         }
         .onChange(of: model.fullScreen, initial: true) { _, open in
-            if open { FullStillWindow.show(model, over: NSApp.windows.first { $0 is AfterRecordingWindow && $0.isVisible }) }
+            if open { FullStillWindow.show(model, over: NSApp.windows.first { $0 is MainWindow && $0.isVisible }) }
             else { FullStillWindow.hide() }
         }
         .onDisappear { model.closeFullScreen(); FullStillWindow.hide() }
@@ -223,7 +223,7 @@ struct MarksSection: View {
                     Text(done ? "Done ✓" : "Mark as done").font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(done ? Palette.green : Palette.cream)
                         .padding(.horizontal, 10).frame(height: 26)
-                        .background(done ? Color(hex: 0x183D27) : Palette.card, in: RoundedRectangle(cornerRadius: 6))
+                        .background(done ? Color(dark: 0x183D27, light: 0xDDF0E3) : Palette.card, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.line))
                         .contentShape(Rectangle())
                 }
@@ -318,6 +318,7 @@ final class FullStillWindow: NSWindow {
         level = .modalPanel
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         backgroundColor = NSColor(red: 0x0E / 255, green: 0x10 / 255, blue: 0x14 / 255, alpha: 1)
+        appearance = NSAppearance(named: .darkAqua)
         contentView = NSHostingView(rootView: FullStillView(model: model))
         setAccessibilityLabel("Mark still, full screen")
     }

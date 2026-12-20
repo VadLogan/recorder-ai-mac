@@ -88,26 +88,24 @@ private struct PermissionsStep: View {
     }
 }
 
-/// One row per permission with live status. Used by onboarding and Settings › General.
+/// One row per permission with live status. Used by onboarding and, as a card (`card`), the main window's
+/// Permissions page (046).
 struct PermissionRows: View {
     let permissions: Permissions
+    var card = false
+
     var body: some View {
-        VStack(spacing: 8) {
-            ForEach(Permissions.Kind.allCases) { kind in
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(kind.title).fontWeight(.semibold)
-                        Text(kind.reason).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if permissions.granted[kind] == true {
-                        Label("Allowed", systemImage: "checkmark").fontWeight(.semibold).foregroundStyle(.green)
-                    } else {
-                        Button("Open System Settings") { permissions.request(kind) }
+        Group {
+            if card {
+                VStack(spacing: 0) {
+                    ForEach(Array(Permissions.Kind.allCases.enumerated()), id: \.element) { i, kind in
+                        cardRow(kind).overlay(alignment: .top) { if i > 0 { Palette.line.frame(height: 1) } }
                     }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+                .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+            } else {
+                VStack(spacing: 8) { ForEach(Permissions.Kind.allCases) { row($0) } }
             }
         }
         .task {
@@ -116,6 +114,42 @@ struct PermissionRows: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    private func row(_ kind: Permissions.Kind) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.title).fontWeight(.semibold)
+                Text(kind.reason).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if permissions.granted[kind] == true {
+                Label("Allowed", systemImage: "checkmark").fontWeight(.semibold).foregroundStyle(.green)
+            } else {
+                Button("Open System Settings") { permissions.request(kind) }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+    }
+
+    /// Design 046 Permissions: title and reason, then a green "Allowed", or "Not allowed" and the button.
+    private func cardRow(_ kind: Permissions.Kind) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(kind.title).font(.system(size: 14, weight: .medium))
+                Text(kind.reason).font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            }
+            Spacer()
+            if permissions.granted[kind] == true {
+                Label("Allowed", systemImage: "checkmark").font(.system(size: 13)).foregroundStyle(Palette.green)
+            } else {
+                Text("Not allowed").font(.system(size: 13)).foregroundStyle(Palette.yellow)
+                Button("Open System Settings") { permissions.request(kind) }.buttonStyle(DarkButton())
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
     }
 }
 

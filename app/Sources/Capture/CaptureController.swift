@@ -18,16 +18,42 @@ final class CaptureController {
     @ObservationIgnored private var marksOverlay: MarksOverlay?
     /// 045: the bot's "Draw only draws" bubble.
     @ObservationIgnored private var drawOnly: DrawOnlyBubblePanel?
-    /// The after-recording window (013): one, reused for each Stop.
-    @ObservationIgnored private(set) var afterRecording: AfterRecordingWindow?
-    /// Opens the Recordings window with a recording selected. Set by the app, which has `openWindow`.
-    @ObservationIgnored var showRecordings: (String?) -> Void = { _ in }
+    @ObservationIgnored private let permissions: Permissions
+    /// The main window (046): one, created on first use, reused for every Stop and every menu item.
+    @ObservationIgnored private(set) var main: MainWindow?
+    let nav = MainNav()
+    /// Every Stop of this run, newest first. Processing ones head their section of the list; finished ones keep
+    /// feeding their detail, so the player and steps carry on where they were.
+    private(set) var jobs: [ProcessingJob] = []
 
-    init(library: Library, installer: ModelInstaller, agent: AgentMonitor) {
+    init(library: Library, installer: ModelInstaller, agent: AgentMonitor, permissions: Permissions = Permissions()) {
         self.library = library
         self.installer = installer
         self.agent = agent
+        self.permissions = permissions
         HotKey.register { [weak self] in self?.toggle() }
+        nav.resolve = { [weak self] id in
+            guard let self else { return nil }
+            if let job = jobs.first(where: { $0.itemID == id }) { return job }
+            let url = library.recordings.first { $0.id == id }?.url ?? library.meetings.first { $0.id == id }?.url
+            return url.map { ProcessingJob(package: $0) }
+        }
+        nav.listIDs = { [weak self] in
+            guard let self else { return [] }
+            return jobs.filter { !$0.isFinished }.map(\.itemID) + library.recordings.map(\.id) + library.meetings.map(\.id)
+        }
+        nav.changed = { [weak self] in
+            guard let self else { return }
+            // A finished job whose folder went to the Trash would still resolve.
+            jobs.removeAll { $0.isFinished && !FileManager.default.fileExists(atPath: $0.folder.path) }
+            library.refresh()
+            nav.updateDetail()
+        }
+    }
+
+    /// Opens the main window at `destination` (nil keeps what it shows) and brings it forward.
+    func showMain(_ destination: Destination? = nil) {
+        mainWindow().show(destination)
     }
 
     /// Global hot key: start from idle, stop while recording; nothing while the bar is open.
@@ -51,14 +77,24 @@ final class CaptureController {
     func start(kind: CaptureKind = .video) {
         guard isIdle else { return }
         state = .picking
-        // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
-        let wasShowing = afterRecording?.hideForRecording() ?? false
-        guard let model = AreaPicker.model() else { state = .idle; return }
-        model.kind = kind
         Task {
+            // Never in the recording: it shrinks toward the HUD's spot and is fully hidden before anything is captured
+            // (and excluded from capture anyway, sharingType).
+            var wasShowing = false
+            if let main {
+                wasShowing = await main.close(plan: WindowMotion.close(hud: WindowMotion.predictedHUD(on: main.screen),
+                                                                       statusItem: WindowMotion.statusItemFrame,
+                                                                       reduceMotion: WindowMotion.reduceMotion))
+            }
+            guard let model = AreaPicker.model() else {
+                state = .idle
+                if wasShowing { main?.show() }
+                return
+            }
+            model.kind = kind
             guard let target = await AreaPicker.pick(model) else {
                 state = .idle
-                if wasShowing { afterRecording?.makeKeyAndOrderFront(nil) }
+                if wasShowing { main?.show() }
                 return
             }
             do {
@@ -82,7 +118,17 @@ final class CaptureController {
 
     func stop() {
         guard let session else { return }
+        // The HUD fades out while the window grows out of it.
+        let hud = self.hud
+        hud.map { h in panels.removeAll { $0 === h } }
+        hudFrame = hud?.frame
         end()
+        if let hud {
+            let duration = WindowMotion.reduceMotion ? 0.15 : 0.3
+            NSAnimationContext.runAnimationGroup { $0.duration = duration; hud.animator().alphaValue = 0 }
+            // After the fade's length, not its completion handler, which a display that doesn't redraw may never call.
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { hud.orderOut(nil) }
+        }
         let job = ProcessingJob(partial: session.dir, marks: session.marks.marks, finishing: true, meeting: session.meeting != nil)
         finish(job) { try await session.stop() }
     }
@@ -124,18 +170,25 @@ final class CaptureController {
         library.refresh()
     }
 
-    /// Shows `job` in the after-recording window, creating it on the first Stop.
+    /// Lists `job` first in its section and opens the main window on it (013's live detail). A second Stop selects the
+    /// newer job; the older one keeps processing in the list.
     func showProcessing(_ job: ProcessingJob) {
-        window().show(job)
+        let window = mainWindow()
+        let plan = WindowMotion.open(visible: window.isVisible, hud: hudFrame, statusItem: WindowMotion.statusItemFrame,
+                                     reduceMotion: WindowMotion.reduceMotion)
+        hudFrame = nil
+        if !jobs.contains(where: { $0 === job }) {
+            // Already open: the new row slides into the top of the list.
+            withAnimation(plan == nil ? .easeOut(duration: 0.3) : nil) { jobs.insert(job, at: 0) }
+        }
+        window.open(.item(job.itemID), plan: plan)
     }
 
-    private func window() -> AfterRecordingWindow {
-        if let afterRecording { return afterRecording }
-        let window = AfterRecordingWindow(
-            library: library, agent: agent,
-            recordNext: { [weak self] in self?.start(kind: $0) },
-            showRecordings: { [weak self] in self?.showRecordings($0) })
-        afterRecording = window
+    func mainWindow() -> MainWindow {
+        if let main { return main }
+        let window = MainWindow(nav: nav, agent: agent, content: MainView(
+            nav: nav, capture: self, library: library, agent: agent, permissions: permissions, installer: installer))
+        main = window
         return window
     }
 
@@ -144,6 +197,10 @@ final class CaptureController {
         end()
         Task { await session.discard() }
     }
+
+    /// The HUD while recording, and its frame at Stop: where the window grows from.
+    @ObservationIgnored private weak var hud: KeyPanel?
+    @ObservationIgnored private var hudFrame: CGRect?
 
     private func end() {
         marksOverlay?.close()
@@ -195,6 +252,7 @@ final class CaptureController {
         hud.setFrame(NSRect(origin: origin, size: size), display: true)
         hud.orderFrontRegardless()
         panels.append(hud)
+        self.hud = hud
         if marks != nil { drawOnly = DrawOnlyBubblePanel(bubble: bubble, hud: hud) }
     }
 

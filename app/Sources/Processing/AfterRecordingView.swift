@@ -1,175 +1,42 @@
 import AppKit
 import SwiftUI
 
-/// Spec 013: the window that opens on Stop. One instance, reused for the newest recording; hidden while recording
-/// and left out of screen capture.
-final class AfterRecordingWindow: NSWindow {
-    private(set) var job: ProcessingJob?
-    private(set) var player = PlayerModel()
-    private let library: Library
-    private let agent: AgentMonitor
-    private let recordNext: (CaptureKind) -> Void
-    private let showRecordings: (String) -> Void
-    private let host = NSHostingController(rootView: AnyView(EmptyView()))
-
-    init(library: Library, agent: AgentMonitor, recordNext: @escaping (CaptureKind) -> Void, showRecordings: @escaping (String) -> Void) {
-        self.library = library
-        self.agent = agent
-        self.recordNext = recordNext
-        self.showRecordings = showRecordings
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 900),
-                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        title = "Recorder AI"
-        isReleasedWhenClosed = false
-        sharingType = .none
-        appearance = NSAppearance(named: .darkAqua)
-        backgroundColor = NSColor(Palette.titleBar)
-        titlebarAppearsTransparent = true
-        titlebarSeparatorStyle = .line
-        collectionBehavior = Self.joinsActiveSpace
-        contentMinSize = NSSize(width: 940, height: 640)
-        host.sizingOptions = []
-        contentViewController = host
-        setContentSize(NSSize(width: 1180, height: 900))
-
-        let status = NSTitlebarAccessoryViewController()
-        status.layoutAttribute = .trailing
-        let statusView = NSHostingView(rootView: AgentTitleStatus(agent: agent))
-        statusView.frame.size = statusView.fittingSize
-        status.view = statusView
-        addTitlebarAccessoryViewController(status)
-        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: self, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
-        }
-    }
-
-    /// B-027: open on the active Space, over a full-screen app too, not on the Space the window was first shown on.
-    static let joinsActiveSpace: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-
-    /// An auxiliary window can't enter full screen: be a primary one while in it; leaving it restores `joinsActiveSpace`.
-    override func toggleFullScreen(_ sender: Any?) {
-        if !styleMask.contains(.fullScreen) { collectionBehavior = .fullScreenPrimary }
-        super.toggleFullScreen(sender)
-    }
-
-    /// Shows `job`, replacing whatever the window showed before. The previous job keeps processing.
-    func show(_ job: ProcessingJob) {
-        if job !== self.job {
-            player.unload()
-            player = PlayerModel()
-            player.load(job.media)
-            self.job = job
-            let recordNext = recordNext
-            host.rootView = AnyView(AfterRecordingView(
-                job: job, player: player, library: library, startsFullScreen: styleMask.contains(.fullScreen),
-                // 039: after a meeting, the next one (the bar opens in Meeting with the same target).
-                recordNext: { recordNext(job.isMeeting ? .meeting : .video) }, showRecordings: showRecordings,
-                close: { [weak self] in self?.close() }
-            )
-            .id(ObjectIdentifier(job)))
-        }
-        bringForward()
-    }
-
-    private func bringForward() {
-        if !isVisible { center() }
-        makeKeyAndOrderFront(nil)
-        NSApp.activate()
-        // Where macOS still keeps it off this Space, at least tell the user it's ready.
-        if !isOnActiveSpace { NSApp.requestUserAttention(.informationalRequest) }
-    }
-
-    /// Hides the window for a new recording. Returns whether it was on screen.
-    func hideForRecording() -> Bool {
-        let wasVisible = isVisible
-        player.player.pause()
-        if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
-        orderOut(nil)
-        return wasVisible
-    }
-
-    override func close() {
-        player.player.pause()
-        super.close()
-    }
-}
-
-/// Design 013 hexes: the window is always dark, like the HUD.
-enum Palette {
-    static let ground = Color(hex: 0x0E0F11)
-    static let window = Color(hex: 0x1A1C20)
-    static let titleBar = Color(hex: 0x15171A)
-    static let card = Color(hex: 0x15171A)
-    static let line = Color(hex: 0x2C2F35)
-    static let control = Color(hex: 0x22252A)
-    static let controlBorder = Color(hex: 0x3A3D44)
-    static let track = Color(hex: 0x34373E)
-    static let well = Color(hex: 0x0B0C0E)
-    static let cream = Color(hex: 0xF2EDE3)
-    static let text = Color(hex: 0xE4DFD5)
-    static let secondary = Color(hex: 0xB9B4AA)
-    static let tertiary = Color(hex: 0x9C978E)
-    static let green = Color(hex: 0x3DDC74)
-    static let yellow = Color(hex: 0xFFC83D)
-    static let red = Color(hex: 0xFF4F3A)
-    static let redText = Color(hex: 0xFF8A7A)
-}
-
-extension Color {
-    init(hex: UInt32) {
-        self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
-    }
-}
-
-/// 010/011's bot glyph with the agent light, and the agent state text, on the right of the title bar.
-private struct AgentTitleStatus: View {
-    let agent: AgentMonitor
-
-    var body: some View {
-        let state = agent.state
-        HStack(spacing: 6) {
-            Canvas { context, _ in
-                let pose = BotPose(eyes: state == .none ? .closed : .open, light: state.color?.cgColor)
-                context.withCGContext { Bot.draw($0, pose, ink: NSColor(Palette.cream).cgColor) }
-            }
-            .frame(width: 18, height: 18)
-            .accessibilityHidden(true)
-            Text(state.title).font(.system(size: 12)).foregroundStyle(Palette.secondary)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Design 013/01.
+/// Design 013/01, and 046/01–03: the main window's detail of a recording or meeting, live while it processes and the same
+/// once ready (007's title, toggles and package card; the marks and prompts the menu's submenus had).
 struct AfterRecordingView: View {
     let job: ProcessingJob
     let player: PlayerModel
     let library: Library
+    let agent: AgentMonitor
     let recordNext: () -> Void
-    let showRecordings: (String) -> Void
-    let close: () -> Void
+    /// Moves the item to the Trash (046: through the main window, which selects the next item and offers Undo).
+    let delete: () -> Void
     @State private var isFullScreen: Bool
 
-    init(job: ProcessingJob, player: PlayerModel, library: Library, startsFullScreen: Bool = false,
-         recordNext: @escaping () -> Void, showRecordings: @escaping (String) -> Void, close: @escaping () -> Void) {
+    init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, startsFullScreen: Bool = false,
+         recordNext: @escaping () -> Void, delete: @escaping () -> Void) {
         self.job = job
         self.player = player
         self.library = library
+        self.agent = agent
         self.recordNext = recordNext
-        self.showRecordings = showRecordings
-        self.close = close
+        self.delete = delete
         _isFullScreen = State(initialValue: startsFullScreen)
     }
 
     @AppStorage(Prefs.afterFramesOpen) private var framesOpen = true
     @AppStorage(Prefs.afterTranscriptOpen) private var transcriptOpen = true
     @State private var confirmDelete = false
-    @State private var deleteError: String?
+    @State private var error: String?
     /// The ready recording's marks (034); nil without marks or until ready.
     @State private var marks: MarksModel?
+    @State private var title = ""
+    /// 007: click rings near the playhead and the recorded cursor, over the video.
+    @State private var showClicks = true
+    @State private var showCursor = false
+    @State private var cursor: [CursorSample] = []
+    /// Nil follows the job: open while processing, collapsed to "Ready for Claude" once ready.
+    @State private var stepsOpen: Bool?
 
     private var duration: Double { job.durationSec }
     private var noun: String { job.isMeeting ? "meeting" : "recording" }
@@ -177,25 +44,24 @@ struct AfterRecordingView: View {
     var body: some View {
         Group {
             if isFullScreen {
-                FullScreenVideo(job: job, player: player)
+                FullScreenVideo(job: job, player: player).environment(\.colorScheme, .dark)
             } else {
                 ScrollView {
-                    HStack(alignment: .top, spacing: 28) {
+                    HStack(alignment: .top, spacing: 24) {
                         left.frame(maxWidth: .infinity)
-                        right.frame(width: 340)
+                        right.frame(width: 320)
                     }
-                    .padding(28)
+                    .padding(24)
                 }
                 .background(Palette.window)
             }
         }
         .foregroundStyle(Palette.cream)
-        .environment(\.colorScheme, .dark)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) {
-            if $0.object is AfterRecordingWindow { isFullScreen = true }
+            if $0.object is MainWindow { isFullScreen = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) {
-            if $0.object is AfterRecordingWindow { isFullScreen = false }
+            if $0.object is MainWindow { isFullScreen = false }
         }
         .onChange(of: job.url) { _, url in
             if url != nil { player.replace(with: job.media) }
@@ -205,11 +71,14 @@ struct AfterRecordingView: View {
             if !finishing { player.replace(with: job.media) }
         }
         .onChange(of: job.isReady, initial: true) { _, ready in
-            guard ready, marks == nil, let url = job.url, let rect = job.manifest?.capture.rect else { return }
+            guard ready, let url = job.url else { return }
+            title = job.manifest?.title ?? job.meeting?.title ?? ""
+            cursor = (try? JSONDecoder().decode([CursorSample].self, from: Data(contentsOf: url.appendingPathComponent("cursor.json")))) ?? []
+            guard marks == nil, let rect = job.manifest?.capture.rect else { return }
             marks = MarksModel(dir: url, size: CGSize(width: rect.width, height: rect.height))
         }
         .confirmationDialog("Move this \(noun) to the Trash?", isPresented: $confirmDelete) {
-            Button("Move to Trash", role: .destructive) { delete() }
+            Button("Move to Trash", role: .destructive, action: delete)
         } message: {
             Text("The \(job.isAudioOnly ? "audio" : "video") and the package for Claude Code go to the Trash. Empty the Trash to free the space.")
         }
@@ -219,11 +88,7 @@ struct AfterRecordingView: View {
 
     private var left: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(Self.heading(job)).font(.system(size: 22, weight: .bold))
-                Spacer()
-                Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
-            }
+            header
             if job.isAudioOnly {
                 // 039: Audio only plays audio.m4a with a plain bar, no picture and no click ticks.
                 PlayerControls(player: player, duration: duration, clicks: [])
@@ -231,31 +96,94 @@ struct AfterRecordingView: View {
                     .background(Palette.well, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
             } else {
-                VideoBox(player: player, duration: duration, clicks: job.clicks, marks: marks?.marks.map(\.t) ?? [], aspect: job.aspect)
+                VideoBox(player: player, duration: duration, clicks: job.clicks, marks: marks?.marks.map(\.t) ?? [], aspect: job.aspect) {
+                    overlay
+                }
+                if job.isReady, !job.isMeeting {
+                    HStack(spacing: 16) {
+                        Toggle("Click rings", isOn: $showClicks)
+                        Toggle("Cursor", isOn: $showCursor).disabled(cursor.isEmpty)
+                    }
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 13)).foregroundStyle(Palette.secondary)
+                }
             }
-            HStack(spacing: 10) {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
-                Button(job.isMeeting ? "All meetings" : "All recordings") { if let id = job.id { showRecordings(id) } }
-                    .disabled(!job.isReady)
-                Button("Delete") { confirmDelete = true }
-                    .buttonStyle(DarkButton(destructive: true))
-                    .disabled(!job.isFinished)
-                if let deleteError { Text(deleteError).font(.caption).foregroundStyle(Palette.redText) }
-            }
-            .buttonStyle(DarkButton())
             keyFrames
             if let marks { MarksSection(model: marks, player: player) }
             transcript
         }
     }
 
+    /// Design 046/01–03: the heading while processing, the editable title once ready; Show in Finder and Delete on its right.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if job.isReady {
+                Text(job.isMeeting ? "MEETING" : "TITLE")
+                    .font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundStyle(Palette.tertiary)
+            }
+            HStack(alignment: .center, spacing: 10) {
+                if job.isReady {
+                    TextField("Title", text: $title)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 18, weight: .bold))
+                        .padding(.horizontal, 10).frame(height: 38)
+                        .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                        .onSubmit(rename)
+                        .accessibilityLabel("Title")
+                } else {
+                    Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack(spacing: 8) {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
+                        .buttonStyle(DarkButton())
+                    Button("Delete") { confirmDelete = true }
+                        .buttonStyle(DarkButton(destructive: true))
+                        .disabled(!job.isFinished)
+                }
+                .fixedSize()
+            }
+            Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
+            if let error { Text(error).font(.caption).foregroundStyle(Palette.redText) }
+        }
+    }
+
+    private func rename() {
+        guard let url = job.url else { return }
+        do { try library.rename(at: url, to: title) } catch { self.error = error.localizedDescription }
+    }
+
+    /// 007: click rings near the current time and the recorded cursor, in capture-area points scaled to the video.
+    @ViewBuilder private var overlay: some View {
+        if let rect = job.manifest?.capture.rect, job.isReady {
+            GeometryReader { geo in
+                let scale = geo.size.width / max(rect.width, 1)
+                ZStack(alignment: .topLeading) {
+                    if showClicks {
+                        ForEach(Array(job.clicks.enumerated()), id: \.offset) { _, c in
+                            if abs(c.t - player.time) < 0.6 {
+                                Circle().strokeBorder(Palette.red, lineWidth: 3).frame(width: 28, height: 28)
+                                    .position(x: c.x * scale, y: c.y * scale)
+                            }
+                        }
+                    }
+                    if showCursor, let i = latestIndex(cursor, atOrBefore: player.time, time: { $0.t }) {
+                        Circle().fill(Palette.blue.opacity(0.8)).frame(width: 12, height: 12)
+                            .position(x: cursor[i].x * scale, y: cursor[i].y * scale)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
     static func heading(_ job: ProcessingJob) -> String { job.isMeeting ? "Meeting finished" : "Recording finished" }
 
-    /// "Today, 14:32 · 2:14 · 38 clicks · 2 marks"; a meeting's "Today, 14:32 · 52:10 · Me + Others (Zoom)" (039).
+    /// "Today, 14:32 · 2:14 · 38 clicks · 2 marks"; a meeting's meta line (039): "Today, 10:00 · 52:10 · Me + Others (Zoom) · App window".
     static func summary(_ job: ProcessingJob, marks k: Int) -> String {
+        if let meeting = job.meeting { return meeting.menuMeta }
         guard let date = job.createdAt else { return "" }
-        let start = "\(RecordingRow.date(date)) · \(formatDuration(job.durationSec))"
-        if let meeting = job.meeting { return "\(start) · \(meeting.people)" }
+        let start = "\(shortDate(date)) · \(formatDuration(job.durationSec))"
         let n = job.clicks.count
         return "\(start) · \(n) \(n == 1 ? "click" : "clicks")" + (k == 0 ? "" : " · \(k) \(k == 1 ? "mark" : "marks")")
     }
@@ -318,42 +246,36 @@ struct AfterRecordingView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
     }
 
-    /// The hand-off: `/recorder:meeting <id>` for a meeting, else `/recorder:last` (with the id unless it is the latest).
+    /// The hand-off (007's rule): `/recorder:meeting <id>` for a meeting, `/recorder:last` for the latest recording,
+    /// `/recorder:list` for an older one.
     static func prompt(_ job: ProcessingJob, latestID: String?) -> String {
         if job.isMeeting, let id = job.id { return MeetingEntry.prompt(id) }
-        return Recording.prompt(job.id == latestID ? nil : job.id, marks: [])
+        // A recording still processing is the newest one: it is the latest once ready.
+        return !job.isFinished || job.id == latestID ? "/recorder:last" : "/recorder:list"
     }
 
     static func words(_ transcript: [TranscriptSegment]) -> Int {
         transcript.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
     }
 
-    private func delete() {
-        do {
-            try FileManager.default.trashItem(at: job.folder, resultingItemURL: nil)
-            library.refresh()
-            close()
-        } catch {
-            deleteError = error.localizedDescription
-        }
-    }
-
     // MARK: Right column
 
     private var right: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            StepsCard(job: job)
+        VStack(alignment: .leading, spacing: 14) {
+            steps
             if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
                 SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
-                    do { try job.renameSpeaker(id, to: name); library.refresh() } catch { deleteError = error.localizedDescription }
+                    do { try job.renameSpeaker(id, to: name); library.refresh() } catch { self.error = error.localizedDescription }
                 })
             }
+            if let marks { MarksCard(model: marks, id: job.id) }
             HandOffCard(job: job, mark: marks?.selectedItem?.n, latestID: library.ready.first?.id)
+            if job.isReady { PackageCard(job: job) }
             VStack(spacing: 8) {
                 Button(action: recordNext) {
                     HStack(spacing: 10) {
                         Circle().fill(Color(hex: 0x1A0A07)).frame(width: 12, height: 12)
-                        Text("Record next").font(.system(size: 15, weight: .bold))
+                        Text(job.isMeeting ? "Record next meeting" : "Record next").font(.system(size: 15, weight: .bold))
                     }
                     .foregroundStyle(Color(hex: 0x1A0A07))
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -364,20 +286,133 @@ struct AfterRecordingView: View {
                 Text(job.isMeeting ? "Opens the bar in Meeting · this meeting keeps processing in the background"
                                    : "⌃⌥R · this recording keeps processing in the background")
                     .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+                    .multilineTextAlignment(.center)
             }
         }
+    }
+
+    /// 046: the steps while processing; once ready one "Ready for Claude" line that opens them again (013's steps stay).
+    @ViewBuilder private var steps: some View {
+        let open = stepsOpen ?? !job.isReady
+        if job.isReady && !open {
+            Button { stepsOpen = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Palette.ground)
+                        .frame(width: 20, height: 20).background(Palette.green, in: Circle())
+                    Text("Ready for Claude").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Text(Self.readyNote(job, read: job.id.map { agent.snapshot.lastRead(of: $0) != nil } ?? false))
+                        .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Palette.tertiary)
+                }
+                .padding(.horizontal, 14).frame(height: 44)
+                .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Ready for Claude, \(Self.readyNote(job, read: false))")
+            .accessibilityValue("Collapsed")
+        } else {
+            StepsCard(job: job, collapse: job.isReady ? { stepsOpen = false } : nil)
+        }
+    }
+
+    /// "5 of 5 steps", or "Read by the agent" once an agent read it.
+    static func readyNote(_ job: ProcessingJob, read: Bool) -> String {
+        read ? "Read by the agent" : "\(StepsCard.rows(job).count) of \(StepsCard.rows(job).count) steps"
+    }
+}
+
+/// 046/02: the marks with a checkbox each (ticks the mark done, 034) and the two prompts the menu's submenu had.
+private struct MarksCard: View {
+    let model: MarksModel
+    let id: String?
+
+    var body: some View {
+        let left = model.marks.map(\.n).filter { !model.isDone($0) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Marks").font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Text(MarkState(done: model.marks.count - left.count, of: model.marks.count).text)
+                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            }
+            ForEach(model.marks, id: \.n) { mark in
+                let done = model.isDone(mark.n)
+                Toggle(isOn: Binding(get: { done }, set: { _ in model.toggleDone(mark.n) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mark \(mark.n)" + (mark.fix.isEmpty ? "" : " · \(Self.short(mark.fix))")).font(.system(size: 13.5)).foregroundStyle(Palette.cream)
+                        Text(model.progress.status(of: mark.n)).font(.system(size: 12))
+                            .foregroundStyle(done ? Palette.green : Palette.tertiary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            VStack(spacing: 6) {
+                Button("Copy Prompt for What’s Left") { copy(Recording.prompt(id, marks: left)) }
+                    .disabled(left.isEmpty)
+                Button("Copy Prompt for All Marks") { copy(Recording.prompt(id, marks: [])) }
+            }
+            .buttonStyle(DarkButton(fill: true))
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// A mark's fix on one line, cut to 60 characters.
+    static func short(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return line.count > 60 ? line.prefix(59) + "…" : line
+    }
+}
+
+/// 007's package card, as design 046/02's grid: frames, clicks (not for a meeting), ≈ tokens, schema version.
+private struct PackageCard: View {
+    let job: ProcessingJob
+
+    var body: some View {
+        let counts = job.manifest?.counts ?? job.meeting?.counts
+        let tokens = job.manifest?.tokenEstimate ?? job.meeting?.tokenEstimate ?? 0
+        let schema = job.manifest?.schemaVersion ?? job.meeting?.schemaVersion ?? 0
+        var cells = [("\(counts?.frames ?? 0)", "frames")]
+        if !job.isMeeting { cells.append(("\(counts?.clicks ?? 0)", "clicks")) }
+        cells += [("≈\(TokenEstimator.format(Double(tokens)))", "tokens"), ("\(schema)", "schema")]
+        return HStack(alignment: .top, spacing: 8) {
+            ForEach(cells, id: \.1) { value, label in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(value).font(.system(size: 15, weight: .semibold))
+                    Text(label).font(.system(size: 11)).foregroundStyle(Palette.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Package for the agent: " + cells.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
     }
 }
 
 // MARK: Video
 
 /// 16:10 box with the video, a play button while paused, and the control bar.
-struct VideoBox: View {
+struct VideoBox<Overlay: View>: View {
     let player: PlayerModel
     let duration: Double
     let clicks: [Click]
     var marks: [Double] = []
     let aspect: CGFloat?
+    /// Drawn over the picture, in its frame (046: 007's click rings and cursor).
+    @ViewBuilder var overlay: () -> Overlay
 
     var body: some View {
         // Width from the column, height from 16:10.
@@ -390,6 +425,7 @@ struct VideoBox: View {
         ZStack {
             Palette.well
             PlayerView(player: player.player, controls: .none)
+                .overlay { overlay() }
                 .aspectRatio(aspect ?? 16 / 10, contentMode: .fit)
                 .padding(.bottom, 48)
             if !player.isPlaying {
@@ -407,7 +443,7 @@ struct VideoBox: View {
                 PlayerControls(player: player, duration: duration, clicks: clicks, marks: marks, compact: true)
                     .padding(.horizontal, 16)
                     .frame(height: 48)
-                    .background(Palette.ground.opacity(0.85))
+                    .background(Palette.controlBar)
             }
         }
     }
@@ -477,7 +513,7 @@ struct FullScreenVideo: View {
         // Video between the bars, as on the canvas; hidden controls fade out without moving the video.
         VStack(spacing: 0) {
             HStack {
-                Text("\(job.isMeeting ? "Meeting" : "Recording") · \(job.createdAt.map(RecordingRow.date) ?? "")")
+                Text("\(job.isMeeting ? "Meeting" : "Recording") · \(job.createdAt.map(shortDate) ?? "")")
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.text)
                 Spacer()
                 Button { toggleKeyWindowFullScreen() } label: {
@@ -614,6 +650,8 @@ struct StepsCard: View {
     let rows: [Row]
     let header: String
     let failed: Bool
+    /// 046: once ready, the heading folds the card back to its "Ready for Claude" line.
+    var collapse: (() -> Void)?
 
     enum Phase: Equatable { case done, current, pending, failed }
     struct Row: Equatable { var title, detail: String; var state: Phase }
@@ -624,17 +662,27 @@ struct StepsCard: View {
         self.failed = failed
     }
 
-    init(job: ProcessingJob) {
+    init(job: ProcessingJob, collapse: (() -> Void)? = nil) {
         self.init(rows: Self.rows(job), header: Self.header(job), failed: job.error != nil)
+        self.collapse = collapse
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Getting it ready for Claude").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Text(header).font(.system(size: 12)).foregroundStyle(failed ? Palette.red : Palette.secondary)
+            Button { collapse?() } label: {
+                HStack {
+                    if collapse != nil {
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).rotationEffect(.degrees(90))
+                    }
+                    Text("Getting it ready for Claude").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text(header).font(.system(size: 12)).foregroundStyle(failed ? Palette.redText : header == "Ready" ? Palette.green : Palette.secondary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(collapse == nil)
+            .accessibilityValue(collapse == nil ? "" : "Expanded")
             ForEach(rows, id: \.title) { row in
                 HStack(alignment: .top, spacing: 12) {
                     icon(row.state)
@@ -772,8 +820,8 @@ private struct HandOffCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Hand it to Claude Code").font(.system(size: 15, weight: .semibold))
-            Text(job.isReady ? (job.isMeeting ? "Ready. Run this in Claude Code and the agent will read the meeting and sort out what was asked for."
+            Text(job.isMeeting ? "Triage it in Claude Code" : "Hand it to Claude Code").font(.system(size: 15, weight: .semibold))
+            Text(job.isReady ? (job.isMeeting ? "The agent splits the meeting into bugs, features and goals, with an owner for each."
                                               : "Ready. Run this in Claude Code and the agent will watch the recording and do what you showed.")
                  : job.error != nil ? "Processing failed, so there is nothing to hand over. Delete it and record again."
                  : "Available when the package is ready.")
@@ -797,13 +845,15 @@ private struct HandOffCard: View {
 /// 36 pt secondary button from the canvas; Delete is the outlined red variant.
 struct DarkButton: ButtonStyle {
     var destructive = false
+    /// Full width (046's Marks card).
+    var fill = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(destructive ? Palette.redText : Palette.cream)
-            .padding(.horizontal, 14).frame(height: 36)
+            .padding(.horizontal, 14).frame(maxWidth: fill ? .infinity : nil).frame(height: 34)
             .background(destructive ? Color.clear : Palette.control, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)

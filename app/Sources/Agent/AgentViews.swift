@@ -57,35 +57,3 @@ func readTime(_ date: Date) -> String {
         : date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
 }
 
-/// Design 010/03: Settings › General › Agent.
-struct AgentSettings: View {
-    let agent: AgentMonitor
-    let library: Library
-    @AppStorage(Prefs.notifyAgentConnect) private var notifyConnect = true
-    @AppStorage(Prefs.notifyAgentRead) private var notifyRead = true
-
-    var body: some View {
-        let state = agent.state
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Agent").font(.headline)
-            HStack(spacing: 8) {
-                AgentDotView(state: state, size: 9)
-                Text(state.title).fontWeight(.semibold)
-                Text(detail(state)).font(.caption).foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            Toggle("Notify when an agent connects", isOn: $notifyConnect)
-            Toggle("Notify when an agent reads a recording", isOn: $notifyRead)
-        }
-        .toggleStyle(.checkbox)
-    }
-
-    /// "since 13:58 · 2 recordings read today"; reads of deleted recordings don't count.
-    private func detail(_ state: AgentState) -> String {
-        let ids = Set(agent.snapshot.reads.filter { Calendar.current.isDateInToday($0.at) }.map(\.id))
-        let n = library.recordings.filter { ids.contains($0.id) }.count
-        let read = "\(n) \(n == 1 ? "recording" : "recordings") read today"
-        guard let since = state.since else { return read }
-        return "since \(since.formatted(date: .omitted, time: .shortened)) · \(read)"
-    }
-}

@@ -22,7 +22,6 @@ struct MeetingEntry: Identifiable, Equatable {
     var prompt: String { Self.prompt(id) }
     static func prompt(_ id: String) -> String { "/recorder:meeting \(id)" }
     /// The menu row: "<title>  <length>" and the agent's Read mark (010).
-    func menuTitle(mark: String) -> String { "\(manifest.title)  \(formatDuration(manifest.durationSec))\(mark)" }
 }
 
 extension MeetingManifest {
@@ -60,7 +59,7 @@ extension MeetingManifest {
     }
     /// The submenu's line: "11 Dec, 10:00 · 52:10 · Me + Others (Zoom) · App window".
     var menuMeta: String {
-        "\(RecordingRow.date(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
+        "\(shortDate(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
     }
 }
 
@@ -93,10 +92,8 @@ final class Library {
     private(set) var recordings: [Recording] = []
     /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
     private(set) var meetings: [MeetingEntry] = []
-    /// Set by the menu before it opens the Recordings window.
-    var selectedID: String?
-    /// Which list the Recordings window shows (039); set with `selectedID`.
-    var shownKind = PackageKind.recording
+    /// 046's search: each package's transcript text, read once (a finished package's transcript doesn't change).
+    @ObservationIgnored private var transcripts: [URL: String] = [:]
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
@@ -117,14 +114,6 @@ final class Library {
 
     var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
     var ready: [Recording] { recordings.filter { $0.manifest.status == .ready } }
-    /// The menu's Meetings section: the 3 newest ready meetings; empty hides the section.
-    var menuMeetings: [MeetingEntry] { Array(meetings.filter { $0.manifest.status == .ready }.prefix(3)) }
-
-    /// Points the Recordings window at `id` (nil: keeps the selection) in the meetings or the recordings list.
-    func select(_ id: String?, meetings: Bool) {
-        shownKind = meetings ? .meeting : .recording
-        selectedID = id
-    }
 
     func refresh() {
         let new = Self.scan(root)
@@ -144,12 +133,20 @@ final class Library {
         if new != recordings { recordings = new }
     }
 
-    func rename(_ recording: Recording, to title: String) throws {
+    func rename(_ recording: Recording, to title: String) throws { try rename(at: recording.url, to: title) }
+
+    /// Rewrites the title of the recording or meeting in `dir`; a blank title is ignored.
+    func rename(at dir: URL, to title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        var manifest = try Manifest.load(from: recording.url)
-        manifest.title = title
-        try PackageWriter.writeJSON(manifest, recording.url, "manifest")
+        if var manifest = try? MeetingManifest.load(from: dir) {
+            manifest.title = title
+            try PackageWriter.writeJSON(manifest, dir, "manifest")
+        } else {
+            var manifest = try Manifest.load(from: dir)
+            manifest.title = title
+            try PackageWriter.writeJSON(manifest, dir, "manifest")
+        }
         refresh()
     }
 
@@ -157,6 +154,15 @@ final class Library {
     func renameSpeaker(_ id: String, to name: String, in dir: URL) throws {
         try MeetingManifest.rename(speaker: id, to: name, in: dir)
         refresh()
+    }
+
+    /// The transcript of the package in `dir` as one string, for search; "" without one.
+    func transcriptText(_ dir: URL) -> String {
+        if let text = transcripts[dir] { return text }
+        let segments = (try? JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json")))) ?? []
+        let text = segments.map(\.text).joined(separator: " ")
+        transcripts[dir] = text
+        return text
     }
 
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.

@@ -47,6 +47,8 @@ enum Prefs {
     static let notifyAgentRead = "notifyAgentRead"
     static let afterFramesOpen = "afterRecording.framesOpen"
     static let afterTranscriptOpen = "afterRecording.transcriptOpen"
+    /// Settings › Appearance: "system", "light" or "dark" (046).
+    static let appearance = "appearance"
 
     /// Unset reads as `true`: the agent notifications are on by default.
     static func bool(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }

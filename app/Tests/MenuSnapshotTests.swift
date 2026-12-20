@@ -3,22 +3,16 @@ import ScreenCaptureKit
 import XCTest
 @testable import Recorder
 
-/// 034: the real status-bar menu (drawn by AppKit) with a marked recording's submenu open, captured from the screen
+/// 046: the real status-bar menu (drawn by AppKit), captured from the screen
 /// around the test host's own menu windows. Needs Screen Recording for Recorder (and Accessibility to post the arrow keys).
 /// Skipped unless RECORDER_SNAPSHOTS names an output folder; point RECORDER_RECORDINGS_DIR at a library to show:
 ///   TEST_RUNNER_RECORDER_SNAPSHOTS=/tmp/shots TEST_RUNNER_RECORDER_RECORDINGS_DIR=<dir> xcodebuild test …
 ///     -only-testing:RecorderTests/MenuSnapshotTests
 @MainActor
 final class MenuSnapshotTests: XCTestCase {
-    func testMarksMenu() throws {
-        // Enabled rows above the first recording: agent row, Connect Claude Code…, Start Recording.
-        try captureMenu(name: "034-05-menu", downs: 4)
-    }
-
-    /// 039: the Meetings section with the first meeting's submenu open. Point RECORDER_RECORDINGS_DIR at a library with
-    /// recordings (no marks) and meetings; RECORDER_MENU_DOWNS counts the enabled rows down to the first meeting.
-    func testMeetingsMenu() throws {
-        try captureMenu(name: "039-01-menu", downs: 8)
+    /// 046: the flat idle menu (no submenus). Point RECORDER_RECORDINGS_DIR at a library with recordings and meetings.
+    func testFlatMenu() throws {
+        try captureMenu(name: "046-menu", downs: 0)
     }
 
     func captureMenu(name: String, downs: Int) throws {
@@ -28,20 +22,17 @@ final class MenuSnapshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         RunLoop.main.run(until: Date().addingTimeInterval(2))  // the app's library and menu bar item
         let button = try XCTUnwrap(NSApp.windows.lazy.compactMap { Self.button(in: $0.contentView) }.first)
-        let shots = expectation(description: "menu and submenu captured")
-        shots.expectedFulfillmentCount = 2
+        let shots = expectation(description: "menu captured")
         var step = 0
         // performClick tracks the menu in its own run loop mode: a common-mode timer still fires, Swift tasks don't.
         let timer = Timer(timeInterval: 1.5, repeats: true) { _ in
             MainActor.assumeIsolated {
                 switch step {
                 case 0:
-                    Self.shoot(out.appendingPathComponent("\(name).png")) { shots.fulfill() }
-                    // Down to the row (disabled rows are skipped), then → opens its submenu.
+                    // Down to a row (disabled rows are skipped) to show its highlight.
                     for _ in 0..<rowDowns { Self.key(125) }
-                    Self.key(124)
                 case 1:
-                    Self.shoot(out.appendingPathComponent("\(name)-submenu.png")) { shots.fulfill() }
+                    Self.shoot(out.appendingPathComponent("\(name).png")) { shots.fulfill() }
                 default:
                     Self.key(53)
                     Self.key(53)

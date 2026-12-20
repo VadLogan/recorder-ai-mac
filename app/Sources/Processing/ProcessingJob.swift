@@ -33,6 +33,28 @@ final class ProcessingJob {
         load()
     }
 
+    /// 046: a finished package from the library, shown in the main window's detail as a done job.
+    init(package dir: URL) {
+        partialURL = dir
+        marks = []
+        isFinishing = false
+        meetingKind = false
+        load()
+        frames = try? JSONDecoder().decode([KeyFrame].self, from: Data(contentsOf: dir.appendingPathComponent("frames.json")))
+        transcript = try? JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json")))
+        keptMarks = manifest?.counts.marks
+        url = dir
+        if (manifest?.status ?? meeting?.status) == .failed {
+            error = "Processing failed, so this \(isMeeting ? "meeting" : "recording") has no key frames or transcript. Delete it and record again."
+        }
+    }
+
+    /// The item's id in the main window's list: the manifest's id, or read from the folder's name (`.<id>.partial`)
+    /// while the capture is still being finalized.
+    var itemID: String {
+        id ?? String(partialURL.lastPathComponent.drop(while: { $0 == "." }).prefix { $0 != "." })
+    }
+
     private func load() {
         manifest = try? Manifest.load(from: partialURL)
         meeting = try? MeetingManifest.load(from: partialURL)
