@@ -338,19 +338,38 @@ struct AfterRecordingView: View {
 }
 
 /// 046/02: the marks with a checkbox each (ticks the mark done, 034) and the two prompts the menu's submenu had.
-private struct MarksCard: View {
+/// 046 (02): the marks with a checkbox each and the two Copy Prompt buttons. The heading (chevron, "Marks", the count)
+/// collapses them; the count stays. Starts expanded.
+struct MarksCard: View {
     let model: MarksModel
     let id: String?
+    @State var open = true
 
     var body: some View {
         let left = model.marks.map(\.n).filter { !model.isDone($0) }
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Marks").font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Text(MarkState(done: model.marks.count - left.count, of: model.marks.count).text)
-                    .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+            let count = MarkState(done: model.marks.count - left.count, of: model.marks.count).text
+            Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text("Marks").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text(count).font(.system(size: 12)).foregroundStyle(Palette.tertiary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Marks, \(count)")
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open { marksList(left) }
+        }
+        .padding(16)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    @ViewBuilder private func marksList(_ left: [Int]) -> some View {
             ForEach(model.marks, id: \.n) { mark in
                 let done = model.isDone(mark.n)
                 Toggle(isOn: Binding(get: { done }, set: { _ in model.toggleDone(mark.n) })) {
@@ -369,10 +388,6 @@ private struct MarksCard: View {
             }
             .buttonStyle(DarkButton(fill: true))
             .padding(.top, 4)
-        }
-        .padding(16)
-        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
     }
 
     private func copy(_ text: String) {

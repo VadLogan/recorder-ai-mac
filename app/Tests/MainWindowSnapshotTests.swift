@@ -119,6 +119,24 @@ final class MainWindowSnapshotTests: XCTestCase {
         }
     }
 
+    /// 046 (02): the Marks card expanded and collapsed, dark and light.
+    func testMarksCard() throws {
+        let dir = try add("sample-recording", "card", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1R9", "title": "Login flow fixes"])
+        let model = try XCTUnwrap(MarksModel(dir: dir, size: CGSize(width: 1280, height: 800)))
+        for open in [true, false] {
+            for dark in [true, false] {
+                let host = NSHostingView(rootView: MarksCard(model: model, id: "01JEB5R2X0Q8M4N7T9V3W6Y1R9", open: open)
+                    .frame(width: 320).padding(16).background(Palette.window))
+                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                host.frame.size = host.fittingSize
+                let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                    .write(to: out.appendingPathComponent("046-13-marks-card-\(open ? "expanded" : "collapsed")-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
     /// 046: the flat menu's rows (MenuModel), drawn offscreen like an NSMenu: the real menu needs an unlocked screen
     /// (MenuSnapshotTests.testFlatMenu).
     func testFlatMenu() throws {
