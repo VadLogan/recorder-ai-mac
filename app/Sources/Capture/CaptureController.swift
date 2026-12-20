@@ -77,11 +77,21 @@ final class CaptureController {
     func start(kind: CaptureKind = .video) {
         guard isIdle else { return }
         state = .picking
-        // Never in the recording: hidden now, and excluded from capture anyway (sharingType).
-        let wasShowing = main?.hideForRecording() ?? false
-        guard let model = AreaPicker.model() else { state = .idle; return }
-        model.kind = kind
         Task {
+            // Never in the recording: it shrinks toward the HUD's spot and is fully hidden before anything is captured
+            // (and excluded from capture anyway, sharingType).
+            var wasShowing = false
+            if let main {
+                wasShowing = await main.close(plan: WindowMotion.close(hud: WindowMotion.predictedHUD(on: main.screen),
+                                                                       statusItem: WindowMotion.statusItemFrame,
+                                                                       reduceMotion: WindowMotion.reduceMotion))
+            }
+            guard let model = AreaPicker.model() else {
+                state = .idle
+                if wasShowing { main?.show() }
+                return
+            }
+            model.kind = kind
             guard let target = await AreaPicker.pick(model) else {
                 state = .idle
                 if wasShowing { main?.show() }
@@ -108,7 +118,17 @@ final class CaptureController {
 
     func stop() {
         guard let session else { return }
+        // The HUD fades out while the window grows out of it.
+        let hud = self.hud
+        hud.map { h in panels.removeAll { $0 === h } }
+        hudFrame = hud?.frame
         end()
+        if let hud {
+            let duration = WindowMotion.reduceMotion ? 0.15 : 0.3
+            NSAnimationContext.runAnimationGroup { $0.duration = duration; hud.animator().alphaValue = 0 }
+            // After the fade's length, not its completion handler, which a display that doesn't redraw may never call.
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { hud.orderOut(nil) }
+        }
         let job = ProcessingJob(partial: session.dir, marks: session.marks.marks, finishing: true, meeting: session.meeting != nil)
         finish(job) { try await session.stop() }
     }
@@ -153,8 +173,15 @@ final class CaptureController {
     /// Lists `job` first in its section and opens the main window on it (013's live detail). A second Stop selects the
     /// newer job; the older one keeps processing in the list.
     func showProcessing(_ job: ProcessingJob) {
-        if !jobs.contains(where: { $0 === job }) { jobs.insert(job, at: 0) }
-        showMain(.item(job.itemID))
+        let window = mainWindow()
+        let plan = WindowMotion.open(visible: window.isVisible, hud: hudFrame, statusItem: WindowMotion.statusItemFrame,
+                                     reduceMotion: WindowMotion.reduceMotion)
+        hudFrame = nil
+        if !jobs.contains(where: { $0 === job }) {
+            // Already open: the new row slides into the top of the list.
+            withAnimation(plan == nil ? .easeOut(duration: 0.3) : nil) { jobs.insert(job, at: 0) }
+        }
+        window.open(.item(job.itemID), plan: plan)
     }
 
     func mainWindow() -> MainWindow {
@@ -170,6 +197,10 @@ final class CaptureController {
         end()
         Task { await session.discard() }
     }
+
+    /// The HUD while recording, and its frame at Stop: where the window grows from.
+    @ObservationIgnored private weak var hud: KeyPanel?
+    @ObservationIgnored private var hudFrame: CGRect?
 
     private func end() {
         marksOverlay?.close()
@@ -221,6 +252,7 @@ final class CaptureController {
         hud.setFrame(NSRect(origin: origin, size: size), display: true)
         hud.orderFrontRegardless()
         panels.append(hud)
+        self.hud = hud
         if marks != nil { drawOnly = DrawOnlyBubblePanel(bubble: bubble, hud: hud) }
     }
 

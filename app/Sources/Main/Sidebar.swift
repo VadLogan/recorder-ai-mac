@@ -129,7 +129,8 @@ struct SidebarView: View {
                         .padding(EdgeInsets(top: 6, leading: 28, bottom: 2, trailing: 10))
                         .accessibilityAddTraits(.isHeader)
                     ForEach(day.items) { item in
-                        row(item).id(item.id)
+                        // A Stop with the window open: the new row slides into the top.
+                        row(item).id(item.id).transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
             }
