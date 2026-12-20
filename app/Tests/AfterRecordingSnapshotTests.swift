@@ -30,9 +30,9 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         job.apply(.frames(frames))
         job.apply(.step(.transcript))
         capture.showProcessing(job)
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         window.setContentSize(NSSize(width: 1180, height: 900))
-        window.player.seek(9.4)
+        capture.nav.detail!.player.seek(9.4)
         try await shoot(window, out.appendingPathComponent("013-01-processing.png"))
 
         // Ready.
@@ -40,7 +40,7 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         let ready = ProcessingJob(partial: try makePartial(root))
         capture.showProcessing(ready)
         await ready.run(transcribe: { _, _ in transcript })
-        window.player.seek(12.8)
+        capture.nav.detail!.player.seek(12.8)
         try await shoot(window, out.appendingPathComponent("013-02-ready.png"))
 
         window.toggleFullScreen(nil)
@@ -73,7 +73,7 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         capture.showProcessing(job)
         await job.run(transcribe: { _, _ in transcript })
         library.refresh()
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         window.setContentSize(NSSize(width: 1180, height: 1240))
         // Task.sleep, not RunLoop.run: the stills load and the progress loop runs on the main actor.
         func shot(_ name: String) async throws {
@@ -128,7 +128,7 @@ final class AfterRecordingSnapshotTests: XCTestCase {
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
         let job = ProcessingJob(partial: root.appendingPathComponent(".x.partial"), finishing: true)
         capture.finish(job) { try await Task.sleep(for: .seconds(60)); throw CancellationError() }
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         window.setContentSize(NSSize(width: 1180, height: 900))
         try await Task.sleep(for: .seconds(1.5))
         let view = try XCTUnwrap(window.contentView)

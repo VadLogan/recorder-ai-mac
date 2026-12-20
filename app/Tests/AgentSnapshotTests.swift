@@ -90,9 +90,17 @@ final class AgentSnapshotTests: XCTestCase {
         let reads = [(titles[1].0, -3000.0), (titles[0].0, -120.0)]
         for (state, dark) in [("connected", false), ("none", false), ("connected", true)] {
             let (library, agent) = try agent(state, reads: reads)
-            library.selectedID = titles[0].0
-            try snap(RecordingsView(library: library, agent: agent), NSSize(width: 1100, height: 1250),
-                     "02-recordings-\(state)\(dark ? "-dark" : "")", dark: dark, toolbar: true)
+            let capture = CaptureController(library: library, installer: ModelInstaller(), agent: agent)
+            capture.showMain(.item(titles[0].0))
+            let window = try XCTUnwrap(capture.main)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.setContentSize(NSSize(width: 1100, height: 1000))
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+            let frame = window.contentView!.superview!
+            let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+            frame.cacheDisplay(in: frame.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent("02-main-\(state)\(dark ? "-dark" : "").png"))
+            window.close()
         }
     }
 

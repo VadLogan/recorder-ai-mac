@@ -169,7 +169,7 @@ struct MarksSection: View {
             }
         }
         .onChange(of: model.fullScreen, initial: true) { _, open in
-            if open { FullStillWindow.show(model, over: NSApp.windows.first { $0 is AfterRecordingWindow && $0.isVisible }) }
+            if open { FullStillWindow.show(model, over: NSApp.windows.first { $0 is MainWindow && $0.isVisible }) }
             else { FullStillWindow.hide() }
         }
         .onDisappear { model.closeFullScreen(); FullStillWindow.hide() }

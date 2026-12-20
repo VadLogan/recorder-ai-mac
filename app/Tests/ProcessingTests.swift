@@ -252,32 +252,56 @@ private func XCTAssertEqual(_ a: [Double], _ b: [Double], accuracy: Double, file
     for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: accuracy, file: file, line: line) }
 }
 
-/// Spec 013: one after-recording window, reused for the newest recording.
+/// Spec 013, moved to 046: one main window; a Stop selects the new item, a second Stop the newer one.
 @MainActor
 final class AfterRecordingWindowTests: XCTestCase {
-    func testSecondStopReusesTheWindow() throws {
+    func testStopSelectsTheNewItemInOneWindow() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = Library(root: root)
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
-        XCTAssertNil(capture.afterRecording)
+        XCTAssertNil(capture.main)
 
         let first = ProcessingJob(partial: root.appendingPathComponent(".a.partial"))
         capture.showProcessing(first)
-        let window = try XCTUnwrap(capture.afterRecording)
-        XCTAssertTrue(window.job === first)
+        let window = try XCTUnwrap(capture.main)
+        XCTAssertEqual(capture.nav.destination, .item("a"))
+        XCTAssertTrue(capture.nav.detail?.job === first)
         XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(window.title, "Recorder AI")
         XCTAssertEqual(window.sharingType, .none, "left out of screen capture")
 
         let second = ProcessingJob(partial: root.appendingPathComponent(".b.partial"))
         capture.showProcessing(second)
-        XCTAssertTrue(capture.afterRecording === window, "one window, reused")
-        XCTAssertTrue(window.job === second)
-        XCTAssertEqual(NSApp.windows.filter { $0 is AfterRecordingWindow }.count, 1)
+        XCTAssertTrue(capture.main === window, "one window, reused")
+        XCTAssertEqual(capture.nav.destination, .item("b"), "the newer item is selected")
+        XCTAssertTrue(capture.nav.detail?.job === second)
+        XCTAssertEqual(capture.jobs.map(\.itemID), ["b", "a"], "the older one keeps processing in the list")
+        XCTAssertEqual(NSApp.windows.filter { $0 is MainWindow }.count, 1)
+
+        // The menu's places open the same window.
+        capture.showMain(.settings)
+        XCTAssertTrue(capture.main === window)
+        XCTAssertEqual(capture.nav.destination, .settings)
+        XCTAssertNil(capture.nav.detail)
 
         XCTAssertTrue(window.hideForRecording())
         XCTAssertFalse(window.isVisible)
         window.close()
+    }
+
+    /// A finished package gets a done job built from it: ready, with its frames and transcript.
+    func testFinishedItemGetsADoneJob() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("schema/fixtures/sample-recording")
+        let job = ProcessingJob(package: fixture)
+        XCTAssertTrue(job.isReady)
+        XCTAssertNotNil(job.frames)
+        XCTAssertNotNil(job.transcript)
+        XCTAssertEqual(job.itemID, job.id)
+        XCTAssertEqual(StepsCard.header(job), "Ready")
+        XCTAssertEqual(AfterRecordingView.readyNote(job, read: false), "5 of 5 steps")
+        XCTAssertEqual(AfterRecordingView.readyNote(job, read: true), "Read by the agent")
     }
 
     /// B-040: the window shows at Stop, before the capture is finalized, with "Finishing the recording" running;
@@ -291,9 +315,9 @@ final class AfterRecordingWindowTests: XCTestCase {
         var resume: CheckedContinuation<URL, Error>?
         capture.finish(job) { try await withCheckedThrowingContinuation { resume = $0 } }
 
-        let window = try XCTUnwrap(capture.afterRecording, "shown before stop() returns")
+        let window = try XCTUnwrap(capture.main, "shown before stop() returns")
         defer { window.close() }
-        XCTAssertTrue(window.job === job)
+        XCTAssertTrue(capture.nav.detail?.job === job)
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(StepsCard.rows(job).map(\.state), [.current, .pending, .pending, .pending, .pending])
         XCTAssertEqual(StepsCard.rows(job)[0].detail, "Finishing the recording")
@@ -327,7 +351,7 @@ final class AfterRecordingWindowTests: XCTestCase {
         let library = Library(root: root)
         let capture = CaptureController(library: library, installer: ModelInstaller(), agent: AgentMonitor(dir: library.agentDir))
         capture.showProcessing(ProcessingJob(partial: root.appendingPathComponent(".a.partial")))
-        let window = try XCTUnwrap(capture.afterRecording)
+        let window = try XCTUnwrap(capture.main)
         defer { window.close() }
         XCTAssertEqual(window.collectionBehavior, [.moveToActiveSpace, .fullScreenAuxiliary], "over the full-screen app")
 

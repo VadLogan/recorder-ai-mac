@@ -73,7 +73,7 @@ final class MeetingMenuTests: XCTestCase {
 
     func testSubmenuLineSaysWhatWasSharedAndWhoseSound() throws {
         let m = try MeetingManifest.load(from: fixtures.appendingPathComponent("sample-meeting"))
-        let date = RecordingRow.date(m.createdAt)
+        let date = shortDate(m.createdAt)
         XCTAssertEqual(m.menuMeta, "\(date) · 1:02 · Me + 2 others (Zoom) · App window")
         var one = m
         one.speakers = [.init(id: "s1", talkSec: 3)]
@@ -96,15 +96,6 @@ final class MeetingMenuTests: XCTestCase {
         let meeting = try XCTUnwrap(Library.scanMeetings(recordings).first)
         XCTAssertEqual(meeting.prompt, "/recorder:meeting \(id(1))")
         XCTAssertEqual(meeting.url.lastPathComponent, dir.lastPathComponent)  // Show in Finder
-    }
-
-    func testSelectPicksTheList() {
-        let library = Library(root: recordings)
-        library.select(id(1), meetings: true)
-        XCTAssertEqual(library.shownKind, .meeting)
-        XCTAssertEqual(library.selectedID, id(1))
-        library.select(nil, meetings: false)
-        XCTAssertEqual(library.shownKind, .recording)
     }
 
     // MARK: After-recording window
@@ -134,7 +125,7 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertTrue(job.isMeeting)
         XCTAssertEqual(AfterRecordingView.heading(job), "Meeting finished")
         let summary = AfterRecordingView.summary(job, marks: 0)
-        XCTAssertTrue(summary.hasSuffix(" · 1:02 · Me + Others (Zoom)"), summary)
+        XCTAssertTrue(summary.hasSuffix(" · 1:02 · Me + Others (Zoom) · App window"), summary)
         XCTAssertFalse(summary.contains("click"))
         XCTAssertEqual(AfterRecordingView.prompt(job, latestID: nil), "/recorder:meeting \(id(7))")
         XCTAssertEqual(AfterRecordingView.prompt(job, latestID: id(7)), "/recorder:meeting \(id(7))", "always named, even when latest")
@@ -150,7 +141,7 @@ final class MeetingMenuTests: XCTestCase {
 
     func testWindowTextsForAudioOnlyWithEveryAppsSound() throws {
         let job = ProcessingJob(partial: try partialMeeting(audioOnly: true, app: false))
-        XCTAssertTrue(AfterRecordingView.summary(job, marks: 0).hasSuffix(" · Me + Others"))
+        XCTAssertTrue(AfterRecordingView.summary(job, marks: 0).hasSuffix(" · Me + Others · Audio only"))
         XCTAssertEqual(AfterRecordingView.framesNote(job), "Audio only: no frames")
         job.apply(.frames([]))
         XCTAssertEqual(AfterRecordingView.framesNote(job), "Audio only: no frames")

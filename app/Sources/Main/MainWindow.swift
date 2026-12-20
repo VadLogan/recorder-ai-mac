@@ -1,0 +1,77 @@
+import AppKit
+import SwiftUI
+
+/// Spec 046: the one main window ("Recorder AI"): sidebar and detail. Replaces 013's after-recording window, 007's
+/// Recordings window and the Settings window. Hidden while recording and left out of screen capture.
+final class MainWindow: NSWindow {
+    let nav: MainNav
+    private let host: NSHostingController<AnyView>
+
+    static let defaultSize = NSSize(width: 1100, height: 760)
+    static let frameName = "RecorderMain"
+
+    init(nav: MainNav, agent: AgentMonitor, content: some View) {
+        self.nav = nav
+        host = NSHostingController(rootView: AnyView(content))
+        super.init(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
+                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        title = "Recorder AI"
+        isReleasedWhenClosed = false
+        sharingType = .none
+        appearance = NSAppearance(named: .darkAqua)
+        backgroundColor = NSColor(Palette.titleBar)
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .line
+        collectionBehavior = Self.joinsActiveSpace
+        contentMinSize = NSSize(width: 900, height: 600)
+        host.sizingOptions = []
+        contentViewController = host
+        setContentSize(Self.defaultSize)
+        // Size and place are remembered across launches.
+        if !setFrameUsingName(Self.frameName) { center() }
+        setFrameAutosaveName(Self.frameName)
+
+        let status = NSTitlebarAccessoryViewController()
+        status.layoutAttribute = .trailing
+        let statusView = NSHostingView(rootView: AgentTitleStatus(agent: agent))
+        statusView.frame.size = statusView.fittingSize
+        status.view = statusView
+        addTitlebarAccessoryViewController(status)
+        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
+        }
+    }
+
+    /// B-027: open on the active Space, over a full-screen app too, not on the Space the window was first shown on.
+    static let joinsActiveSpace: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+
+    /// An auxiliary window can't enter full screen: be a primary one while in it; leaving it restores `joinsActiveSpace`.
+    override func toggleFullScreen(_ sender: Any?) {
+        if !styleMask.contains(.fullScreen) { collectionBehavior = .fullScreenPrimary }
+        super.toggleFullScreen(sender)
+    }
+
+    /// Brings the window forward at `destination` (nil keeps what it shows).
+    func show(_ destination: Destination? = nil) {
+        if let destination { nav.destination = destination }
+        alphaValue = 1
+        makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        // Where macOS still keeps it off this Space, at least tell the user it's ready.
+        if !isOnActiveSpace { NSApp.requestUserAttention(.informationalRequest) }
+    }
+
+    /// Hides the window for a new recording. Returns whether it was on screen.
+    func hideForRecording() -> Bool {
+        let wasVisible = isVisible
+        nav.detail?.player.player.pause()
+        if styleMask.contains(.fullScreen) { toggleFullScreen(nil) }
+        orderOut(nil)
+        return wasVisible
+    }
+
+    override func close() {
+        nav.detail?.player.player.pause()
+        super.close()
+    }
+}

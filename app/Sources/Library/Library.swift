@@ -60,7 +60,7 @@ extension MeetingManifest {
     }
     /// The submenu's line: "11 Dec, 10:00 · 52:10 · Me + Others (Zoom) · App window".
     var menuMeta: String {
-        "\(RecordingRow.date(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
+        "\(shortDate(createdAt)) · \(formatDuration(durationSec)) · \(people) · \(capture.mode.title)"
     }
 }
 
@@ -93,10 +93,6 @@ final class Library {
     private(set) var recordings: [Recording] = []
     /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
     private(set) var meetings: [MeetingEntry] = []
-    /// Set by the menu before it opens the Recordings window.
-    var selectedID: String?
-    /// Which list the Recordings window shows (039); set with `selectedID`.
-    var shownKind = PackageKind.recording
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
@@ -120,12 +116,6 @@ final class Library {
     /// The menu's Meetings section: the 3 newest ready meetings; empty hides the section.
     var menuMeetings: [MeetingEntry] { Array(meetings.filter { $0.manifest.status == .ready }.prefix(3)) }
 
-    /// Points the Recordings window at `id` (nil: keeps the selection) in the meetings or the recordings list.
-    func select(_ id: String?, meetings: Bool) {
-        shownKind = meetings ? .meeting : .recording
-        selectedID = id
-    }
-
     func refresh() {
         let new = Self.scan(root)
         if new != recordings { recordings = new }
@@ -144,12 +134,20 @@ final class Library {
         if new != recordings { recordings = new }
     }
 
-    func rename(_ recording: Recording, to title: String) throws {
+    func rename(_ recording: Recording, to title: String) throws { try rename(at: recording.url, to: title) }
+
+    /// Rewrites the title of the recording or meeting in `dir`; a blank title is ignored.
+    func rename(at dir: URL, to title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        var manifest = try Manifest.load(from: recording.url)
-        manifest.title = title
-        try PackageWriter.writeJSON(manifest, recording.url, "manifest")
+        if var manifest = try? MeetingManifest.load(from: dir) {
+            manifest.title = title
+            try PackageWriter.writeJSON(manifest, dir, "manifest")
+        } else {
+            var manifest = try Manifest.load(from: dir)
+            manifest.title = title
+            try PackageWriter.writeJSON(manifest, dir, "manifest")
+        }
         refresh()
     }
 

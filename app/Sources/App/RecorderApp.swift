@@ -5,7 +5,7 @@ struct RecorderApp: App {
     @State private var library: Library
     @State private var capture: CaptureController
     @State private var installer: ModelInstaller
-    @State private var permissions = Permissions()
+    @State private var permissions: Permissions
     @State private var agent: AgentMonitor
     private let notifier = AgentNotifier()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
@@ -23,7 +23,9 @@ struct RecorderApp: App {
         }
         _agent = State(initialValue: agent)
         _installer = State(initialValue: installer)
-        _capture = State(initialValue: CaptureController(library: library, installer: installer, agent: agent))
+        let permissions = Permissions()
+        _permissions = State(initialValue: permissions)
+        _capture = State(initialValue: CaptureController(library: library, installer: installer, agent: agent, permissions: permissions))
     }
 
     var body: some Scene {
@@ -38,25 +40,14 @@ struct RecorderApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
-
-        Window("Recordings", id: "recordings") {
-            RecordingsView(library: library, agent: agent)
-        }
-        .defaultSize(width: 1100, height: 760)
-
-        Settings {
-            SettingsView(permissions: permissions, library: library, installer: installer, agent: agent)
-        }
     }
 }
 
 /// Design 011/03: the bot with the recording status on its antenna, and the timer. Design 010/01: agent dot.
-/// Always rendered, so it also hands the capture controller a way to open the Recordings window.
 private struct MenuBarLabel: View {
     let library: Library
     let capture: CaptureController
     let agent: AgentMonitor
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let icon = Image(nsImage: Bot.menuBarIcon(capture.session?.status, agent: agent.state))
@@ -65,13 +56,6 @@ private struct MenuBarLabel: View {
                 Label { Text(formatDuration(session.elapsed)) } icon: { icon }.labelStyle(.titleAndIcon)
             } else {
                 icon
-            }
-        }
-        .onAppear {
-            capture.showRecordings = { [openWindow] id in
-                library.select(id, meetings: library.meetings.contains { $0.id == id })
-                openWindow(id: "recordings")
-                NSApp.activate()
             }
         }
     }
@@ -144,7 +128,7 @@ struct MenuContent: View {
             Divider()
         }
         permissionsMenu
-        SettingsLink { Text("Settings…") }.keyboardShortcut(",")
+        Button("Settings…") { capture.showMain(.settings) }.keyboardShortcut(",")
         Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
     }
 
@@ -183,9 +167,7 @@ struct MenuContent: View {
     }
 
     private func showRecordings(_ id: String?, meetings: Bool = false) {
-        library.select(id, meetings: meetings)
-        openWindow(id: "recordings")
-        NSApp.activate()
+        capture.showMain(id.map { .item($0) } ?? .list)
     }
 }
 
@@ -200,7 +182,7 @@ private struct MarksMenu: View {
         let m = recording.manifest
         Menu {
             Text(m.title)
-            Text("\(RecordingRow.date(m.createdAt)) · \(recording.marks.count) marks · \(state == .done ? "all done" : state.text)")
+            Text("\(shortDate(m.createdAt)) · \(recording.marks.count) marks · \(state == .done ? "all done" : state.text)")
             Divider()
             // A checkmark item per mark (menuitemcheckbox): clicking ticks or unticks it.
             ForEach(recording.marks, id: \.n) { mark in
