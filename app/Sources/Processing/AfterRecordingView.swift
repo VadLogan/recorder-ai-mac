@@ -121,44 +121,60 @@ struct AfterRecordingView: View {
                 Text(job.isMeeting ? "MEETING" : "TITLE")
                     .font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundStyle(Palette.tertiary)
             }
-            HStack(alignment: .center, spacing: 10) {
-                if job.isReady {
-                    TextField("Title", text: $title)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 18, weight: .bold))
-                        .padding(.horizontal, 10).frame(height: 38)
-                        .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
-                        .onSubmit(rename)
-                        .accessibilityLabel("Title")
-                } else {
-                    Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).frame(maxWidth: .infinity, alignment: .leading)
+            // The buttons sit right of the title, or wrap under it when the column is too narrow for both.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) {
+                    titleField.frame(minWidth: 240)
+                    actions
                 }
-                HStack(spacing: 8) {
-                    // 046 (02): Record next sits in the header, a compact red button.
-                    Button(action: recordNext) {
-                        HStack(spacing: 8) {
-                            Circle().fill(Palette.onRed).frame(width: 10, height: 10)
-                            Text(job.isMeeting ? "Record next meeting" : "Record next").font(.system(size: 13, weight: .bold))
-                        }
-                        .foregroundStyle(Palette.onRed)
-                        .padding(.horizontal, 12).frame(height: 34)
-                        .background(Palette.red, in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
-                        .buttonStyle(DarkButton())
-                    Button("Delete") { confirmDelete = true }
-                        .buttonStyle(DarkButton(destructive: true))
-                        .disabled(!job.isFinished)
+                VStack(alignment: .leading, spacing: 10) {
+                    titleField
+                    actions
                 }
-                .fixedSize()
             }
             Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
             if job.isReady { PackageChips(job: job) }
             if let error { Text(error).font(.caption).foregroundStyle(Palette.redText) }
         }
+    }
+
+    @ViewBuilder private var titleField: some View {
+        if job.isReady {
+            TextField("Title", text: $title)
+                .textFieldStyle(.plain)
+                .font(.system(size: 18, weight: .bold))
+                .padding(.horizontal, 10).frame(height: 38)
+                .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                .onSubmit(rename)
+                .accessibilityLabel("Title")
+        } else {
+            Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 046 (02): Record next, a compact red button, then Show in Finder and Delete.
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button(action: recordNext) {
+                HStack(spacing: 8) {
+                    Circle().fill(Palette.onRed).frame(width: 10, height: 10)
+                    Text(job.isMeeting ? "Record next meeting" : "Record next").font(.system(size: 13, weight: .bold))
+                }
+                .foregroundStyle(Palette.onRed)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Palette.red, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.folder]) }
+                .buttonStyle(DarkButton())
+            Button("Delete") { confirmDelete = true }
+                .buttonStyle(DarkButton(destructive: true))
+                .disabled(!job.isFinished)
+        }
+        .fixedSize()
     }
 
     private func rename() {
