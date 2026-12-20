@@ -16,6 +16,9 @@ enum Palette {
     static let field = Color(hex: 0x0B0C0E)
     static let selection = Color(hex: 0x2A2D33)
     static let blue = Color(hex: 0x2F6FE4)
+    /// Meetings' waveform and the agent's "Reading" note.
+    static let meeting = Color(hex: 0x8FB8FF)
+    static let blueText = Color(hex: 0x8FB8FF)
     static let cream = Color(hex: 0xF2EDE3)
     static let text = Color(hex: 0xE4DFD5)
     static let secondary = Color(hex: 0xB9B4AA)

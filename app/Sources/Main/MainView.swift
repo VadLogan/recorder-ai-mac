@@ -10,20 +10,46 @@ struct MainView: View {
     let installer: ModelInstaller
 
     var body: some View {
+        let items = SidebarModel.items(recordings: library.recordings, meetings: library.meetings, jobs: capture.jobs)
+        let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) })
         HStack(spacing: 0) {
-            SidebarPlaceholder(nav: nav, capture: capture, library: library)
-                .frame(width: 280)
-                .background(Palette.titleBar)
-                .overlay(alignment: .trailing) { Palette.line.frame(width: 1) }
+            Group {
+                if nav.collapsed {
+                    SidebarRail(nav: nav, agent: agent, permissions: permissions,
+                                sections: SidebarModel.sections(items))
+                } else {
+                    SidebarView(nav: nav, library: library, agent: agent, permissions: permissions,
+                                sections: sections, allItems: items)
+                }
+            }
+            .overlay(alignment: .trailing) { Palette.line.frame(width: 1) }
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Palette.window)
         }
         .foregroundStyle(Palette.cream)
+        .background { shortcuts }
         // The selected item may only now be listed (library refreshed) or gone.
         .onChange(of: library.recordings) { nav.updateDetail() }
         .onChange(of: library.meetings) { nav.updateDetail() }
         .onAppear { nav.updateDetail() }
+    }
+
+    /// Window-wide keys: ⌘, Settings, ⌘F search, ⌃⌘S the sidebar.
+    private var shortcuts: some View {
+        ZStack {
+            Button("Settings") { nav.destination = .settings }.keyboardShortcut(",", modifiers: .command)
+            Button("Search") {
+                nav.collapsed = false
+                nav.focusSearch += 1
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            Button("Toggle Sidebar") { withAnimation(.easeOut(duration: 0.2)) { nav.collapsed.toggle() } }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private var detail: some View {
@@ -56,32 +82,3 @@ struct MainView: View {
     }
 }
 
-/// Task 1 stand-in for the sidebar: every item, newest first.
-private struct SidebarPlaceholder: View {
-    let nav: MainNav
-    let capture: CaptureController
-    let library: Library
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(nav.listIDs(), id: \.self) { id in
-                    Button(title(id)) { nav.destination = .item(id) }
-                        .buttonStyle(.plain)
-                        .padding(8)
-                        .background(nav.selectedID == id ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
-                }
-                ForEach([("Permissions", Destination.permissions), ("Agent", .agent), ("Settings", .settings), ("About", .about)], id: \.0) {
-                    let d = $0.1
-                    Button($0.0) { nav.destination = d }.buttonStyle(.plain).padding(8)
-                }
-            }
-            .padding(8)
-        }
-        .onChange(of: capture.jobs.count) {}
-    }
-
-    private func title(_ id: String) -> String {
-        library.recordings.first { $0.id == id }?.manifest.title ?? library.meetings.first { $0.id == id }?.manifest.title ?? "Processing…"
-    }
-}

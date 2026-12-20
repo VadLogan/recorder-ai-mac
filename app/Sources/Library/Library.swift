@@ -93,6 +93,8 @@ final class Library {
     private(set) var recordings: [Recording] = []
     /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
     private(set) var meetings: [MeetingEntry] = []
+    /// 046's search: each package's transcript text, read once (a finished package's transcript doesn't change).
+    @ObservationIgnored private var transcripts: [URL: String] = [:]
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
@@ -155,6 +157,15 @@ final class Library {
     func renameSpeaker(_ id: String, to name: String, in dir: URL) throws {
         try MeetingManifest.rename(speaker: id, to: name, in: dir)
         refresh()
+    }
+
+    /// The transcript of the package in `dir` as one string, for search; "" without one.
+    func transcriptText(_ dir: URL) -> String {
+        if let text = transcripts[dir] { return text }
+        let segments = (try? JSONDecoder().decode([TranscriptSegment].self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json")))) ?? []
+        let text = segments.map(\.text).joined(separator: " ")
+        transcripts[dir] = text
+        return text
     }
 
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.

@@ -1,0 +1,395 @@
+import SwiftUI
+
+/// Design 046 Sidebar: search, the Recordings and Meetings sections grouped by day, the footer and the pages.
+struct SidebarView: View {
+    let nav: MainNav
+    let library: Library
+    let agent: AgentMonitor
+    let permissions: Permissions
+    let sections: [SidebarSection]
+    let allItems: [SidebarItem]
+    @FocusState private var searchFocused: Bool
+    @FocusState private var listFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchRow
+            if !nav.query.trimmingCharacters(in: .whitespaces).isEmpty && sections.isEmpty {
+                Text("Nothing matches “\(nav.query)”.")
+                    .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+            }
+            list
+            footer
+            pages
+        }
+        .frame(width: 280)
+        .background(Palette.titleBar)
+        .onChange(of: nav.focusSearch) { searchFocused = true }
+    }
+
+    // MARK: Search
+
+    private var searchRow: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.tertiary)
+                TextField("Search titles and transcripts", text: Binding(get: { nav.query }, set: { nav.query = $0 }))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($searchFocused)
+                    .onExitCommand { nav.query = ""; searchFocused = false }
+                    .accessibilityLabel("Search recordings and meetings")
+            }
+            .padding(.horizontal, 10).frame(height: 32)
+            .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+            SidebarToggle(nav: nav, size: 32)
+        }
+        .padding(EdgeInsets(top: 12, leading: 12, bottom: 4, trailing: 12))
+    }
+
+    // MARK: List
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6, pinnedViews: []) {
+                    if allItems.isEmpty {
+                        Text("No recordings yet. Start one with ⌃⌥R.")
+                            .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                            .padding(.horizontal, 8).padding(.vertical, 8)
+                    }
+                    ForEach(sections, id: \.kind) { section in
+                        sectionView(section).id(section.kind)
+                    }
+                }
+                .padding(EdgeInsets(top: 4, leading: 8, bottom: 8, trailing: 8))
+            }
+            .focusable()
+            .focused($listFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.upArrow) { nav.move(-1, in: visibleIDs); return .handled }
+            .onKeyPress(.downArrow) { nav.move(1, in: visibleIDs); return .handled }
+            .onChange(of: nav.selectedID) { _, id in
+                if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
+            }
+            .onChange(of: nav.reveal, initial: true) { _, kind in
+                guard let kind else { return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(kind, anchor: .top)
+                    nav.reveal = nil
+                }
+            }
+        }
+    }
+
+    private var visibleIDs: [String] { SidebarModel.visibleIDs(sections, closed: nav.closed) }
+
+    @ViewBuilder private func sectionView(_ section: SidebarSection) -> some View {
+        let open = !nav.closed.contains(section.kind)
+        VStack(alignment: .leading, spacing: 2) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { nav.toggle(section.kind) } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .heavy))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(section.title.uppercased()).font(.system(size: 12, weight: .bold)).tracking(0.6)
+                    Spacer()
+                    Text("\(section.items.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.tertiary)
+                }
+                .padding(.horizontal, 8).frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(section.title), \(section.items.count)")
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityAddTraits(.isHeader)
+            if open {
+                ForEach(section.days, id: \.title) { day in
+                    Text(day.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.tertiary)
+                        .padding(EdgeInsets(top: 6, leading: 28, bottom: 2, trailing: 10))
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(day.items) { item in
+                        row(item).id(item.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ item: SidebarItem) -> some View {
+        let selected = nav.selectedID == item.id
+        let read = agent.snapshot.lastRead(of: item.id) != nil
+        return Button {
+            nav.destination = .item(item.id)
+            listFocused = true
+        } label: {
+            SidebarRow(item: item, read: read)
+                .padding(.horizontal, 10).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(selected ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Footer and pages
+
+    /// 007 / B-022: count and total size, below the list (never over it).
+    private var footer: some View {
+        let finished = allItems.filter { !$0.isProcessing }
+        let size = finished.reduce(Int64(0)) { $0 + $1.sizeBytes }
+        return Text("\(finished.count) \(finished.count == 1 ? "item" : "items") · \(size.formatted(.byteCount(style: .file)))")
+            .font(.system(size: 11.5)).foregroundStyle(Palette.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+    }
+
+    private var pages: some View {
+        VStack(spacing: 2) {
+            ForEach(SidebarPage.allCases, id: \.self) { page in
+                let selected = nav.destination == page.destination
+                let note = page.note(permissions: permissions, agent: agent)
+                Button { nav.destination = page.destination } label: {
+                    HStack(spacing: 10) {
+                        page.icon(agent: agent).frame(width: 22)
+                        Text(page.title).font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        if let note {
+                            HStack(spacing: 4) {
+                                if page == .permissions, !permissions.allGranted {
+                                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
+                                }
+                                if page == .agent { AgentDotView(state: agent.state, size: 7) }
+                                Text(note.text)
+                            }
+                            .font(.system(size: 11.5)).foregroundStyle(note.color)
+                        }
+                    }
+                    .padding(.horizontal, 10).frame(minHeight: 36)
+                    .background(selected ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(note.map { "\(page.title), \($0.text)" } ?? page.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(8)
+        .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+    }
+}
+
+/// A row: kind icon, title, then the time, length (or step, or Failed), marks or size, and Read.
+struct SidebarRow: View {
+    let item: SidebarItem
+    let read: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            SidebarItemIcon(item: item)
+                .frame(width: 22, height: 22)
+                .background(Palette.control, in: RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 6) {
+                    Text(item.createdAt.formatted(date: .omitted, time: .shortened))
+                    meta
+                    if read { Text("Read").foregroundStyle(Palette.green) }
+                }
+                .font(.system(size: 11.5)).foregroundStyle(Palette.tertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var meta: some View {
+        switch item.state {
+        case let .processing(step):
+            Text(step).foregroundStyle(Palette.yellow)
+        case .failed:
+            Text("Failed").foregroundStyle(Palette.redText)
+        case .ready:
+            HStack(spacing: 0) {
+                Text(formatDuration(item.durationSec)).monospacedDigit()
+                    .foregroundStyle(LengthLevel(seconds: item.durationSec).sidebarColor)
+                Text(" · " + (item.marks?.text ?? item.sizeBytes.formatted(.byteCount(style: .file))))
+            }
+        }
+    }
+}
+
+/// Waveform for a meeting, a yellow ring while processing, the mark state for a recording with marks, a warning when
+/// failed, else a video icon.
+struct SidebarItemIcon: View {
+    let item: SidebarItem
+    var size: CGFloat = 13
+
+    var body: some View {
+        Group {
+            if item.isProcessing {
+                Circle().strokeBorder(Palette.yellow, lineWidth: 2).frame(width: 10, height: 10)
+            } else if item.state == .failed {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.redText)
+            } else if item.kind == .meeting {
+                Image(systemName: "waveform").foregroundStyle(Palette.meeting)
+            } else if let marks = item.marks {
+                Image(systemName: marks.symbol).foregroundStyle(Palette.yellow)
+            } else {
+                Image(systemName: "play.rectangle").foregroundStyle(Palette.secondary)
+            }
+        }
+        .font(.system(size: size, weight: .semibold))
+        .accessibilityHidden(true)
+    }
+}
+
+extension LengthLevel {
+    /// The length rule's colour on the main window (yellow after 5 min, red after 10).
+    var sidebarColor: Color {
+        switch self { case .ok: Palette.tertiary; case .warn: Palette.yellow; case .over: Palette.redText }
+    }
+}
+
+/// The pages under the list.
+enum SidebarPage: CaseIterable {
+    case permissions, agent, settings, about
+
+    var destination: Destination {
+        switch self { case .permissions: .permissions; case .agent: .agent; case .settings: .settings; case .about: .about }
+    }
+
+    var title: String {
+        switch self { case .permissions: "Permissions"; case .agent: "Agent"; case .settings: "Settings"; case .about: "About" }
+    }
+
+    struct Note { let text: String; let color: Color }
+
+    /// "2 of 3 allowed" in amber (grey "3 of 3" when all are), the agent's state, "⌘," for Settings.
+    @MainActor func note(permissions: Permissions, agent: AgentMonitor) -> Note? {
+        switch self {
+        case .permissions:
+            let n = permissions.grantedCount, m = Permissions.Kind.allCases.count
+            return permissions.allGranted ? Note(text: "\(n) of \(m)", color: Palette.tertiary)
+                                          : Note(text: "\(n) of \(m) allowed", color: Palette.yellow)
+        case .agent:
+            switch agent.state {
+            case .none: return Note(text: "Not connected", color: Palette.tertiary)
+            case .connected: return Note(text: "Connected", color: Palette.green)
+            case .reading: return Note(text: "Reading", color: Palette.blueText)
+            }
+        case .settings: return Note(text: "⌘,", color: Palette.tertiary)
+        case .about: return nil
+        }
+    }
+
+    /// The rail's tooltip: "Permissions: 2 of 3 allowed".
+    @MainActor func railLabel(permissions: Permissions, agent: AgentMonitor) -> String {
+        guard self != .settings, let note = note(permissions: permissions, agent: agent) else { return title }
+        return "\(title): \(note.text)"
+    }
+
+    @MainActor @ViewBuilder func icon(agent: AgentMonitor) -> some View {
+        switch self {
+        case .permissions: Image(systemName: "shield").font(.system(size: 14, weight: .semibold))
+        case .agent:
+            Canvas { context, _ in
+                let pose = BotPose(eyes: agent.state == .none ? .closed : .open, light: agent.state.color?.cgColor)
+                context.withCGContext { Bot.draw($0, pose, ink: NSColor(Palette.cream).cgColor) }
+            }
+            .frame(width: 18, height: 18)
+        case .settings: Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold))
+        case .about: Image(systemName: "info.circle").font(.system(size: 14, weight: .semibold))
+        }
+    }
+}
+
+/// The macOS sidebar symbol: hides the sidebar to the rail, or shows it again (⌃⌘S).
+struct SidebarToggle: View {
+    let nav: MainNav
+    var size: CGFloat
+
+    var body: some View {
+        Button { withAnimation(.easeOut(duration: 0.2)) { nav.collapsed.toggle() } } label: {
+            Image(systemName: "sidebar.left").font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.secondary)
+                .frame(width: size, height: size)
+                .background(Palette.control, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(nav.collapsed ? "Show sidebar · ⌃⌘S" : "Hide sidebar · ⌃⌘S")
+        .accessibilityLabel(nav.collapsed ? "Show sidebar" : "Hide sidebar")
+        .accessibilityValue(nav.collapsed ? "Collapsed" : "Expanded")
+    }
+}
+
+/// Design 046/09: the sidebar collapsed to a 64 pt rail.
+struct SidebarRail: View {
+    let nav: MainNav
+    let agent: AgentMonitor
+    let permissions: Permissions
+    let sections: [SidebarSection]
+
+    var body: some View {
+        VStack(spacing: 4) {
+            SidebarToggle(nav: nav, size: 40)
+            ForEach(SidebarModel.kinds, id: \.self) { kind in
+                let items = sections.first { $0.kind == kind }?.items ?? []
+                let title = kind == .meeting ? "Meetings" : "Recordings"
+                Palette.line.frame(width: 40, height: 1).padding(.vertical, 6)
+                Button { withAnimation(.easeOut(duration: 0.2)) { nav.expand(on: kind) } } label: {
+                    Image(systemName: kind == .meeting ? "waveform" : "play.rectangle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(kind == .meeting ? Palette.meeting : Palette.cream)
+                        .frame(width: 40, height: 40)
+                        .background(items.contains { $0.id == nav.selectedID } ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(alignment: .topTrailing) {
+                            Text("\(items.count)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+                                .background(Palette.blue, in: Capsule())
+                                .offset(x: -1, y: 2)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(title) · \(items.count)")
+                .accessibilityLabel("\(title): \(items.count). Expands the sidebar on \(title.lowercased())")
+                Text(kind == .meeting ? "MEET" : "REC").font(.system(size: 10, weight: .bold)).tracking(0.4)
+                    .foregroundStyle(Palette.tertiary)
+                    .accessibilityHidden(true)
+            }
+            Spacer(minLength: 0)
+            Palette.line.frame(width: 40, height: 1).padding(.vertical, 4)
+            ForEach(SidebarPage.allCases, id: \.self) { page in
+                let label = page.railLabel(permissions: permissions, agent: agent)
+                Button { nav.destination = page.destination } label: {
+                    page.icon(agent: agent)
+                        .frame(width: 40, height: 40)
+                        .background(nav.destination == page.destination ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(alignment: .topTrailing) {
+                            if page == .permissions, !permissions.allGranted {
+                                Circle().fill(Palette.yellow).frame(width: 8, height: 8)
+                                    .overlay(Circle().strokeBorder(Palette.titleBar, lineWidth: 2))
+                                    .offset(x: -7, y: 7)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(label)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(nav.destination == page.destination ? .isSelected : [])
+            }
+        }
+        .foregroundStyle(Palette.cream)
+        .padding(EdgeInsets(top: 12, leading: 0, bottom: 8, trailing: 0))
+        .frame(width: 64)
+        .frame(maxHeight: .infinity)
+        .background(Palette.titleBar)
+    }
+}

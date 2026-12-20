@@ -250,7 +250,8 @@ struct AfterRecordingView: View {
     /// `/recorder:list` for an older one.
     static func prompt(_ job: ProcessingJob, latestID: String?) -> String {
         if job.isMeeting, let id = job.id { return MeetingEntry.prompt(id) }
-        return job.id == latestID ? "/recorder:last" : "/recorder:list"
+        // A recording still processing is the newest one: it is the latest once ready.
+        return !job.isFinished || job.id == latestID ? "/recorder:last" : "/recorder:list"
     }
 
     static func words(_ transcript: [TranscriptSegment]) -> Int {
@@ -341,7 +342,7 @@ private struct MarksCard: View {
                 let done = model.isDone(mark.n)
                 Toggle(isOn: Binding(get: { done }, set: { _ in model.toggleDone(mark.n) })) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Mark \(mark.n) · \(Self.short(mark.fix))").font(.system(size: 13.5)).foregroundStyle(Palette.cream)
+                        Text("Mark \(mark.n)" + (mark.fix.isEmpty ? "" : " · \(Self.short(mark.fix))")).font(.system(size: 13.5)).foregroundStyle(Palette.cream)
                         Text(model.progress.status(of: mark.n)).font(.system(size: 12))
                             .foregroundStyle(done ? Palette.green : Palette.tertiary)
                     }
