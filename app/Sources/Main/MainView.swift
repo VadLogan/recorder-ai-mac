@@ -65,8 +65,10 @@ struct MainView: View {
             }
         case .list:
             empty
-        case .permissions, .agent, .settings, .about:
-            ScrollView { SettingsView(permissions: permissions, library: library, installer: installer, agent: agent) }
+        case .permissions: PermissionsPage(permissions: permissions)
+        case .agent: AgentPage(agent: agent, library: library, nav: nav)
+        case .settings: SettingsPage(library: library, installer: installer)
+        case .about: AboutPage()
         }
     }
 

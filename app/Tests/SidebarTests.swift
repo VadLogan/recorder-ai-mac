@@ -261,3 +261,32 @@ extension SidebarTests {
         XCTAssertFalse(nav.confirming, "a processing item can't be deleted")
     }
 }
+
+/// Spec 046: Settings › Appearance drives the main window: System follows the Mac, Light and Dark force it.
+@MainActor
+final class AppearanceTests: XCTestCase {
+    func testWindowFollowsTheSetting() {
+        let saved = UserDefaults.standard.string(forKey: Prefs.appearance)
+        defer { UserDefaults.standard.set(saved, forKey: Prefs.appearance) }
+        let window = MainWindow(nav: MainNav(defaults: UserDefaults(suiteName: UUID().uuidString)!),
+                                agent: AgentMonitor(dir: FileManager.default.temporaryDirectory), content: EmptyView())
+        defer { window.close() }
+        UserDefaults.standard.removeObject(forKey: Prefs.appearance)
+        window.applyAppearance()
+        XCTAssertNil(window.appearance, "System: follows the Mac")
+        UserDefaults.standard.set("light", forKey: Prefs.appearance)
+        window.applyAppearance()
+        XCTAssertEqual(window.appearance?.name, .aqua)
+        UserDefaults.standard.set("dark", forKey: Prefs.appearance)
+        window.applyAppearance()
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+        XCTAssertEqual(AppearanceChoice.allCases.map(\.title), ["System", "Light", "Dark"])
+    }
+
+    func testBuildInfoRows() {
+        let info = BuildInfo(info: ["CFBundleShortVersionString": "0.9.0", "CFBundleVersion": "142",
+                                    "RecorderGitBranch": "main", "RecorderGitCommit": "bf36bcc", "RecorderGitDirty": "0"])
+        XCTAssertEqual(info.rows.map(\.1), ["0.9.0 (142)", "Debug", "main @ bf36bcc", "clean"])
+        XCTAssertEqual(BuildInfo(info: [:]).rows[2].1, "unknown")
+    }
+}

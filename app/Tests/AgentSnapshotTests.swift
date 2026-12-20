@@ -108,8 +108,8 @@ final class AgentSnapshotTests: XCTestCase {
         let reads = [(titles[1].0, -3000.0), (titles[0].0, -120.0)]
         for (state, dark) in [("connected", false), ("none", false), ("connected", true)] {
             let (library, agent) = try agent(state, reads: reads)
-            try snap(SettingsView(permissions: Permissions(), library: library, installer: ModelInstaller(), agent: agent),
-                     NSSize(width: 560, height: 560), "03-settings-\(state)\(dark ? "-dark" : "")", dark: dark)
+            try snap(AgentPage(agent: agent, library: library, nav: MainNav(defaults: UserDefaults(suiteName: UUID().uuidString)!)),
+                     NSSize(width: 720, height: 560), "03-settings-\(state)\(dark ? "-dark" : "")", dark: dark)
         }
     }
 }

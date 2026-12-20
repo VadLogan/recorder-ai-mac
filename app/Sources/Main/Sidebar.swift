@@ -469,11 +469,7 @@ enum SidebarPage: CaseIterable {
         switch self {
         case .permissions: Image(systemName: "shield").font(.system(size: 14, weight: .semibold))
         case .agent:
-            Canvas { context, _ in
-                let pose = BotPose(eyes: agent.state == .none ? .closed : .open, light: agent.state.color?.cgColor)
-                context.withCGContext { Bot.draw($0, pose, ink: NSColor(Palette.cream).cgColor) }
-            }
-            .frame(width: 18, height: 18)
+            BotGlyph(state: agent.state)
         case .settings: Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold))
         case .about: Image(systemName: "info.circle").font(.system(size: 14, weight: .semibold))
         }

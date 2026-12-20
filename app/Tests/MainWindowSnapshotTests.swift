@@ -88,8 +88,12 @@ final class MainWindowSnapshotTests: XCTestCase {
     func testMainWindow() throws {
         let (capture, window, _) = try makeWindow()
         defer { window.close() }
-        for (appearance, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light")] {
-            window.appearance = NSAppearance(named: appearance)
+        let saved = UserDefaults.standard.string(forKey: Prefs.appearance)
+        defer { UserDefaults.standard.set(saved, forKey: Prefs.appearance) }
+        for suffix in ["dark", "light"] {
+            // Settings › Appearance, as the user sets it.
+            UserDefaults.standard.set(suffix, forKey: Prefs.appearance)
+            window.applyAppearance()
             capture.nav.collapsed = false
             capture.showMain(.item(capture.jobs[0].itemID))
             try shot(window, "046-01-processing-\(suffix)")

@@ -18,8 +18,8 @@ final class MainWindow: NSWindow {
         title = "Recorder AI"
         isReleasedWhenClosed = false
         sharingType = .none
-        appearance = NSAppearance(named: .darkAqua)
-        backgroundColor = NSColor(Palette.titleBar)
+        applyAppearance()
+        backgroundColor = NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x15171A) : NSColor(hex: 0xF6F5F2) }
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .line
         collectionBehavior = Self.joinsActiveSpace
@@ -37,9 +37,19 @@ final class MainWindow: NSWindow {
         statusView.frame.size = statusView.fittingSize
         status.view = statusView
         addTitlebarAccessoryViewController(status)
+        // Settings › Appearance applies at once.
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyAppearance() }
+        }
         NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: self, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
         }
+    }
+
+    /// System (nil: follows the Mac and switches with it), Light or Dark.
+    func applyAppearance() {
+        let wanted = AppearanceChoice.current.appearance
+        if appearance?.name != wanted?.name { appearance = wanted }
     }
 
     /// B-027: open on the active Space, over a full-screen app too, not on the Space the window was first shown on.

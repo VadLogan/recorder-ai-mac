@@ -44,7 +44,7 @@ struct AfterRecordingView: View {
     var body: some View {
         Group {
             if isFullScreen {
-                FullScreenVideo(job: job, player: player)
+                FullScreenVideo(job: job, player: player).environment(\.colorScheme, .dark)
             } else {
                 ScrollView {
                     HStack(alignment: .top, spacing: 24) {
@@ -443,7 +443,7 @@ struct VideoBox<Overlay: View>: View {
                 PlayerControls(player: player, duration: duration, clicks: clicks, marks: marks, compact: true)
                     .padding(.horizontal, 16)
                     .frame(height: 48)
-                    .background(Palette.ground.opacity(0.85))
+                    .background(Palette.controlBar)
             }
         }
     }
