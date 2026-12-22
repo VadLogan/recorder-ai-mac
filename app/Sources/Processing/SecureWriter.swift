@@ -182,41 +182,48 @@ enum SecureCovers {
 
     static func cover(_ boxes: [CGRect], in image: CGImage, _ style: SecureOptions.Cover) throws -> CGImage {
         let source = CIImage(cgImage: image, options: [.colorSpace: NSNull()])
-        let covered = boxes.reduce(source) { out, box in patch(pixels(box, in: source.extent), of: source, style)?.composited(over: out) ?? out }
+        let covered = boxes.compactMap { pixels($0, in: source.extent) }.reduce(source) { patch($1, of: source, style).composited(over: $0) }
         guard let out = context.createCGImage(covered, from: source.extent, format: .RGBA8, colorSpace: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
         else { throw CocoaError(.fileWriteUnknown) }
         return out
     }
 
-    /// `rect` (0…1 from the top left) in Core Image's pixels, whole ones.
-    static func pixels(_ rect: CGRect, in extent: CGRect) -> CGRect {
-        CGRect(x: rect.minX * extent.width, y: (1 - rect.maxY) * extent.height, width: rect.width * extent.width, height: rect.height * extent.height)
-            .integral.intersection(extent)
+    /// `rect` (0…1 from the top left) in Core Image's pixels, whole ones. Nil only when all of it is outside the picture: the
+    /// one reason to leave out a cover.
+    static func pixels(_ rect: CGRect, in extent: CGRect) -> CGRect? {
+        let whole = CGRect(x: rect.minX * extent.width, y: (1 - rect.maxY) * extent.height,
+                           width: max(1, rect.width * extent.width), height: max(1, rect.height * extent.height)).integral.intersection(extent)
+        return whole.isEmpty ? nil : whole
     }
 
-    /// Nil when nothing of `rect` is in the picture.
-    static func patch(_ rect: CGRect, of source: CIImage, _ style: SecureOptions.Cover) -> CIImage? {
-        guard !rect.isNull, rect.width >= 1, rect.height >= 1 else { return nil }
-        if style == .solid { return CIImage(color: solid).cropped(to: rect) }
+    /// `rect` from `pixels`. The pixels are made here, each one opaque: Core Image's blur came out empty for some sizes, without
+    /// an error (B-053). The solid colour lies under them, so if they fail to draw, the source still doesn't show.
+    static func patch(_ rect: CGRect, of source: CIImage, _ style: SecureOptions.Cover) -> CIImage {
+        let base = CIImage(color: solid).cropped(to: rect)
+        if style == .solid { return base }
         let width = Int(rect.width), height = Int(rect.height), columns = max(1, width / height)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         context.render(source, toBitmap: &pixels, rowBytes: width * 4, bounds: rect, format: .RGBA8, colorSpace: nil)
-        var cells = [UInt8](repeating: 255, count: columns * 4)
+        var cells = [SIMD3<Double>](repeating: .zero, count: columns)
         for column in 0..<columns {
             let from = column * width / columns, to = (column + 1) * width / columns
-            for channel in 0..<3 {
-                var sum = 0
-                for y in 0..<height { for x in from..<to { sum += Int(pixels[(y * width + x) * 4 + channel]) } }
-                cells[column * 4 + channel] = UInt8(sum / ((to - from) * height))
-            }
+            var sum = SIMD3<Int>.zero
+            for y in 0..<height { for x in from..<to {
+                let i = (y * width + x) * 4
+                sum = sum &+ SIMD3(Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2]))
+            } }
+            cells[column] = SIMD3<Double>(sum) / Double((to - from) * height)
         }
-        let small = CIImage(bitmapData: Data(cells), bytesPerRow: columns * 4, size: CGSize(width: columns, height: 1), format: .RGBA8, colorSpace: nil)
-        let smooth = small.samplingNearest()
-            .transformed(by: CGAffineTransform(scaleX: rect.width / Double(columns), y: rect.height).concatenating(.init(translationX: rect.minX, y: rect.minY)))
-            .clampedToExtent().applyingGaussianBlur(sigma: rect.height / 3).cropped(to: rect)
-        // Drawn once: a cover stays for many video frames.
-        return context.createCGImage(smooth, from: rect, format: .RGBA8, colorSpace: nil)
-            .map { CIImage(cgImage: $0, options: [.colorSpace: NSNull()]).transformed(by: .init(translationX: rect.minX, y: rect.minY)) } ?? smooth
+        // From the middle of one cell to the middle of the next.
+        var row: [UInt8] = []
+        for x in 0..<width {
+            let at = min(max((Double(x) + 0.5) * Double(columns) / Double(width) - 0.5, 0), Double(columns - 1))
+            let left = Int(at), part = at - Double(left)
+            let colour = cells[left] + (cells[min(left + 1, columns - 1)] - cells[left]) * (part * part * (3 - 2 * part))
+            row += [UInt8(colour.x), UInt8(colour.y), UInt8(colour.z), 255]
+        }
+        return CIImage(bitmapData: Data((0..<height).flatMap { _ in row }), bytesPerRow: width * 4, size: rect.size, format: .RGBA8, colorSpace: nil)
+            .transformed(by: .init(translationX: rect.minX, y: rect.minY)).composited(over: base)
     }
 }
 
@@ -389,7 +396,7 @@ enum SecureMedia {
         /// Where the track ends.
         private let end: CMTime
         /// Each cover's blur, made once: text moving under averages made anew in every frame would leak more than one average.
-        private var patches: [Int: (seen: Bool, patch: CIImage?)] = [:]
+        private var patches: [Int: (seen: Bool, patch: CIImage)] = [:]
 
         init(plan: SecurePlan, end: CMTime, adaptor: AVAssetWriterInputPixelBufferAdaptor) {
             (self.plan, self.end, self.adaptor) = (plan, end, adaptor)
@@ -422,10 +429,11 @@ enum SecureMedia {
             let image = CIImage(cvPixelBuffer: source, options: [.colorSpace: NSNull()])
             var covered = image
             for a in active {
-                if patches[a.id]?.seen != a.seen {
-                    patches[a.id] = (a.seen, SecureCovers.patch(SecureCovers.pixels(a.rect, in: image.extent), of: image, plan.options.cover))
-                }
-                if let patch = patches[a.id]?.patch { covered = patch.composited(over: covered) }
+                guard let rect = SecureCovers.pixels(a.rect, in: image.extent) else { continue }
+                let old = patches[a.id].flatMap { $0.seen == a.seen ? $0.patch : nil }
+                let patch = old ?? SecureCovers.patch(rect, of: image, plan.options.cover)
+                patches[a.id] = (a.seen, patch)
+                covered = patch.composited(over: covered)
             }
             var out: CVPixelBuffer?
             guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let out else {

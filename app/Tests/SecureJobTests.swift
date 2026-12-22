@@ -646,6 +646,23 @@ final class SecureJobTests: XCTestCase {
         XCTAssertGreaterThan(spread(later, area.rect), 30, "the mark at 3.2 s")
     }
 
+    /// B-053: a size Core Image's blur came out empty for, in the video and the stills.
+    func testACoverOfAnySizeHidesInTheVideoAndTheStills() async throws {
+        let size = CGSize(width: 1728, height: 1084), rect = CGRect(x: 84.2 / 1728, y: 1 - 42.8 / 1084, width: 251.6 / 1728, height: 27.6 / 1084)
+        let lines = Array(repeating: "const maxTokens = 4096; const maxTokens = 4096;", count: 44)
+        let dir = try await recording([Page(from: 0, lines: lines)], size: size, speech: []), queue = queue(), job = queue.secure(dir)
+        let old = try await frame(dir.appendingPathComponent("video.mp4"), at: 1)
+        await wait(job, until: .review)
+        for item in job.items { job.tick(item.id, false) }
+        job.add(SecureArea(rect: rect, start: 0, end: .infinity))
+        job.finish()
+        await wait(job, until: .secured(hidden: 1))
+        let new = try await frame(dir.appendingPathComponent("video.mp4"), at: 1), still = try SecureCheck.load(dir.appendingPathComponent("stills/1.jpg"), "1")
+        XCTAssertGreaterThan(spread(old, rect), 30)
+        XCTAssertLessThan(spread(new, rect), 10)
+        XCTAssertLessThan(spread(still, rect), 10)
+    }
+
     // MARK: Crashes and a full disk
 
     /// The library as it is on the disk just before each step is what a crash there leaves. The next launch makes it whole.
