@@ -25,12 +25,16 @@ final class CaptureController {
     /// Every Stop of this run, newest first. Processing ones head their section of the list; finished ones keep
     /// feeding their detail, so the player and steps carry on where they were.
     private(set) var jobs: [ProcessingJob] = []
+    /// Make Secure's runs (047).
+    let secure: SecureQueue
 
     init(library: Library, installer: ModelInstaller, agent: AgentMonitor, permissions: Permissions = Permissions()) {
         self.library = library
         self.installer = installer
         self.agent = agent
         self.permissions = permissions
+        secure = SecureQueue(library: library)
+        secure.onReplaced = { [weak self] in self?.replaced($0) }
         HotKey.register { [weak self] in self?.toggle() }
         nav.resolve = { [weak self] id in
             guard let self else { return nil }
@@ -54,6 +58,13 @@ final class CaptureController {
             library.refresh()
             nav.updateDetail()
         }
+    }
+
+    /// Make Secure replaced a package (047). A finished job still holds its old transcript, title and marks, and the open
+    /// detail plays the old video: both are made again from the new files.
+    private func replaced(_ dir: URL) {
+        jobs.removeAll { $0.isFinished && $0.folder.lastPathComponent == dir.lastPathComponent }
+        nav.updateDetail()
     }
 
     /// Opens the main window at `destination` (nil keeps what it shows) and brings it forward.

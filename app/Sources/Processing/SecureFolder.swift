@@ -67,6 +67,14 @@ final class SecureFolder: Sendable {
         if let ready = Self.setStatus(.ready, in: now) { try ready.write(to: url, options: .atomic) }
     }
 
+    /// Marks may be ticked off while the job runs (`mark_recording_done` checked the recording before it began), so the
+    /// newest `progress.json` goes along.
+    func takeProgress() throws {
+        let from = dir.appendingPathComponent("progress.json")
+        guard let data = try? Data(contentsOf: from) else { return }
+        try data.write(to: building.appendingPathComponent("progress.json"), options: .atomic)
+    }
+
     /// Exchanges `building` and `dir`; `building` is the original afterwards. Fails without changing anything.
     func swap() throws {
         try Self.flush(building)

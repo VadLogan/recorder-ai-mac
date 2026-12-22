@@ -92,7 +92,7 @@ final class Library {
     private(set) var recordings: [Recording] = []
     /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
     private(set) var meetings: [MeetingEntry] = []
-    /// 046's search: each package's transcript text, read once (a finished package's transcript doesn't change).
+    /// 046's search: each package's transcript text, read once; only Make Secure changes a finished one (`replaced`).
     @ObservationIgnored private var transcripts: [URL: String] = [:]
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
@@ -169,6 +169,12 @@ final class Library {
         let text = segments.map(\.text).joined(separator: " ")
         transcripts[dir] = text
         return text
+    }
+
+    /// Make Secure replaced the package in `dir` (047): search must not find the old texts.
+    func replaced(_ dir: URL) {
+        transcripts = transcripts.filter { $0.key.standardizedFileURL.path != dir.standardizedFileURL.path }
+        refresh()
     }
 
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.
