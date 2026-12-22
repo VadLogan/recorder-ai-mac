@@ -1,6 +1,5 @@
 @preconcurrency import AVFoundation
 import CoreText
-import Vision
 import XCTest
 @testable import Recorder
 
@@ -161,19 +160,8 @@ final class SmallTextMeasurement: XCTestCase {
     }
 
     static func recognize(_ image: CGImage, upscale: Int) throws -> [Read] {
-        let input = upscale == 1 ? image : scaled(image, to: CGSize(width: image.width * upscale, height: image.height * upscale))
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        request.recognitionLanguages = ["en-US"]
-        try VNImageRequestHandler(cgImage: input).perform([request])
-        func flipped(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height) }
-        return (request.results ?? []).compactMap { line in
-            guard let best = line.topCandidates(1).first else { return nil }
-            let matches = SensitiveText.find(in: best.string, custom: custom).compactMap { match -> (SensitiveType, CGRect)? in
-                (try? best.boundingBox(for: match.range)).map { (match.type, flipped($0.boundingBox)) }
-            }
-            return Read(text: best.string, rect: flipped(line.boundingBox), matches: matches)
+        try ScreenReader.lines(image, upscale: upscale, SecureOptions(custom: custom)).map { line in
+            Read(text: line.text, rect: line.rect, matches: line.matches.map { ($0.type, $0.rect) })
         }
     }
 

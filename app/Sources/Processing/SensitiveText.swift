@@ -1,8 +1,11 @@
 import Foundation
 
 /// 047: what Make Secure looks for. The order is the spec's table: where two rules match the same text, the first wins.
-enum SensitiveType: String, CaseIterable, Sendable {
+enum SensitiveType: String, CaseIterable, Comparable, Sendable {
     case key, env, password, email, phone, card, custom, area
+
+    /// The table's order.
+    static func < (a: Self, b: Self) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
 
     /// Stands in for the value in the package's texts. `area` is drawn on the picture, so it has none.
     var placeholder: String? {
