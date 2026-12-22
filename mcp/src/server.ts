@@ -19,6 +19,8 @@ import {
   loadMeeting,
   loadRecording,
   markRecordingDone,
+  REDACTED,
+  REDACTED_TYPES,
   RecordingError,
   damaged,
   recordingsDir,
@@ -70,6 +72,14 @@ function failure(action: string, e: unknown) {
   return { content: [{ type: "text" as const, text }], isError: true };
 }
 
+/** 047: one line on what the user hid with Make Secure, so blurs and placeholders aren't taken for bugs. No line when nothing was hidden. */
+function hiddenLine({ redactions = [] }: Pick<Recording["manifest"], "redactions">): string[] {
+  const parts = REDACTED_TYPES.flatMap((type) =>
+    redactions.filter((r) => r.type === type).map(({ count }) => `${count} ${REDACTED[type][count === 1 ? 0 : 1]}`),
+  );
+  return parts.length ? [`Hidden on purpose: ${parts.join(", ")}. Blurred or covered areas and [placeholders] are not bugs.`] : [];
+}
+
 const quote = (s: string) => `“${s.trim()}”`;
 
 function where(m: Mark): string {
@@ -111,6 +121,7 @@ function describe(r: Recording, shown: number, marks: Mark[]): string {
   return [
     header(r, shown),
     `id ${m.id}, recorded ${m.createdAt}`,
+    ...hiddenLine(m),
     `Capture: ${mode}, ${rect.width}×${rect.height} pt; frames are ${frameSize.width}×${frameSize.height} px (${scale} px per pt).`,
     `Times are seconds from the start. Click coordinates are points from the top-left of the capture area; multiply by ${scale} to place them on a frame.`,
     "",
@@ -164,6 +175,7 @@ function describeMeeting(g: Meeting, shown: number): string {
   return [
     meetingHeader(g, shown),
     `id ${m.id}, recorded ${m.createdAt}`,
+    ...hiddenLine(m),
     ...(m.speakers ? [`Speakers: ${["me", ...m.speakers.map((s) => s.id)].map((id) => names[id]).join(", ")}`] : []),
     m.speakers
       ? "Me is the user's microphone; the other names are voices of the system audio (the other people on the call), told apart by voice. Times are from the start."

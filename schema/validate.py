@@ -32,7 +32,19 @@ def check(pkg: Path) -> list[str]:
     errors = validate(doc)
     if errors:
         return errors
-    return check_guide(pkg, doc) if guide else check_meeting(pkg, doc) if meeting else check_recording(pkg, doc)
+    if guide:
+        return check_guide(pkg, doc)
+    return check_redactions(manifest) + (check_meeting(pkg, doc) if meeting else check_recording(pkg, doc))
+
+
+def check_redactions(manifest) -> list[str]:
+    """047: one entry per type, in the schema's order; the schema can't say either."""
+    order = SCHEMA["$defs"]["redactions"]["items"]["properties"]["type"]["enum"]
+    types = [r["type"] for r in manifest.get("redactions", [])]
+    errors = [f"redactions lists {t} {types.count(t)} times" for t in order if types.count(t) > 1]
+    if types != sorted(types, key=order.index):
+        errors.append(f"redactions are not in the order {', '.join(order)}")
+    return errors
 
 
 def check_recording(pkg: Path, doc) -> list[str]:

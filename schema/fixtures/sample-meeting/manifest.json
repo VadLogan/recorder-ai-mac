@@ -46,7 +46,13 @@
   "counts": {
     "frames": 3,
     "clicks": 0,
-    "words": 109
+    "words": 114
   },
-  "tokenEstimate": 1851
+  "tokenEstimate": 1857,
+  "redactions": [
+    {
+      "type": "phone",
+      "count": 1
+    }
+  ]
 }
