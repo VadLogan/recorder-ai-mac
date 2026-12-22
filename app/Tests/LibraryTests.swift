@@ -68,6 +68,32 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(after.manifest, expected)
     }
 
+    /// 047: renaming a title or a speaker rewrites manifest.json and keeps `redactions` as it is: types this app doesn't
+    /// know stay, [] (checked, nothing hidden) stays [], and missing (never checked) stays missing.
+    @MainActor
+    func testRenamingKeepsRedactions() throws {
+        let entries: [[String: Any]] = [["type": "key", "count": 4], ["type": "email", "count": 1], ["type": "a-newer-type", "count": 2]]
+        let library = Library(root: root)
+        for (name, redactions) in [("some", entries), ("none", []), ("missing", nil)] as [(String, [[String: Any]]?)] {
+            for kind in ["recording", "meeting"] {
+                let dir = root.appendingPathComponent("\(kind)-\(name)"), url = dir.appendingPathComponent("manifest.json")
+                func json() throws -> [String: Any] { try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any] }
+                try FileManager.default.copyItem(at: fixture.deletingLastPathComponent().appendingPathComponent("sample-\(kind)"), to: dir)
+                var manifest = try json()
+                manifest["redactions"] = redactions
+                try JSONSerialization.data(withJSONObject: manifest).write(to: url)
+
+                try library.rename(at: dir, to: "Renamed")
+                XCTAssertEqual(try json()["title"] as? String, "Renamed")
+                XCTAssertEqual(try json()["redactions"] as? NSArray, redactions as NSArray?, "title of a \(kind), \(name)")
+                guard kind == "meeting" else { continue }
+                try library.renameSpeaker("s2", to: "Bo", in: dir)
+                XCTAssertEqual(try MeetingManifest.load(from: dir).speakerName("s2"), "Bo")
+                XCTAssertEqual(try json()["redactions"] as? NSArray, redactions as NSArray?, "speaker, \(name)")
+            }
+        }
+    }
+
     /// 046: the main window renders a finished recording, player included, from its package.
     @MainActor
     func testMainWindowRendersARecording() throws {
