@@ -102,6 +102,64 @@ final class SecureFindingsTests: XCTestCase {
         XCTAssertEqual(f.items()[0].covers.last?.end, .infinity, "to the end of the video")
     }
 
+    /// Half of a value read where all of it was, its pixels unchanged: the other half stays hidden.
+    func testAPartialReadingDoesNotUncoverTheRest() {
+        var f = findings()
+        let half = CGRect(x: place.minX, y: place.minY, width: place.width * 0.55, height: place.height)
+        var last = f.add([found(.key, "sk-whole")], t: 1)
+        last = f.add([found(.key, "sk-w", half)], t: 1.5, previous: last, isSame: { _ in true })
+        _ = f.add([], t: 2, previous: last, isSame: { _ in true })
+        let items = f.items()
+        XCTAssertEqual(items.count, 1)
+        for t in stride(from: 1.0, through: 2.5, by: 0.1) {
+            XCTAssertTrue(items[0].covers.contains { $0.start <= t && $0.end >= t && $0.rect.contains(place) }, "\(t)")
+        }
+    }
+
+    /// Only the key frame's own file was readable. The video shows the same pixels before and after it, or it doesn't.
+    func testAKeyFramesReadingCountsForTheVideoWithTheSamePixels() {
+        for isSame in [true, false] {
+            var f = findings(["frames/0001.jpg": .init(t: 2, latest: 2.05)])
+            var last = f.add([], t: 2)
+            last = f.add([found(.key, "k")], t: 2, file: "frames/0001.jpg", previous: last, isSame: { _ in isSame }, since: { _ in 1 })
+            _ = f.add([], t: 2.5, previous: last, isSame: { _ in true })
+            let covers = f.items()[0].covers
+            XCTAssertEqual([covers.map(\.start).min(), covers.map(\.end).max()], isSame ? [0.5, 3] : [1.5, 2.5])
+        }
+    }
+
+    /// Text that fades by less than what counts as a change, while another corner changes every time: at some point it is new.
+    func testSlowChangesAddUp() throws {
+        func screen(_ left: Int, _ right: Int) throws -> GrayPicture {
+            let ctx = SmallTextMeasurement.context(CGSize(width: 64, height: 32))
+            for (x, level) in [(0.0, left), (32.0, right)] {
+                ctx.setFillColor(CGColor(srgbRed: Double(level) / 255, green: Double(level) / 255, blue: Double(level) / 255, alpha: 1))
+                ctx.fill(CGRect(x: x, y: 0, width: 32, height: 32))
+            }
+            return try GrayPicture(ctx.makeImage()!)
+        }
+        let left = CGRect(x: 0.05, y: 0.1, width: 0.3, height: 0.5), right = CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.5)
+        var steady = SteadyScreen(try screen(100, 0), t: 0), changed: [Double] = []
+        for n in 1...10 {
+            let t = Double(n) / 2, changes = steady.update(try screen(100 + 2 * n, n % 2 * 100), t: t)
+            XCTAssertTrue(changes.touch(right))
+            XCTAssertEqual(steady.since(right), t)
+            if changes.touch(left) { changed.append(t) }
+            XCTAssertEqual(steady.since(left), changed.last ?? 0)
+        }
+        XCTAssertEqual(changed, [1, 2, 3, 4, 5], "every second step of 2 is more than 3")
+    }
+
+    /// The second place is first read later, and was there since the scroll.
+    func testScrollingToAPlaceThatIsReadLateIsHiddenOnItsWay() {
+        var f = findings()
+        let below = place.offsetBy(dx: 0, dy: 0.4)
+        _ = f.add([found(.key, "k")], t: 1)
+        _ = f.add([], t: 1.5)
+        _ = f.add([found(.key, "k", below)], t: 2, since: { _ in 1.5 })
+        XCTAssertTrue(f.items()[0].covers.contains { $0.start == 1 && $0.end == 1.5 && $0.rect.contains(place.union(below)) })
+    }
+
     func testScrollingTextIsHiddenOnItsWay() {
         var f = findings()
         _ = f.add([found(.key, "k")], t: 1)

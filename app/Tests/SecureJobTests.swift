@@ -355,6 +355,61 @@ final class SecureJobTests: XCTestCase {
         return try decoder.decode(Manifest.self, from: data)
     }
 
+    // MARK: What the reader misses
+
+    /// Eight samples: the same lines, a step that counts up below them, and `secret(step)` in the first line. The reader finds
+    /// nothing in any picture that shows one of `missed`, key frames and stills too. The items, and each picture's boxes.
+    func check(missing missed: ClosedRange<Int>, _ secret: (Int) -> String) async throws -> (items: [SecureItem], boxes: [String: [CGRect]], package: SecurePackage) {
+        let pages = (0..<8).map { Page(from: Double($0) / 2, lines: [secret($0)] + Self.plain + ["", "", "", "", "step \($0)"]) }
+        let package = try SecurePackage(try await recording(pages, speech: []))
+        let step = try NSRegularExpression(pattern: "step [\(missed.lowerBound)-\(missed.upperBound)]")
+        let result = try await SecureCheck.run(package, SecureOptions(types: [.key]), read: { image, options in
+            var both = options
+            both.types.insert(.custom)
+            both.custom = [step]
+            let found = try ScreenReader.read(image, both)
+            return found.contains { $0.type == .custom } ? [] : found
+        }) { _ in }
+        let items = result.findings.items()
+        return (items, result.findings.boxes(ticked: Set(items.map(\.id)), areas: []), package)
+    }
+
+    /// The times, every tenth of a second, at which `place` is not covered.
+    func open(_ place: CGRect, _ items: [SecureItem]) -> [Double] {
+        stride(from: 0, to: 40, by: 1).map { Double($0) / 10 }.filter { t in
+            !items.flatMap(\.covers).contains { $0.start <= t && t <= $0.end && $0.rect.contains(place) }
+        }
+    }
+
+    static let first = place(0, 7, key.count)
+
+    /// Its pixels stay as they are while another part of the screen changes: it is hidden all the time, in the pictures too.
+    func testASecretMissedInSomeReadingsIsCoveredWithoutAGap() async throws {
+        let (items, boxes, package) = try await check(missing: 2...4) { _ in "OPENAI=\(Self.key)" }
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(open(Self.first, items), [])
+        XCTAssertEqual(Set(boxes.keys), Set(package.frames.map(\.file) + package.marks.map(\.still)))
+    }
+
+    func testASecretFirstReadLateIsCoveredFromWhenItAppeared() async throws {
+        var (items, boxes, package) = try await check(missing: 0...4) { _ in "OPENAI=\(Self.key)" }
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.times, [0], "seen since the start")
+        XCTAssertEqual(open(Self.first, items), [])
+        XCTAssertEqual(Set(boxes.keys), Set(package.frames.map(\.file) + package.marks.map(\.still)))
+        // On the screen from 1 s: from the sample before that, not from the start.
+        (items, boxes, package) = try await check(missing: 0...5) { $0 < 2 ? "" : "OPENAI=\(Self.key)" }
+        XCTAssertEqual(items.first?.covers.map(\.start).min(), 0.5)
+        XCTAssertEqual(open(Self.first, items), [0, 0.1, 0.2, 0.3, 0.4])
+    }
+
+    /// Other pixels: what was there is gone, whether or not the reader finds the new text.
+    func testAReplacedSecretIsNotCarriedOn() async throws {
+        let (items, _, _) = try await check(missing: 3...7) { $0 < 3 ? "OPENAI=\(Self.key)" : "export function renderRow(row, index) {" }
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.covers.map(\.end), [1.5], "the sample after the last with it")
+    }
+
     // MARK: Meetings
 
     /// Only the track the phrase was said on is silent; the other is copied, sample for sample.

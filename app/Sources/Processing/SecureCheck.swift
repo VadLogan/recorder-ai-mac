@@ -40,6 +40,8 @@ struct SecurePackage: Sendable {
 
 /// 047: finds what is sensitive in a finished package. Reads only; nothing found leaves memory.
 enum SecureCheck {
+    typealias Read = @Sendable (CGImage, SecureOptions) throws -> [ScreenReader.Finding]
+
     enum Event: Sendable {
         /// `n` of `total` pictures are checked, up to `t` in the video, with `found` items so far. `file` is a key frame or
         /// still whose result is known now: the items in it.
@@ -57,8 +59,10 @@ enum SecureCheck {
 
     static let step = 0.5
 
-    static func run(_ package: SecurePackage, _ options: SecureOptions, progress: @MainActor (Event) -> Void) async throws -> Result {
-        var result = package.hasPicture ? try await pictures(package, options, progress: progress)
+    /// `read` finds what is sensitive in one picture; the tests let it miss things.
+    static func run(_ package: SecurePackage, _ options: SecureOptions, read: Read = ScreenReader.read,
+                    progress: @MainActor (Event) -> Void) async throws -> Result {
+        var result = package.hasPicture ? try await pictures(package, options, read, progress: progress)
             : Result(findings: SecureFindings(samples: [], pictures: [:], aspect: 1))
         await progress(.texts)
         try Task.checkCancellation()
@@ -76,7 +80,8 @@ enum SecureCheck {
     }
 
     /// The video twice a second, and each key frame and still from its own file and from the video at its time.
-    private static func pictures(_ package: SecurePackage, _ options: SecureOptions, progress: @MainActor (Event) -> Void) async throws -> Result {
+    private static func pictures(_ package: SecurePackage, _ options: SecureOptions, _ read: Read,
+                                 progress: @MainActor (Event) -> Void) async throws -> Result {
         let asset = AVURLAsset(url: package.media)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw SecureError.unreadable("video.mp4") }
         let size = try await track.load(.naturalSize), duration = try await asset.load(.duration).seconds
@@ -91,28 +96,27 @@ enum SecureCheck {
         var findings = SecureFindings(samples: samples, pictures: files, aspect: size.height / size.width)
 
         let video = try VideoPictures(track, in: asset)
-        /// The last picture that was read, not the last one seen, so slow changes add up.
-        var last: (gray: GrayPicture, places: [SecureFindings.Place])?
+        var screen: SteadyScreen?, places: [SecureFindings.Place] = []
         var n = 0
         for unit in units {
             try Task.checkCancellation()
             let name = "The video at \(formatDuration(unit.t))"
             guard let image = try? video.picture(at: unit.t) else { throw SecureError.unreadable(name) }
-            let gray = try GrayPicture(image), changes = last.map { gray.changes(from: $0.gray) }
-            let places: [SecureFindings.Place]
-            if let last, let changes, changes.isEmpty {
-                places = findings.repeated(last.places, t: unit.t)
+            let gray = try GrayPicture(image), changes = screen?.update(gray, t: unit.t)
+            let steady = screen ?? SteadyScreen(gray, t: unit.t)
+            screen = steady
+            if let changes, changes.isEmpty {
+                places = findings.repeated(places, t: unit.t)
             } else {
-                let found = try reading(name) { try ScreenReader.read(image, options) }
-                places = findings.add(found, t: unit.t, previous: last?.places ?? [], isSame: { changes?.touch($0) == false })
-                last = (gray, places)
+                let found = try reading(name) { try read(image, options) }
+                places = findings.add(found, t: unit.t, previous: places, isSame: { changes?.touch($0) == false }, since: steady.since)
             }
             if let file = unit.file {
                 let own = try load(package.dir.appendingPathComponent(file), file)
                 // The same moment at the key frame's size.
                 let same = try GrayPicture(own).changes(from: GrayPicture(KeyFrames.scaled(image, to: .init(width: own.width, height: own.height))), by: 8)
-                let found = try reading(file) { try ScreenReader.read(own, options) }
-                _ = findings.add(found, t: unit.t, file: file, previous: places, isSame: { !same.touch($0) })
+                let found = try reading(file) { try read(own, options) }
+                places = findings.add(found, t: unit.t, file: file, previous: places, isSame: { !same.touch($0) }, since: steady.since)
             }
             n += 1
             let result = unit.file.map { (name: $0, count: findings.count(in: $0)) }
@@ -179,7 +183,7 @@ final class VideoPictures {
 struct GrayPicture {
     static let tile = 16
     let width, height: Int
-    private let pixels: [UInt8]
+    fileprivate var pixels: [UInt8]
 
     init(_ image: CGImage) throws {
         (width, height) = (image.width, image.height)
@@ -200,13 +204,16 @@ struct GrayPicture {
         var isEmpty: Bool { tiles.isEmpty }
 
         /// Something changed in `rect`, 0…1 from the top left.
-        func touch(_ rect: CGRect) -> Bool {
-            func range(_ from: CGFloat, _ to: CGFloat, _ count: Int) -> ClosedRange<Int> {
-                let first = min(max(Int(from * CGFloat(count)), 0), count - 1)
-                return first...min(max(Int(to * CGFloat(count)), first), count - 1)
-            }
-            return range(rect.minY, rect.maxY, rows).contains { y in range(rect.minX, rect.maxX, columns).contains { tiles.contains(y * columns + $0) } }
+        func touch(_ rect: CGRect) -> Bool { GrayPicture.tiles(in: rect, columns, rows).contains(where: tiles.contains) }
+    }
+
+    fileprivate static func tiles(in rect: CGRect, _ columns: Int, _ rows: Int) -> [Int] {
+        func range(_ from: CGFloat, _ to: CGFloat, _ count: Int) -> ClosedRange<Int> {
+            let first = min(max(Int(from * CGFloat(count)), 0), count - 1)
+            return first...min(max(Int(to * CGFloat(count)), first), count - 1)
         }
+        let across = range(rect.minX, rect.maxX, columns)
+        return range(rect.minY, rect.maxY, rows).flatMap { y in across.map { y * columns + $0 } }
     }
 
     /// Tiles whose mean difference is over `limit` of 255. One new letter changes a tile by 10 or more; H.264 noise by 1 or 2.
@@ -241,6 +248,37 @@ struct GrayPicture {
         }
         return out
     }
+}
+
+/// The screen as its tiles were when each last changed, so slow changes add up, and when that was.
+struct SteadyScreen {
+    private var picture: GrayPicture
+    private let columns, rows: Int
+    private var times: [Double]
+
+    init(_ first: GrayPicture, t: Double) {
+        picture = first
+        columns = (first.width + GrayPicture.tile - 1) / GrayPicture.tile
+        rows = (first.height + GrayPicture.tile - 1) / GrayPicture.tile
+        times = Array(repeating: t, count: columns * rows)
+    }
+
+    /// The tiles that are different now. Only those are taken over.
+    mutating func update(_ new: GrayPicture, t: Double) -> GrayPicture.Changes {
+        let changes = new.changes(from: picture), side = GrayPicture.tile, width = new.width
+        for tile in changes.tiles {
+            times[tile] = t
+            let x = tile % columns * side, y = tile / columns * side
+            for line in y..<min(y + side, new.height) {
+                let row = line * width + x..<line * width + min(x + side, width)
+                picture.pixels.replaceSubrange(row, with: new.pixels[row])
+            }
+        }
+        return changes
+    }
+
+    /// Since when the picture in `rect` has been as it is.
+    func since(_ rect: CGRect) -> Double { GrayPicture.tiles(in: rect, columns, rows).map { times[$0] }.max()! }
 }
 
 /// 047: the items as they appear in texts: what a rule finds, and the items' own values where they stand alone.

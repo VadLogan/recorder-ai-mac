@@ -20,7 +20,7 @@ struct SecureItem: Identifiable, Sendable {
 struct SecureCover: Equatable, Sendable {
     var rect: CGRect
     var start, end: Double
-    /// When the text was read there; its blur is made from the picture at that time.
+    /// When the text appeared there; its blur is made from the picture at that time.
     var seen: Double
 }
 
@@ -33,8 +33,9 @@ struct SecureArea: Identifiable, Equatable, Sendable {
 
 /// 047: everything a check found, in memory only. Groups readings into items and says what to hide where.
 struct SecureFindings: Sendable {
-    /// One reading in one picture. `file` is a key frame or still, nil the video at `t`.
-    struct Place: Sendable { var t: Double; var file: String?; var rect: CGRect; var node: Int }
+    /// One reading in one picture. `file` is a key frame or still, nil the video at `t`. The video has shown the same pixels
+    /// there from `since` on, so the text was there too, read or not.
+    struct Place: Sendable { var since, t: Double; var file: String?; var rect: CGRect; var node: Int }
     /// When a key frame or still was taken. A drawn area counts for it when it begins by `latest` and ends after `t`: a
     /// click's still shows the moment before its mark, where the player stops.
     struct Picture: Sendable { var t, latest: Double }
@@ -61,9 +62,10 @@ struct SecureFindings: Sendable {
     // MARK: Adding
 
     /// `previous`: the places in the picture just before, or, for a key frame, in the video at its time. `isSame` says whether
-    /// the pixels there are still the same. If they are, it is the same text, however it was read this time.
+    /// the pixels there are still the same. If they are, it is the same text, however it was read this time, and also when it
+    /// wasn't read at all. `since`: from when on the video has had these pixels there. Returns the video's places at `t`.
     mutating func add(_ found: [ScreenReader.Finding], t: Double, file: String? = nil, previous: [Place] = [],
-                      isSame: (CGRect) -> Bool = { _ in false }) -> [Place] {
+                      isSame: (CGRect) -> Bool = { _ in false }, since: ((CGRect) -> Double)? = nil) -> [Place] {
         let new = found.map { f in
             let node = self.node(f.type, f.values, isCut: f.isCut)
             for p in previous where ScreenReader.samePlace(p.rect, f.rect) {
@@ -73,15 +75,24 @@ struct SecureFindings: Sendable {
                     join(p.node, node)
                 }
             }
-            return Place(t: t, file: file, rect: f.rect, node: node)
+            // A key frame can differ from the video at its time; then it says nothing about the video before it.
+            return Place(since: file == nil || isSame(f.rect) ? since?(f.rect) ?? t : t, t: t, file: file, rect: f.rect, node: node)
         }
         places += new
-        return new
+        // Same item, and hidden as far: a reading of half the value doesn't cover the rest.
+        func isCovered(_ p: Place, by others: [Place]) -> Bool {
+            others.contains { root($0.node) == root(p.node) && padded($0.rect).contains(p.rect) }
+        }
+        if file != nil { return previous + new.filter { isSame($0.rect) && !isCovered($0, by: previous) } }
+        let carried = previous.filter { isSame($0.rect) && !isCovered($0, by: new) }
+            .map { Place(since: $0.since, t: t, file: nil, rect: $0.rect, node: $0.node) }
+        places += carried
+        return new + carried
     }
 
     /// The picture hasn't changed since the last one that was read.
     mutating func repeated(_ last: [Place], t: Double) -> [Place] {
-        let new = last.map { Place(t: t, file: nil, rect: $0.rect, node: $0.node) }
+        let new = last.map { Place(since: $0.since, t: t, file: nil, rect: $0.rect, node: $0.node) }
         places += new
         return new
     }
@@ -175,7 +186,7 @@ struct SecureFindings: Sendable {
     private func places(in file: String) -> [Place] {
         guard let t = pictures[file]?.t else { return [] }
         let from = before(t) ?? t, to = after(t) ?? t
-        return places.filter { $0.file == file || $0.t >= from && $0.t <= to }
+        return places.filter { $0.file == file || $0.t >= from && $0.since <= to }
     }
 
     private func before(_ t: Double) -> Double? { samples.last { $0 < t } }
@@ -187,18 +198,18 @@ struct SecureFindings: Sendable {
         return Set(seen.keys).union(said.keys).map { node in
             let places = seen[node] ?? [], texts = (said[node] ?? []).flatMap { textTimes[$0] ?? [] }
             return SecureItem(id: node, type: nodes[node].type, masked: SensitiveText.mask(nodes[node].values[0].value), values: nodes[node].values,
-                              covers: covers(places), times: Array(Set((places.map(\.t).min().map { [$0] } ?? []) + texts)).sorted())
+                              covers: covers(places), times: Array(Set((places.map(\.since).min().map { [$0] } ?? []) + texts)).sorted())
         }.sorted { a, b in
             (a.times.first ?? 0, a.covers.first?.rect.minY ?? 2, a.covers.first?.rect.minX ?? 0, a.id)
                 < (b.times.first ?? 0, b.covers.first?.rect.minY ?? 2, b.covers.first?.rect.minX ?? 0, b.id)
         }
     }
 
-    /// Each place is hidden from the sample before it to the sample after it; places that stay put become one cover.
+    /// Each place is hidden from the sample before it appeared to the sample after it; places that stay put become one cover.
     private func covers(_ places: [Place]) -> [SecureCover] {
         var out: [SecureCover] = []
-        for p in places.sorted(by: { $0.t < $1.t }) {
-            let rect = padded(p.rect), start = before(p.t) ?? 0, end = after(p.t) ?? .infinity
+        for p in places.sorted(by: { ($0.since, $0.t) < ($1.since, $1.t) }) {
+            let rect = padded(p.rect), start = before(p.since) ?? 0, end = after(p.t) ?? .infinity
             func near(_ a: CGRect, _ b: CGRect) -> Bool {
                 max(abs(a.minX - b.minX), abs(a.maxX - b.maxX), abs(a.minY - b.minY), abs(a.maxY - b.maxY)) < 0.003
             }
@@ -206,11 +217,17 @@ struct SecureFindings: Sendable {
                 out[i].rect = out[i].rect.union(rect)
                 out[i].end = max(out[i].end, end)
             } else {
-                out.append(SecureCover(rect: rect, start: start, end: end, seen: p.t))
+                out.append(SecureCover(rect: rect, start: start, end: end, seen: p.since))
             }
         }
         // Text that scrolls is seen in two samples at two heights and passes everything between them.
-        let video = Dictionary(grouping: places.filter { $0.file == nil }, by: \.t)
+        var video = Dictionary(grouping: places.filter { $0.file == nil }, by: \.t)
+        for p in places.sorted(by: { $0.t < $1.t }) where p.file == nil && p.since < p.t {
+            for s in samples.reversed() where s < p.t {
+                guard s >= p.since, video[s] == nil else { break }
+                video[s] = [p]
+            }
+        }
         for (a, b) in zip(samples, samples.dropFirst()) {
             guard let p = video[a], let q = video[b], p.count == 1, q.count == 1, !ScreenReader.samePlace(p[0].rect, q[0].rect) else { continue }
             let from = p[0].rect, to = q[0].rect
