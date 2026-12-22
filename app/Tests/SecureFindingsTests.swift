@@ -53,6 +53,15 @@ final class SecureFindingsTests: XCTestCase {
         XCTAssertEqual(f.items().count, 1)
     }
 
+    /// Code fonts draw a zero with a slash, and Vision reads it as `Ø`.
+    func testASlashedZeroIsReadAsAZero() throws {
+        let key = "AK" + "IA5ORZDBZM0X7FWV2E"
+        XCTAssertEqual(ScreenReader.plain("openai: \"" + key.replacingOccurrences(of: "0", with: "Ø") + "\", søren@example.com"),
+                       "openai: \"" + key + "\", søren@example.com")
+        let image = SecureJobTests.draw(.init(from: 0, lines: ["  openai: \"\(key)\","]), CGSize(width: 1440, height: 900))
+        XCTAssertEqual(try ScreenReader.read(image, SecureOptions()).map(\.type), [.key])
+    }
+
     /// Two values on the same line of a list, one after the other, are two items: unticking one must not show the other.
     func testAnotherValueAtTheSamePlaceIsAnotherItem() {
         var f = findings()

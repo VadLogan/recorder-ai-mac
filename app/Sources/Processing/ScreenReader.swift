@@ -84,6 +84,9 @@ enum ScreenReader {
         samePlace(a, b) && a.intersection(b).width >= 0.75 * max(a.width, b.width)
     }
 
+    /// Code fonts draw a zero with a slash. Vision takes it for `Ø`, which no key, card or phone number has.
+    static func plain(_ text: String) -> String { String(text.map { $0 == "Ø" ? "0" : $0 }) }
+
     /// Vision's lines of `image`, enlarged first, with what the detectors find in each.
     static func lines(_ image: CGImage, upscale: Int, _ options: SecureOptions) throws -> [Line] {
         try autoreleasepool {
@@ -97,12 +100,16 @@ enum ScreenReader {
             func flipped(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height) }
             return (request.results ?? []).compactMap { line in
                 guard let best = line.topCandidates(1).first else { return nil }
-                let matches = SensitiveText.find(in: best.string, types: options.types, custom: options.custom).map { match in
+                let read = best.string, text = plain(read)
+                // Character by character: the two strings' indices differ.
+                func index(_ i: String.Index) -> String.Index { read.index(read.startIndex, offsetBy: text.distance(from: text.startIndex, to: i)) }
+                let matches = SensitiveText.find(in: text, types: options.types, custom: options.custom).map { match in
                     // Without a box of its own, the whole line is hidden rather than nothing.
-                    let box = (try? best.boundingBox(for: match.range))?.boundingBox ?? line.boundingBox
-                    return (match.type, Secret(value: String(best.string[match.range])), flipped(box))
+                    let range = index(match.range.lowerBound)..<index(match.range.upperBound)
+                    let box = (try? best.boundingBox(for: range))?.boundingBox ?? line.boundingBox
+                    return (match.type, Secret(value: String(text[match.range])), flipped(box))
                 }
-                return Line(text: best.string, rect: flipped(line.boundingBox), matches: matches)
+                return Line(text: text, rect: flipped(line.boundingBox), matches: matches)
             }
         }
     }
