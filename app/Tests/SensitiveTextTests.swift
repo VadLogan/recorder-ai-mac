@@ -168,4 +168,15 @@ final class SensitiveTextTests: XCTestCase {
         XCTAssertEqual(SensitiveText.mask("hunter2"), "••••")
         XCTAssertEqual(SensitiveText.mask(""), "••••")
     }
+
+    /// Check Again reads texts that already hold placeholders.
+    func testPlaceholdersAreNotFoundAgain() {
+        for type in SensitiveType.allCases {
+            guard let placeholder = type.placeholder else { continue }
+            for text in ["SECRET_KEY=\(placeholder)", "password: \"\(placeholder)\"", "postgres://app:\(placeholder)@db.example.com/main", "It is \(placeholder), I think."] {
+                XCTAssertEqual(SensitiveText.find(in: text).count, 0, text)
+            }
+        }
+        XCTAssertEqual(SensitiveText.find(in: "KEY=[secret] and TOKEN=abc123def").count, 1, "only the placeholder is skipped")
+    }
 }

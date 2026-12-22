@@ -30,10 +30,12 @@ enum SensitiveText {
     static func find(in text: String, types: Set<SensitiveType> = Set(SensitiveType.allCases),
                      custom: [NSRegularExpression] = []) -> [SensitiveMatch] {
         let source = text as NSString
+        // What an earlier run hid isn't found again.
+        let hidden = placeholders.ranges(in: source)
         var claimed = IndexSet()
         var found: [(type: SensitiveType, range: NSRange)] = []
         for type in SensitiveType.allCases where types.contains(type) {
-            for match in matches(type, in: source, custom: custom) {
+            for match in matches(type, in: source, custom: custom) where !hidden.contains(where: { NSIntersectionRange($0, match).length > 0 }) {
                 guard let range = Range(match) else { continue }
                 var free = IndexSet(integersIn: range)
                 free.subtract(claimed)
@@ -81,6 +83,7 @@ enum SensitiveText {
         }
     }
 
+    private static let placeholders = regex(SensitiveType.allCases.compactMap(\.placeholder).map(NSRegularExpression.escapedPattern).joined(separator: "|"))
     private static let keyPattern = regex([
         // A key has a capital or a digit; `sk-fading-circle-wrapper` is a CSS class.
         #"(?<![A-Za-z0-9])sk-(?=[\w-]*[A-Z0-9])[\w-]{16,}"#,
