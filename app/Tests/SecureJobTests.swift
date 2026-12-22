@@ -458,6 +458,23 @@ final class SecureJobTests: XCTestCase {
         try helper.validate(dir)
     }
 
+    /// Nobody knows who said it, so it is silent on both tracks.
+    func testAPhraseWithoutASpeakerIsMutedOnBothTracks() async throws {
+        let dir = try await meeting(shared: false, me: [TranscriptSegment(start: 1, end: 2, text: "Write to \(Self.email) today.")], others: [])
+        var transcript = try SecurePackage(dir).transcript
+        transcript[0].speaker = nil
+        try PackageWriter.writeJSON(transcript, dir, "transcript")
+        let queue = queue(), job = queue.secure(dir)
+        await wait(job, until: .review)
+        job.finish()
+        await wait(job, until: .secured(hidden: 1))
+        let after = try await sound(dir.appendingPathComponent("audio.m4a"))
+        for track in after {
+            XCTAssertLessThan(loudness(track, 0.95, 2.05), 0.001)
+            XCTAssertGreaterThan(loudness(track, 2.3, 3.8), 0.2)
+        }
+    }
+
     // MARK: Cancel and errors
 
     func testCancelLeavesEveryByte() async throws {

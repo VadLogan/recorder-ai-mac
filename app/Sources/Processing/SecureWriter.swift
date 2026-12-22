@@ -266,7 +266,7 @@ enum SecureMedia {
     static func silences(_ package: SecurePackage, _ plan: SecurePlan) -> [(track: Int?, range: ClosedRange<Double>)] {
         package.transcript.filter { plan.texts.hide($0.text, visible: plan.visible).changed }.map { s in
             // Whisper's times are a little off.
-            (package.meeting == nil ? nil : s.speaker == "me" ? 0 : 1, max(0, s.start - 0.1)...max(s.start, s.end) + 0.1)
+            (package.meeting == nil || s.speaker == nil ? nil : s.speaker == "me" ? 0 : 1, max(0, s.start - 0.1)...max(s.start, s.end) + 0.1)
         }
     }
 
