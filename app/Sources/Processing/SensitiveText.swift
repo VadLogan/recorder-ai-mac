@@ -57,6 +57,11 @@ enum SensitiveText {
             .compactMap { item in Range(item.range, in: text).map { SensitiveMatch(type: item.type, range: $0) } }
     }
 
+    /// What an earlier run put in place of values, in text order.
+    static func placeholders(in text: String) -> [Range<String.Index>] {
+        placeholders.ranges(in: text as NSString).compactMap { Range($0, in: text) }
+    }
+
     /// For the review: `sk-p••••3cW`. The dots don't tell the length, and a short value shows less or nothing.
     static func mask(_ value: String) -> String {
         switch value.count {

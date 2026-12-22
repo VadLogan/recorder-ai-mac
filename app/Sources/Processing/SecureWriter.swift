@@ -43,9 +43,9 @@ enum SecureWriter {
     /// Before each part, so the tests can make every one fail.
     enum Step: CaseIterable, Sendable { case pictures, video, texts, check, swap, delete }
 
-    /// `progress` gets how many of `total` pictures are done.
+    /// `progress` gets how many of `total` pictures are done, and the video's time.
     static func build(_ package: SecurePackage, _ plan: SecurePlan, into out: URL, total: Int, before: @Sendable (Step) throws -> Void = { _ in },
-                      progress: @escaping @MainActor (Int) -> Void) async throws {
+                      progress: @escaping @MainActor (Int, Double) -> Void) async throws {
         let fm = FileManager.default
         try before(.pictures)
         try fm.createDirectory(at: out, withIntermediateDirectories: true)
@@ -67,15 +67,15 @@ enum SecureWriter {
             } else {
                 try fm.copyItem(at: from, to: to)
             }
-            if pictures.contains(path) { n += 1; await progress(n) }
+            if pictures.contains(path) { n += 1; await progress(n, 0) }
         }
 
         try before(.video)
         let done = n
         try await SecureMedia.write(package, plan, to: out.appendingPathComponent(package.media.lastPathComponent)) { t in
-            await progress(min(total, max(done, done + Int(t / SecureCheck.step))))
+            await progress(min(total, max(done, done + Int(t / SecureCheck.step))), t)
         }
-        await progress(total)
+        await progress(total, package.recording?.durationSec ?? package.meeting?.durationSec ?? 0)
 
         try before(.texts)
         try writeTexts(package, plan, into: out)

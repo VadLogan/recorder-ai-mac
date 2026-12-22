@@ -33,7 +33,7 @@ final class SecureJob: Identifiable, Equatable {
     /// "Frame `done` of `total`", for checking and for blurring. 0 for Audio only.
     private(set) var done = 0
     private(set) var total = 0
-    /// How far in the video the check is.
+    /// How far in the video the check, and then the blurring, is.
     private(set) var time = 0.0
     /// Different things found so far.
     private(set) var found = 0
@@ -159,14 +159,14 @@ final class SecureJob: Identifiable, Equatable {
                 return finished(hidden: 0)
             } catch { return fail(error) }
         }
-        (state, done) = (.blurring, 0)
+        (state, done, time) = (.blurring, 0, 0)
         task = Task { [weak self] in
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Hiding parts of a recording")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                try await SecureWriter.build(package, plan, into: folder.building, total: total, before: before) { [weak self] n in
+                try await SecureWriter.build(package, plan, into: folder.building, total: total, before: before) { [weak self] n, t in
                     guard let self, n > done else { return }
-                    done = n
+                    (done, time) = (n, t)
                 }
                 try Task.checkCancellation()
                 try before(.swap)
