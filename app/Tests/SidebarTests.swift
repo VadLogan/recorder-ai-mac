@@ -86,38 +86,97 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(SidebarModel.sections(items, query: "", text: text).count, 2)
     }
 
-    func testCollapsedSectionsAndSidebarAreRememberedAndSkippedByArrows() throws {
+    func defaults() throws -> UserDefaults {
         let suite = "SidebarTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let d = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { d.removePersistentDomain(forName: suite) }
+        return d
+    }
+
+    func item(_ id: String, _ kind: PackageKind) -> SidebarItem {
+        SidebarItem(id: id, kind: kind, title: id, createdAt: .now, durationSec: 1, state: .ready, sizeBytes: 1, marks: nil,
+                    url: URL(fileURLWithPath: "/\(id)"))
+    }
+
+    /// B-051 (1): one section open at a time, remembered; first launch opens Recordings; ↑/↓ skip the closed one.
+    func testOneSectionOpenAtATimeRememberedAndSkippedByArrows() throws {
+        let defaults = try defaults()
         let nav = MainNav(defaults: defaults)
+        XCTAssertEqual(nav.open, .recording, "first launch: Recordings")
         nav.toggle(.meeting)
+        XCTAssertEqual(nav.open, .meeting, "opening Meetings closes Recordings")
+        XCTAssertFalse(nav.isOpen(.recording))
         nav.collapsed = true
 
         let again = MainNav(defaults: defaults)
-        XCTAssertEqual(again.closed, [.meeting], "remembered across launches")
+        XCTAssertEqual(again.open, .meeting, "remembered across launches")
         XCTAssertTrue(again.collapsed)
-
-        // The rail's Meetings icon expands the sidebar with that section open.
-        again.expand(on: .meeting)
-        XCTAssertFalse(again.collapsed)
-        XCTAssertEqual(again.closed, [])
-        XCTAssertEqual(again.reveal, .meeting)
-
-        // ↑/↓ skip a collapsed section.
-        let item = { (id: String, kind: PackageKind) in
-            SidebarItem(id: id, kind: kind, title: id, createdAt: .now, durationSec: 1, state: .ready, sizeBytes: 1, marks: nil,
-                        url: URL(fileURLWithPath: "/\(id)"))
-        }
-        let sections = SidebarModel.sections([item("r1", .recording), item("m1", .meeting), item("r2", .recording)])
         again.toggle(.meeting)
-        let ids = SidebarModel.visibleIDs(sections, closed: again.closed)
-        XCTAssertEqual(ids.count, 2)
+        XCTAssertNil(again.open, "clicking the open one closes it: both closed")
+        XCTAssertNil(MainNav(defaults: defaults).open, "both closed is remembered too")
+
+        // The rail's Recordings icon expands the sidebar with that section open and the other closed.
+        again.toggle(.meeting)
+        again.expand(on: .recording)
+        XCTAssertFalse(again.collapsed)
+        XCTAssertEqual(again.open, .recording)
+
+        // ↑/↓ skip the closed section.
+        let sections = SidebarModel.sections([item("r1", .recording), item("m1", .meeting), item("r2", .recording)])
+        let ids = SidebarModel.visibleIDs(sections, open: again.openKinds)
+        XCTAssertEqual(Set(ids), ["r1", "r2"])
         again.destination = .item(ids[0])
         again.move(1, in: ids)
         XCTAssertEqual(again.destination, .item(ids[1]))
         again.move(1, in: ids)
         XCTAssertEqual(again.destination, .item(ids[1]), "stops at the end")
+    }
+
+    /// B-051 (1): 046's `main.closedSections` maps to one open section; both open (the default) gives Recordings.
+    func testOldClosedSectionsMapToOneOpenSection() throws {
+        let cases: [([String], PackageKind?)] = [([], .recording), (["meeting"], .recording), (["recording"], .meeting),
+                                                 (["meeting", "recording"], nil)]
+        for (closed, open) in cases {
+            let defaults = try defaults()
+            defaults.set(closed, forKey: MainNav.closedKey)
+            XCTAssertEqual(MainNav(defaults: defaults).open, open, "closed \(closed)")
+        }
+    }
+
+    /// B-051 (6): while searching every section with a match is open and can be collapsed; clearing the search goes
+    /// back to the one open section and leaves the remembered one alone.
+    func testSearchOpensEverySectionWithoutChangingTheRememberedOne() throws {
+        let defaults = try defaults()
+        let nav = MainNav(defaults: defaults)
+        nav.query = "r"
+        XCTAssertEqual(nav.openKinds, [.recording, .meeting])
+        nav.toggle(.recording)
+        XCTAssertEqual(nav.openKinds, [.meeting], "a section collapses while searching")
+        XCTAssertEqual(nav.open, .recording, "the remembered one stays")
+        nav.query = "re"
+        XCTAssertEqual(nav.openKinds, [.recording, .meeting], "new text opens every section again")
+        nav.query = ""
+        XCTAssertEqual(nav.openKinds, [.recording])
+        XCTAssertEqual(MainNav(defaults: defaults).open, .recording)
+    }
+
+    /// B-051 (7): selecting an item from outside the list (a stop, the menu, the next one after a delete) opens its section.
+    func testSelectingAnItemOpensItsSection() throws {
+        let nav = MainNav(defaults: try defaults())
+        nav.kindOf = { $0.hasPrefix("m") ? .meeting : .recording }
+        nav.destination = .item("m1")
+        XCTAssertEqual(nav.open, .meeting)
+        nav.destination = .item("r1")
+        XCTAssertEqual(nav.open, .recording)
+        nav.toggle(.recording)
+        nav.destination = .item("r2")
+        XCTAssertEqual(nav.open, .recording, "a closed section opens too")
+        // While searching, the item's section opens if it was collapsed; the remembered one stays.
+        nav.query = "x"
+        nav.toggle(.meeting)
+        nav.destination = .item("m1")
+        XCTAssertEqual(nav.openKinds, [.recording, .meeting])
+        XCTAssertEqual(nav.open, .recording)
     }
 
     /// B-022 in the main window: with a list long enough to scroll, the list ends above the footer and the pages, so rows
@@ -144,6 +203,24 @@ final class SidebarTests: XCTestCase {
 
 /// Spec 046: bulk delete: picking, the count text, the Trash, Undo, and the next item opening.
 extension SidebarTests {
+    /// B-051 (8): picks survive switching sections; the count and Delete cover both.
+    func testPicksSurviveSwitchingSections() throws {
+        let b = try setUpList()
+        let rows = b.sections.flatMap(\.items)
+        let rec = try XCTUnwrap(rows.first { $0.kind == .recording && !$0.isProcessing })
+        let meet = try XCTUnwrap(rows.first { $0.kind == .meeting })
+        b.nav.pick(rec)
+        b.nav.toggle(.meeting)
+        b.nav.pick(meet)
+        b.nav.toggle(.recording)
+        XCTAssertEqual(b.nav.picked, [rec.id, meet.id])
+        XCTAssertEqual(b.nav.pickedText, "2 selected")
+        b.nav.askDelete(open: nil)
+        b.nav.confirmDelete(rows)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rec.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: meet.url.path), "the closed section's pick went too")
+    }
+
     struct Bulk { let sections: [SidebarSection]; let trash: URL; let library: Library; let nav: MainNav }
 
     /// Three recordings (newest r3) and a meeting, a processing recording on top, a nav whose Trash is a folder here.

@@ -70,7 +70,7 @@ final class MainWindowSnapshotTests: XCTestCase {
         job.apply(.frames(try JSONDecoder().decode([KeyFrame].self, from: Data(contentsOf: fixture.appendingPathComponent("frames.json")))))
         job.apply(.step(.transcript))
         capture.nav.collapsed = false
-        capture.nav.closed = []
+        capture.nav.open = .recording
         capture.showProcessing(job)
         let window = try XCTUnwrap(capture.main)
         window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1280, height: 900)), display: true)

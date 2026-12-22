@@ -63,20 +63,32 @@ struct SidebarView: View {
 
     // MARK: List
 
+    /// B-051: each heading sits outside the scrolling rows, so both stay in view: Recordings on top; Meetings right under
+    /// the last recording when they fit, else at the bottom of the list area; with Meetings open, right under Recordings.
+    /// An open section's rows scroll in their own area, no taller than they are, so a short list leaves no gap.
     private var list: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6, pinnedViews: []) {
-                    if allItems.isEmpty {
-                        Text("No recordings yet. Start one with ⌃⌥R.")
-                            .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
-                            .padding(.horizontal, 8).padding(.vertical, 8)
-                    }
-                    ForEach(sections, id: \.kind) { section in
-                        sectionView(section).id(section.kind)
+            VStack(alignment: .leading, spacing: 0) {
+                if allItems.isEmpty {
+                    Text("No recordings yet. Start one with ⌃⌥R.")
+                        .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
+                ForEach(Array(sections.enumerated()), id: \.element.kind) { index, section in
+                    if index > 0 { Rectangle().fill(Palette.line).frame(height: 1) }
+                    heading(section).padding(EdgeInsets(top: index > 0 ? 2 : 4, leading: 8, bottom: 2, trailing: 8))
+                    if nav.selecting { pickAllBox(section).padding(.horizontal, 8) }
+                    if nav.isOpen(section.kind) {
+                        ScrollView {
+                            rows(section)
+                                .padding(EdgeInsets(top: 0, leading: 8, bottom: 8, trailing: 8))
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[section.kind] = $0 }
+                        }
+                        .frame(maxHeight: heights[section.kind] ?? .infinity)
+                        .layoutPriority(1)
                     }
                 }
-                .padding(EdgeInsets(top: 4, leading: 8, bottom: 8, trailing: 8))
+                Spacer(minLength: 0)
             }
             .focusable()
             .focused($listFocused)
@@ -88,50 +100,46 @@ struct SidebarView: View {
                 return .handled
             }
             .onChange(of: nav.selectedID) { _, id in
-                if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
-            }
-            .onChange(of: nav.reveal, initial: true) { _, kind in
-                guard let kind else { return }
-                DispatchQueue.main.async {
-                    proxy.scrollTo(kind, anchor: .top)
-                    nav.reveal = nil
-                }
+                // After the section opens (a selection from outside), so the row exists to scroll to.
+                if let id { DispatchQueue.main.async { proxy.scrollTo(id) } }
             }
         }
     }
 
-    private var visibleIDs: [String] { SidebarModel.visibleIDs(sections, closed: nav.closed) }
+    /// Each open section's rows' height, so its scroll area is no taller than they are.
+    @State private var heights: [PackageKind: CGFloat] = [:]
+    private var visibleIDs: [String] { SidebarModel.visibleIDs(sections, open: nav.openKinds) }
     /// Every listed row in order, for ⇧-click ranges and the next item after a delete.
     private var rows: [SidebarItem] { sections.flatMap(\.items) }
 
-    @ViewBuilder private func sectionView(_ section: SidebarSection) -> some View {
-        let open = !nav.closed.contains(section.kind)
-        VStack(alignment: .leading, spacing: 2) {
-            Button { withAnimation(.easeOut(duration: 0.15)) { nav.toggle(section.kind) } } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .heavy))
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                    Text(section.title.uppercased()).font(.system(size: 12, weight: .bold)).tracking(0.6)
-                    Spacer()
-                    Text("\(section.items.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.tertiary)
-                }
-                .padding(.horizontal, 8).frame(minHeight: 32)
-                .contentShape(Rectangle())
+    private func heading(_ section: SidebarSection) -> some View {
+        let open = nav.isOpen(section.kind)
+        return Button { withAnimation(.easeOut(duration: 0.15)) { nav.toggle(section.kind) } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .heavy))
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                Text(section.title.uppercased()).font(.system(size: 12, weight: .bold)).tracking(0.6)
+                Spacer()
+                Text("\(section.items.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.tertiary)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(section.title), \(section.items.count)")
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
-            .accessibilityAddTraits(.isHeader)
-            if nav.selecting { pickAllBox(section) }
-            if open {
-                ForEach(section.days, id: \.title) { day in
-                    Text(day.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.tertiary)
-                        .padding(EdgeInsets(top: 6, leading: 28, bottom: 2, trailing: 10))
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(day.items) { item in
-                        // A Stop with the window open: the new row slides into the top.
-                        row(item).id(item.id).transition(.move(edge: .top).combined(with: .opacity))
-                    }
+            .padding(.horizontal, 8).frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(section.title), \(section.items.count)")
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func rows(_ section: SidebarSection) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(section.days, id: \.title) { day in
+                Text(day.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Palette.tertiary)
+                    .padding(EdgeInsets(top: 6, leading: 28, bottom: 2, trailing: 10))
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(day.items) { item in
+                    // A Stop with the window open: the new row slides into the top.
+                    row(item).id(item.id).transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         }
