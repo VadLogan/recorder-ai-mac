@@ -40,6 +40,19 @@ final class SecureFindingsTests: XCTestCase {
         XCTAssertEqual(f.items()[0].covers, [SecureCover(rect: f.items()[0].covers[0].rect, start: 0, end: 2, seen: 0)])
     }
 
+    /// Two readings of one value, first in different windows, then both at one place (whole picture and tile): one item.
+    func testAPlaceReadBothWaysJoinsTheTwoItems() {
+        let key = "sk-" + "proj-Qx7RmT2vKp9LwZ4nYb8HcD3f", other = key.replacingOccurrences(of: "m", with: "rn")
+        var f = findings()
+        _ = f.add([found(.key, key)], t: 0)
+        _ = f.add([found(.key, other, place.offsetBy(dx: 0, dy: 0.4))], t: 1)
+        XCTAssertEqual(f.items().count, 2)
+        var both = found(.key, key)
+        both.values.append(Secret(value: other))
+        _ = f.add([both], t: 2)
+        XCTAssertEqual(f.items().count, 1)
+    }
+
     /// Two values on the same line of a list, one after the other, are two items: unticking one must not show the other.
     func testAnotherValueAtTheSamePlaceIsAnotherItem() {
         var f = findings()

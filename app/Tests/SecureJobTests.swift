@@ -473,6 +473,38 @@ final class SecureJobTests: XCTestCase {
         try helper.validate(dir)
     }
 
+    /// The original goes only when the result is whole. Here it is damaged after it was written.
+    func testADamagedResultNeverReplacesTheOriginal() async throws {
+        let dir = try await recording(), queue = queue(), original = try contents(dir)
+        let building = recordings.appendingPathComponent(".\(dir.lastPathComponent).securing", isDirectory: true)
+        let short = try await media(Self.pages, Self.small, seconds: 3, tracks: 1), silent = try await media(Self.pages, Self.small, seconds: 4, tracks: 0)
+        let small = try await media(Self.pages, CGSize(width: 640, height: 320), seconds: 4, tracks: 1)
+        func replace(_ file: String, _ with: URL) -> @Sendable () throws -> Void {
+            { try Data(contentsOf: with).write(to: building.appendingPathComponent(file)) }
+        }
+        func cut(_ file: String) -> @Sendable () throws -> Void {
+            { let url = building.appendingPathComponent(file), data = try Data(contentsOf: url); try data.prefix(data.count / 2).write(to: url) }
+        }
+        func delete(_ file: String) -> @Sendable () throws -> Void { { try FileManager.default.removeItem(at: building.appendingPathComponent(file)) } }
+        let damages: [(String, @Sendable () throws -> Void)] = [
+            ("a key frame is missing", delete("frames/0001.jpg")), ("a still is cut off", cut("stills/2.jpg")), ("clicks are missing", delete("clicks.json")),
+            ("no manifest", delete("manifest.json")), ("the transcript is cut off", cut("transcript.json")),
+            ("the video is cut off", cut("video.mp4")), ("the video is shorter", replace("video.mp4", short)),
+            ("no sound track", replace("video.mp4", silent)), ("the video is smaller", replace("video.mp4", small)),
+        ]
+        for (name, damage) in damages {
+            queue.before = { if $0 == .check { try damage() } }
+            let job = queue.secure(dir)
+            await wait(job, until: .review)
+            job.finish()
+            await job.task?.value
+            guard case .failed(let why) = job.state else { XCTFail("\(name): \(job.state)"); return }
+            XCTAssertTrue(why.contains("The original is unchanged"), "\(name): \(why)")
+            XCTAssertEqual(try contents(dir), original, name)
+            XCTAssertEqual(try hiddenFolders, [], name)
+        }
+    }
+
     /// A picture that can't be checked is an error, never a pass.
     func testAnUnreadablePictureIsAnError() async throws {
         let queue = queue(), dir = try await recording()
