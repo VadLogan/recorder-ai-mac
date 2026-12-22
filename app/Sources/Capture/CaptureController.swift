@@ -39,17 +39,19 @@ final class CaptureController {
         nav.resolve = { [weak self] id in
             guard let self else { return nil }
             if let job = jobs.first(where: { $0.itemID == id }) { return job }
-            let url = library.recordings.first { $0.id == id }?.url ?? library.meetings.first { $0.id == id }?.url
-            return url.map { ProcessingJob(package: $0) }
+            let recording = secure.recordings.first { $0.id == id }, meeting = secure.meetings.first { $0.id == id }
+            // An unchanged item keeps its page and the player's place, also through a Make Secure that is canceled (047).
+            if let open = nav.detail, open.id == id, open.job.isPackage(recording?.manifest, meeting?.manifest) { return open.job }
+            return (recording?.url ?? meeting?.url).map { ProcessingJob(package: $0) }
         }
         nav.listIDs = { [weak self] in
             guard let self else { return [] }
-            return jobs.filter { !$0.isFinished }.map(\.itemID) + library.recordings.map(\.id) + library.meetings.map(\.id)
+            return jobs.filter { !$0.isFinished }.map(\.itemID) + secure.recordings.map(\.id) + secure.meetings.map(\.id)
         }
         nav.kindOf = { [weak self] id in
             guard let self else { return nil }
             if let job = jobs.first(where: { $0.itemID == id }) { return job.isMeeting ? .meeting : .recording }
-            return library.meetings.contains { $0.id == id } ? .meeting : library.recordings.contains { $0.id == id } ? .recording : nil
+            return secure.meetings.contains { $0.id == id } ? .meeting : secure.recordings.contains { $0.id == id } ? .recording : nil
         }
         nav.changed = { [weak self] in
             guard let self else { return }
@@ -64,7 +66,7 @@ final class CaptureController {
     /// detail plays the old video: both are made again from the new files.
     private func replaced(_ dir: URL) {
         jobs.removeAll { $0.isFinished && $0.folder.lastPathComponent == dir.lastPathComponent }
-        nav.updateDetail()
+        if nav.detail?.job.folder.lastPathComponent == dir.lastPathComponent { nav.reloadDetail() }
     }
 
     /// Opens the main window at `destination` (nil keeps what it shows) and brings it forward.

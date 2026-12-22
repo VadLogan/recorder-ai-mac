@@ -78,6 +78,15 @@ final class ProcessingJob {
     /// Where the files are now; key-frame images resolve against this.
     var folder: URL { url ?? partialURL }
 
+    /// Made from this very package. The status aside: Make Secure changes it for as long as it runs (047).
+    func isPackage(_ recording: Manifest?, _ meeting: MeetingManifest?) -> Bool {
+        guard isReady else { return false }
+        var mine = manifest, myMeeting = self.meeting
+        if let recording { mine?.status = recording.status }
+        if let meeting { myMeeting?.status = meeting.status }
+        return (recording != nil || meeting != nil) && mine == recording && myMeeting == meeting
+    }
+
     var isMeeting: Bool { meeting != nil || meetingKind }
     /// A meeting with nothing shared: `audio.m4a`, no frames.
     var isAudioOnly: Bool { meeting?.capture.mode == .audioOnly }

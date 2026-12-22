@@ -51,6 +51,7 @@ extension MeetingManifest {
 
     /// Renames a speaker in the package's `manifest.json`, rewritten atomically; a blank name goes back to the default (`defaultSpeakerName`).
     static func rename(speaker id: String, to name: String, in dir: URL) throws {
+        try SecureFolder.assertUnlocked(dir)
         var m = try load(from: dir)
         guard let i = m.speakers?.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,6 +146,7 @@ final class Library {
     func rename(at dir: URL, to title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
+        try SecureFolder.assertUnlocked(dir)
         if var manifest = try? MeetingManifest.load(from: dir) {
             manifest.title = title
             try PackageWriter.writeJSON(manifest, dir, "manifest")

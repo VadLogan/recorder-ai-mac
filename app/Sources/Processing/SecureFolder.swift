@@ -3,6 +3,8 @@ import Foundation
 /// Why Make Secure stopped, as its card shows it. Never carries a found value.
 enum SecureError: LocalizedError, Equatable {
     case notReady, busy
+    /// Something else wanted to change the package.
+    case locked
     /// A picture that can't be read is an error: skipping it would pass it as checked.
     case unreadable(String)
     /// The finished result doesn't match the original.
@@ -14,6 +16,7 @@ enum SecureError: LocalizedError, Equatable {
         switch self {
         case .notReady: "This recording isn't finished, so it can't be checked."
         case .busy: "Another copy of Recorder is checking this recording."
+        case .locked: "It can't be changed until Make Secure is finished or canceled."
         case .unreadable(let file): "\(file) can't be read, so it can't be checked."
         case .damagedResult(let what): "The new version didn't come out right (\(what)). The original is unchanged."
         case .originalLeft(let reason):
@@ -89,6 +92,9 @@ final class SecureFolder: Sendable {
             throw SecureError.originalLeft(error.localizedDescription)
         }
     }
+
+    /// Before every other change to a finished package: while it is being secured, a change would be lost or go unchecked.
+    static func assertUnlocked(_ dir: URL) throws { if status(dir) == .processing { throw SecureError.locked } }
 
     // MARK: Clean-up at launch
 

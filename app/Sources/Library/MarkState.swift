@@ -34,6 +34,7 @@ extension MarkProgress {
     /// may have written it since it was last read, and replaces it atomically.
     @discardableResult
     static func set(_ marks: [Int], done: Bool, in dir: URL, now: Date = .now) throws -> MarkProgress {
+        try SecureFolder.assertUnlocked(dir)
         var progress = try load(from: dir)
         for n in marks { progress.marks[String(n)] = .init(done: done, by: .user, at: now) }
         try PackageWriter.writeJSON(progress, dir, "progress")

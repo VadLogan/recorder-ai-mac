@@ -115,6 +115,7 @@ final class MarksModel {
     /// Sets `fix` of mark `n` in `<dir>/marks.json`, read fresh; nothing else changes. A cleared one falls back to what was
     /// typed (older packages), else said, which may be "" (042: a mark without words).
     nonisolated static func writeFix(_ text: String, of n: Int, in dir: URL) throws -> [RecordingMark] {
+        try SecureFolder.assertUnlocked(dir)
         var marks = try RecordingMark.load(from: dir)
         guard let i = marks.firstIndex(where: { $0.n == n }) else { return marks }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -3,7 +3,9 @@ import Foundation
 /// 047: one Make Secure run on a finished recording or meeting, from the button to Finish or Cancel. The card, the key-frame
 /// strip and the sidebar row read it. What it finds stays in memory, and only masked values are meant for the screen.
 @Observable @MainActor
-final class SecureJob: Identifiable {
+final class SecureJob: Identifiable, Equatable {
+    nonisolated static func == (a: SecureJob, b: SecureJob) -> Bool { a === b }
+
     enum State: Equatable {
         /// Another check is running. Claude can't open this one already.
         case waiting
@@ -21,6 +23,13 @@ final class SecureJob: Identifiable {
     nonisolated var id: String { dir.lastPathComponent }
     let options: SecureOptions
     private(set) var state = State.waiting
+    /// From Make Secure until Finish or Cancel: Claude can't open the package, the library leaves it out, and nothing else may
+    /// change it. Still true after an error only when the package couldn't be put back.
+    private(set) var isLocked = false
+    /// The item as the library had it, for the lists meanwhile: one of the two.
+    private(set) var recording: Recording?
+    private(set) var meeting: MeetingEntry?
+    var itemID: String { recording?.id ?? meeting?.id ?? id }
     /// "Frame `done` of `total`", for checking and for blurring. 0 for Audio only.
     private(set) var done = 0
     private(set) var total = 0
@@ -87,11 +96,15 @@ final class SecureJob: Identifiable {
     /// Locks the package at once, so Claude can't open it from here on, and checks it when its turn comes.
     fileprivate func start() {
         (done, total, time, found, results, isSwapped) = (0, 0, 0, 0, [:], false)
+        let path = dir.standardizedFileURL.path
+        recording = queue.library.recordings.first { $0.url.standardizedFileURL.path == path } ?? recording
+        meeting = queue.library.meetings.first { $0.url.standardizedFileURL.path == path } ?? meeting
         do {
             folder = try SecureFolder(dir)
         } catch {
             return state = .failed(error.localizedDescription)
         }
+        isLocked = true
         queue.library.refresh()
         state = .waiting
         let previous = queue.last
@@ -183,7 +196,7 @@ final class SecureJob: Identifiable {
 
     private func finished(hidden: Int) {
         drop()
-        state = .secured(hidden: hidden)
+        (state, isLocked) = (.secured(hidden: hidden), false)
         queue.library.refresh()
     }
 
@@ -214,7 +227,7 @@ final class SecureJob: Identifiable {
     private func fail(_ error: Error) {
         if isSwapped {
             let left = error as? SecureError ?? .originalLeft(error.localizedDescription)
-            state = .failed(left.localizedDescription)
+            (state, isLocked) = (.failed(left.localizedDescription), false)
         } else {
             end(error is CancellationError ? .cancelled : .failed(error.localizedDescription))
         }
@@ -224,7 +237,7 @@ final class SecureJob: Identifiable {
     private func end(_ state: State) {
         do {
             try folder?.restore()
-            self.state = state
+            (self.state, isLocked) = (state, false)
         } catch {
             self.state = .failed("The recording couldn't be put back in the list: \(error.localizedDescription) Quit and open Recorder to try again.")
         }
@@ -255,6 +268,22 @@ final class SecureQueue {
     init(library: Library) { self.library = library }
 
     func job(_ id: String) -> SecureJob? { jobs.last { $0.id == id } }
+
+    /// The library's, and in their places the locked ones, which it leaves out.
+    var recordings: [Recording] { Self.merge(library.recordings, jobs.filter(\.isLocked).compactMap(\.recording), by: \.manifest.createdAt) }
+    var meetings: [MeetingEntry] { Self.merge(library.meetings, jobs.filter(\.isLocked).compactMap(\.meeting), by: \.manifest.createdAt) }
+
+    private static func merge<T: Identifiable>(_ listed: [T], _ locked: [T], by date: (T) -> Date) -> [T] {
+        let missing = locked.filter { item in !listed.contains { $0.id == item.id } }
+        return missing.isEmpty ? listed : (listed + missing).sorted { date($0) > date($1) }
+    }
+
+    /// What earlier runs hid in the package in `dir`, as its manifest says; nil: never checked.
+    func redactions(_ dir: URL) -> [Redaction]? {
+        let path = dir.standardizedFileURL.path
+        return recordings.first { $0.url.standardizedFileURL.path == path }?.manifest.redactions
+            ?? meetings.first { $0.url.standardizedFileURL.path == path }?.manifest.redactions
+    }
 
     /// The button. One that already runs is returned as it is.
     @discardableResult
