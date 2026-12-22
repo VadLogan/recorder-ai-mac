@@ -112,7 +112,7 @@ enum SidebarModel {
     }
 
     /// The rows ↑/↓ move through: open sections only.
-    static func visibleIDs(_ sections: [SidebarSection], closed: Set<PackageKind>) -> [String] {
-        sections.filter { !closed.contains($0.kind) }.flatMap { $0.items.map(\.id) }
+    static func visibleIDs(_ sections: [SidebarSection], open: Set<PackageKind>) -> [String] {
+        sections.filter { open.contains($0.kind) }.flatMap { $0.items.map(\.id) }
     }
 }

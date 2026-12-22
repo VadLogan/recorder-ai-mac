@@ -42,6 +42,11 @@ final class CaptureController {
             guard let self else { return [] }
             return jobs.filter { !$0.isFinished }.map(\.itemID) + library.recordings.map(\.id) + library.meetings.map(\.id)
         }
+        nav.kindOf = { [weak self] id in
+            guard let self else { return nil }
+            if let job = jobs.first(where: { $0.itemID == id }) { return job.isMeeting ? .meeting : .recording }
+            return library.meetings.contains { $0.id == id } ? .meeting : library.recordings.contains { $0.id == id } ? .recording : nil
+        }
         nav.changed = { [weak self] in
             guard let self else { return }
             // A finished job whose folder went to the Trash would still resolve.

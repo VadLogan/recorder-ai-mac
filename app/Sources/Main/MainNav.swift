@@ -28,7 +28,14 @@ final class ItemDetail {
 @Observable @MainActor
 final class MainNav {
     var destination: Destination = .list {
-        didSet { if destination != oldValue { updateDetail() } }
+        didSet {
+            guard destination != oldValue else { return }
+            // B-051: an item selected from outside the list (a stop, the menu, the next one after a delete) opens its section.
+            if case .item(let id) = destination, let kind = kindOf(id) {
+                if searching { shut.remove(kind) } else if open != kind { open = kind }
+            }
+            updateDetail()
+        }
     }
     private(set) var detail: ItemDetail?
 
@@ -36,6 +43,8 @@ final class MainNav {
     @ObservationIgnored var resolve: (String) -> ProcessingJob? = { _ in nil }
     /// Ids in list order, newest first; `.list` selects the first. Set by the controller.
     @ObservationIgnored var listIDs: () -> [String] = { [] }
+    /// Which section an item id is in. Set by the controller.
+    @ObservationIgnored var kindOf: (String) -> PackageKind? = { _ in nil }
 
     /// Re-resolves the detail: the selected item may have appeared (library refreshed) or gone.
     func updateDetail() {
@@ -62,18 +71,25 @@ final class MainNav {
 
     // MARK: Sidebar (task 2)
 
-    /// The search field's text: filters both sections by title and transcript.
-    var query = ""
-    /// Sections the user collapsed, remembered across launches.
-    var closed: Set<PackageKind> = [] {
-        didSet { defaults.set(closed.map(\.rawValue).sorted(), forKey: Self.closedKey) }
+    /// The search field's text: filters both sections by title and transcript. New text opens every section again.
+    var query = "" {
+        didSet { if query != oldValue { shut = [] } }
     }
+    var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// B-051: the one open section (nil: both closed), remembered across launches. A search leaves it alone.
+    var open: PackageKind? = .recording {
+        didSet { defaults.set(open?.rawValue ?? "", forKey: Self.openKey) }
+    }
+    /// Sections collapsed while searching; every other section with a match is open.
+    var shut: Set<PackageKind> = []
+    var openKinds: Set<PackageKind> {
+        searching ? Set(SidebarModel.kinds).subtracting(shut) : open.map { [$0] } ?? []
+    }
+    func isOpen(_ kind: PackageKind) -> Bool { openKinds.contains(kind) }
     /// The sidebar folded to its 64 pt icon rail, remembered across launches.
     var collapsed = false {
         didSet { defaults.set(collapsed, forKey: Self.collapsedKey) }
     }
-    /// A section to scroll into view once the sidebar shows it (the rail's Recordings and Meetings icons).
-    var reveal: PackageKind?
     /// ⌘F: the sidebar focuses its search field when this changes.
     var focusSearch = 0
 
@@ -96,24 +112,36 @@ final class MainNav {
     @ObservationIgnored var changed: () -> Void = {}
 
     @ObservationIgnored private let defaults: UserDefaults
+    /// 046's set of collapsed sections, read once to pick the open section.
     static let closedKey = "main.closedSections"
+    static let openKey = "main.openSection"
     static let collapsedKey = "main.sidebarCollapsed"
     /// `defaults` keeps the sidebar's state; tests pass their own suite.
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        closed = Set((defaults.stringArray(forKey: Self.closedKey) ?? []).compactMap(PackageKind.init(rawValue:)))
+        if let stored = defaults.string(forKey: Self.openKey) {
+            open = PackageKind(rawValue: stored)
+        } else {
+            // From 046: Recordings unless only Meetings was open; both closed stays closed.
+            let closed = Set((defaults.stringArray(forKey: Self.closedKey) ?? []).compactMap(PackageKind.init(rawValue:)))
+            open = SidebarModel.kinds.first { !closed.contains($0) }
+        }
         collapsed = defaults.bool(forKey: Self.collapsedKey)
     }
 
+    /// A section heading: opening one closes the other; the open one closes. While searching, collapses just that one.
     func toggle(_ section: PackageKind) {
-        if closed.contains(section) { closed.remove(section) } else { closed.insert(section) }
+        if searching {
+            if shut.contains(section) { shut.remove(section) } else { shut.insert(section) }
+        } else {
+            open = open == section ? nil : section
+        }
     }
 
-    /// The rail's Recordings or Meetings icon: the sidebar expands at once with that section open and scrolled to.
+    /// The rail's Recordings or Meetings icon: the sidebar expands at once with that section open and the other closed.
     func expand(on section: PackageKind) {
-        closed.remove(section)
+        open = section
         collapsed = false
-        reveal = section
     }
 
     /// ↑/↓ through the visible rows (`ids`, collapsed sections left out).
