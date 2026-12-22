@@ -38,6 +38,17 @@ final class RealRecordingCheck: XCTestCase {
         XCTAssertEqual(Set(scenes.flatMap { s in Self.types.map { SecureFindings.canonical(s.value($0), $0) } }).count, scenes.count * Self.types.count)
     }
 
+    func testAReadingCountsForTheNearestPlantedValueOnly() throws {
+        let planted = Self.planted(try Self.scenes()), phones = planted.indices.filter { planted[$0].type == .phone }
+        func item(_ value: String, _ type: SensitiveType) -> SecureItem {
+            SecureItem(id: 0, type: type, masked: "", values: [Secret(value: value)], covers: [], times: [])
+        }
+        for i in phones { XCTAssertEqual(Self.matched([item(planted[i].value, .phone)], planted), [i]) }
+        let key = planted[0].value
+        XCTAssertEqual(Self.matched([item(String(key.dropLast(2)) + "x", .key)], planted), [0], "a little misread")
+        XCTAssertEqual(Self.matched([item("someone@else.org", .email)], planted), [])
+    }
+
     /// As the page writes them.
     static func line(_ value: String, _ type: SensitiveType) -> String {
         switch type {
@@ -87,28 +98,17 @@ final class RealRecordingCheck: XCTestCase {
         let after = try await Self.media(package.media)
         let again = try await SecureCheck.run(SecurePackage(dir), SecureOptions()) { _ in }.findings.items()
 
-        func isNear(_ value: String, _ type: SensitiveType, in items: [SecureItem]) -> Bool {
-            let wanted = Array(SecureFindings.canonical(value, type))
-            return items.contains { item in
-                item.values.contains { read in
-                    let read = Array(SecureFindings.canonical(read.value, type))
-                    return !read.isEmpty && SecureFindings.distance(wanted, read) <= wanted.count / 5
-                }
-            }
+        let planted = Self.planted(scenes), inFirst = Self.matched(items, planted), inSecond = Self.matched(again, planted)
+        let found = inFirst.count, types = Self.types
+        func names(_ which: Set<Int>) -> [String] { which.sorted().map { "\(scenes[$0 / types.count].name): \(types[$0 % types.count].rawValue)" } }
+        let missed = names(Set(planted.indices).subtracting(inFirst)), readable = names(inSecond)
+        let rows = scenes.enumerated().map { s, scene in
+            "| \(scene.name) |" + types.indices.map { t in
+                let i = s * types.count + t
+                return " \(inFirst.contains(i) ? "found" : "**missed**")\(inSecond.contains(i) ? ", **still readable**" : "") |"
+            }.joined()
         }
-        var found = 0, readable: [String] = [], missed: [String] = [], rows: [String] = []
-        for scene in scenes {
-            var row = "| \(scene.name) |"
-            for type in Self.types {
-                let isFound = isNear(scene.value(type), type, in: items), isLeft = isNear(scene.value(type), type, in: again)
-                if isFound { found += 1 } else { missed.append("\(scene.name): \(type.rawValue)") }
-                if isLeft { readable.append("\(scene.name): \(type.rawValue)") }
-                row += " \(isFound ? "found" : "**missed**")\(isLeft ? ", **still readable**" : "") |"
-            }
-            rows.append(row)
-        }
-        let planted = scenes.flatMap { s in Self.types.map { (s.value($0), $0) } }
-        let others = items.filter { item in !planted.contains { isNear($0.0, $0.1, in: [item]) } }
+        let others = items.filter { Self.matched([$0], planted).isEmpty }
         let kinds = Dictionary(grouping: others, by: \.type).sorted { $0.key < $1.key }.map { "\($0.value.count) \($0.key.rawValue)" }
         func mb(_ bytes: Int) -> String { String(format: "%.1f MB", Double(bytes) / 1_000_000) }
         let report = """
@@ -119,7 +119,7 @@ final class RealRecordingCheck: XCTestCase {
         - Checked \(pictures) pictures in \(String(format: "%.0f s, %.2f s each", checking, checking / Double(max(1, pictures)))). Hiding took \(String(format: "%.0f s", hiding))
         - **Found \(found) of \(planted.count) planted values.** Hidden in all: \(hidden). Found besides the planted ones: \(kinds.isEmpty ? "nothing" : kinds.joined(separator: ", "))
         - Missed: \(missed.isEmpty ? "none" : missed.joined(separator: "; "))
-        - Read again after hiding: \(readable.isEmpty ? "none of the planted values" : "**\(readable.joined(separator: "; "))**")
+        - Read again after hiding: \(readable.isEmpty ? "none of the planted values" : "**\(readable.joined(separator: "; "))**"). Anything else: \(again.count { Self.matched([$0], planted).isEmpty })
 
         | Scene | \(Self.types.map(\.rawValue).joined(separator: " | ")) |
         |---|\(String(repeating: "---|", count: Self.types.count))
@@ -133,6 +133,21 @@ final class RealRecordingCheck: XCTestCase {
             try fm.copyItem(at: dir, to: to.appendingPathComponent(dir.lastPathComponent))
         }
         print(report)
+    }
+
+    static func planted(_ scenes: [Scene]) -> [(value: String, type: SensitiveType)] { scenes.flatMap { s in types.map { (s.value($0), $0) } } }
+
+    /// The planted values that `items` have. Each reading counts for the nearest one only, with up to a fifth misread: made-up
+    /// phones differ by three digits.
+    static func matched(_ items: [SecureItem], _ planted: [(value: String, type: SensitiveType)]) -> Set<Int> {
+        let wanted = planted.map { Array(SecureFindings.canonical($0.value, $0.type)) }
+        return Set(items.flatMap(\.values).compactMap { read in
+            let near = planted.indices.map { i -> (i: Int, distance: Int) in
+                let read = Array(SecureFindings.canonical(read.value, planted[i].type))
+                return (i, read.isEmpty ? .max : SecureFindings.distance(wanted[i], read))
+            }.min { $0.distance < $1.distance }!
+            return near.distance <= wanted[near.i].count / 5 ? near.i : nil
+        })
     }
 
     static func media(_ url: URL) async throws -> (size: CGSize, seconds: Double, bytes: Int) {
