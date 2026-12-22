@@ -43,7 +43,7 @@ struct RecorderApp: App {
     }
 }
 
-/// Design 011/03: the bot with the recording status on its antenna, and the timer. Design 010/01: agent dot.
+/// Design 011/03: the bot with the recording status in its eyes, and the timer. Design 010/01: agent dot.
 private struct MenuBarLabel: View {
     let library: Library
     let capture: CaptureController
