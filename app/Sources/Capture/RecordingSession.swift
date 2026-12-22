@@ -201,12 +201,12 @@ final class RecordingSession {
         config.sourceRect = .zero
     }
 
-    /// Output size (long side ≤ 1280) and, in area and window mode, the part of the display to capture.
+    /// The video's size (047; the key frames cut from it are `frameSize`) and, in area and window mode, the part of the display to capture.
     static func configuration(for target: CaptureTarget) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        let frame = TokenEstimator.frameSize(for: target.rect.size)
-        config.width = Int(frame.width)
-        config.height = Int(frame.height)
+        let video = TokenEstimator.videoSize(for: target.rect.size)
+        config.width = Int(video.width)
+        config.height = Int(video.height)
         if target.mode != .screen { config.sourceRect = target.rect }
         return config
     }

@@ -3,11 +3,15 @@ import Foundation
 
 /// Plan item 7. An image costs about width × height ÷ 750 tokens; transcript about 200 tokens a minute.
 enum TokenEstimator {
-    static let maxLongSide: CGFloat = 1280
+    /// Key frame and still size for a capture size in points, `capture.frameSize`: long side at most 1280.
+    static func frameSize(for size: CGSize) -> CGSize { fitted(size, longSide: 1280) }
 
-    /// Key frame (and video) size for a capture size in points: long side at most 1280, even dimensions for H.264.
-    static func frameSize(for size: CGSize) -> CGSize {
-        let scale = min(1, maxLongSide / max(size.width, size.height, 1))
+    /// The video's size: 1 px per point, so Make Secure can read small text in it (047), long side at most 2560.
+    static func videoSize(for size: CGSize) -> CGSize { fitted(size, longSide: 2560) }
+
+    /// `size` at 1 px per point or smaller, never enlarged, even dimensions for H.264.
+    private static func fitted(_ size: CGSize, longSide: CGFloat) -> CGSize {
+        let scale = min(1, longSide / max(size.width, size.height, 1))
         return CGSize(width: max(2, (size.width * scale / 2).rounded() * 2),
                       height: max(2, (size.height * scale / 2).rounded() * 2))
     }

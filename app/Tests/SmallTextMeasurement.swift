@@ -4,7 +4,8 @@ import Vision
 import XCTest
 @testable import Recorder
 
-/// 047, task 1: how much of what `SensitiveText` looks for does Vision still read in a frame scaled to 1280 px?
+/// 047, tasks 1 and 3: how much of what `SensitiveText` looks for does Vision still read in a frame scaled to 1280 px, and in
+/// one at 1 px per point, as the video is saved now? And how large do videos of both sizes get (sizes.md)?
 /// Opt-in, takes minutes, writes report.md, misses.txt and the frames:
 ///   TEST_RUNNER_RECORDER_OCR_OUT=/tmp/ocr scripts/rebuild.sh test -only-testing:RecorderTests/SmallTextMeasurement
 /// The frames are drawn, not recorded. Every secret in them is made up.
@@ -14,11 +15,14 @@ final class SmallTextMeasurement: XCTestCase {
 
     struct Scene: Sendable, Hashable {
         var terminal: Bool, dark: Bool, width: Int, points: Int, seed: UInt64
-        var screen: CGSize { CGSize(width: width, height: width == 1440 ? 900 : 1440) }
+        var screen: CGSize { CGSize(width: width, height: [1440: 900, 1728: 1117][width] ?? 1440) }
         var name: String { "\(terminal ? "terminal" : "editor")-\(dark ? "dark" : "light")-\(width)-\(points)pt-\(seed)" }
     }
 
-    enum Source: String, CaseIterable, Sendable { case jpeg = "JPEG", video = "H.264 + JPEG", native = "before scaling" }
+    /// `jpeg` and `video` are 1280 px wide, `point` is 1 px per point (`TokenEstimator.videoSize`), `native` 2 px per point.
+    enum Source: String, CaseIterable, Sendable {
+        case jpeg = "JPEG", video = "H.264 + JPEG", point = "1 px per point, H.264 + JPEG", native = "before scaling"
+    }
 
     /// How a frame is read: whole or in 2 × 2 tiles that overlap by a fifth of the frame, enlarged; or both together.
     enum Pass: String, CaseIterable, Sendable {
@@ -41,12 +45,19 @@ final class SmallTextMeasurement: XCTestCase {
         switch source {
         case .jpeg: [.x1, .x2, .x3]
         case .video: Pass.allCases
+        case .point: [.x1, .tiles2, .both]
         case .native: [.x1, .tiles1]
         }
     }
 
     /// A planted value and where it is, 0…1 from the top left.
-    struct Planted: Sendable { var type: SensitiveType; var rect: CGRect }
+    struct Planted: Sendable {
+        var type: SensitiveType; var rect: CGRect
+        /// Runs off the screen's right edge: not scored, and finding its visible part isn't a false positive.
+        var isCut: Bool { rect.maxX > 1 }
+    }
+
+    static let widths = [1440, 1728, 2560]
 
     struct Result: Sendable {
         var scene: Scene, source: Source, pass: Pass
@@ -59,7 +70,8 @@ final class SmallTextMeasurement: XCTestCase {
         let dir = URL(fileURLWithPath: out, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var scenes: [Scene] = []
-        for width in [1440, 2560] { for points in 11...14 { for terminal in [false, true] { for dark in [true, false] {
+        // 1728 last: the others keep the seeds they were first measured with.
+        for width in [1440, 2560, 1728] { for points in 11...14 { for terminal in [false, true] { for dark in [true, false] {
             scenes.append(Scene(terminal: terminal, dark: dark, width: width, points: points, seed: UInt64(scenes.count + 1)))
         } } } }
 
@@ -73,7 +85,11 @@ final class SmallTextMeasurement: XCTestCase {
                 if let scene = next.next() { group.addTask { try await Self.measure(scene, dir: dir) } }
             }
         }
+        let cut = Self.widths.map { width in
+            "\(scenes.filter { $0.width == width }.flatMap { Self.draw($0).planted }.filter(\.isCut).count) at \(width) pt"
+        }
         let report = try Self.report(results) + Self.times(scenes, dir: dir)
+            + "\nValues cut off at the screen's right edge, left out: \(cut.joined(separator: ", "))\n"
         try report.write(to: dir.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
         try results.sorted { "\($0.scene.name)\($0.source)\($0.pass)" < "\($1.scene.name)\($1.source)\($1.pass)" }
             .map { "## \($0.scene.name) \($0.source.rawValue) \($0.pass.rawValue)\n" + $0.misses.joined(separator: "\n") }
@@ -89,12 +105,14 @@ final class SmallTextMeasurement: XCTestCase {
         let rough = ProcessInfo.processInfo.environment["RECORDER_OCR_ROUGH"] != nil
         let small = scaled(full, to: TokenEstimator.frameSize(for: scene.screen), rough ? .low : .high)
         let jpeg = dir.appendingPathComponent("\(scene.name).jpg"), video = dir.appendingPathComponent("\(scene.name)-video.jpg")
-        let native = dir.appendingPathComponent("\(scene.name)-native.jpg")
+        let native = dir.appendingPathComponent("\(scene.name)-native.jpg"), point = dir.appendingPathComponent("\(scene.name)-point.jpg")
         try KeyFrames.writeJPEG(small, to: jpeg)
         try KeyFrames.writeJPEG(try await throughVideo(small, scene: scene, dir: dir), to: video)
+        let larger = scaled(full, to: TokenEstimator.videoSize(for: scene.screen), rough ? .low : .high)
+        try KeyFrames.writeJPEG(try await throughVideo(larger, scene: scene, dir: dir), to: point)
         try KeyFrames.writeJPEG(full, to: native)
         var results: [Result] = []
-        for (source, file) in [(Source.jpeg, jpeg), (.video, video), (.native, native)] {
+        for (source, file) in [(Source.jpeg, jpeg), (.video, video), (.point, point), (.native, native)] {
             var reads: [Pass: [Read]] = [:]
             for pass in passes(source) {
                 reads[pass] = pass == .both ? reads[.x1]! + reads[.tiles2]! : try recognize(load(file), pass)
@@ -165,7 +183,7 @@ final class SmallTextMeasurement: XCTestCase {
         let aspect = start.scene.screen.height / start.scene.screen.width
         let boxes = reads.flatMap(\.matches).map { ($0.type, $0.rect.insetBy(dx: -$0.rect.height * aspect / 2, dy: 0)) }
         func same(_ a: CGRect, _ b: CGRect) -> Bool { a.minY < b.midY && b.midY < a.maxY && a.intersects(b) }
-        for item in planted {
+        for item in planted where !item.isCut {
             result.planted[item.type, default: 0] += 1
             let steps = 200
             let covered = (0..<steps).filter { step in
@@ -191,28 +209,40 @@ final class SmallTextMeasurement: XCTestCase {
         let url = dir.appendingPathComponent("\(scene.name).mp4")
         try? FileManager.default.removeItem(at: url)
         defer { try? FileManager.default.removeItem(at: url) }
+        var blank = scene
+        blank.seed += 1000
+        let size = CGSize(width: image.width, height: image.height)
+        let before = try pixels(scaled(draw(blank).image, to: size)), after = try pixels(image)
+        try await encode(to: url, size: size, frames: 60) { $0 < 30 ? before : after }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+        return try await generator.image(at: CMTime(seconds: 1.3, preferredTimescale: 600)).image
+    }
+
+    /// H.264 with `MeetingWriter`'s settings, 30 frames a second. `picture` gives frame n, or nil when nothing changed on
+    /// screen (ScreenCaptureKit sends no frame then).
+    static func encode(to url: URL, size: CGSize, frames: Int, picture: (Int) throws -> CVPixelBuffer?) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: image.width, AVVideoHeightKey: image.height,
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
         ])
         input.expectsMediaDataInRealTime = true
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
-        var blank = scene
-        blank.seed += 1000
-        let before = try pixels(scaled(draw(blank).image, to: CGSize(width: image.width, height: image.height))), after = try pixels(image)
-        for frame in 0..<60 {
+        for frame in 0..<frames {
+            guard let buffer = try picture(frame) else { continue }
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            adaptor.append(frame < 30 ? before : after, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30))
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)) else {
+                throw writer.error ?? CocoaError(.fileWriteUnknown)
+            }
         }
         input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames), timescale: 30))
         await writer.finishWriting()
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.05, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
-        return try await generator.image(at: CMTime(seconds: 1.3, preferredTimescale: 600)).image
+        guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
 
     static func pixels(_ image: CGImage) throws -> CVPixelBuffer {
@@ -226,6 +256,48 @@ final class SmallTextMeasurement: XCTestCase {
                             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         ctx?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return buffer
+    }
+
+    // MARK: File size
+
+    /// Drawn pages through `encode`: `editing` puts the next page on screen line by line, ten changes a second; `scrolling`
+    /// moves the whole picture on every frame. No sound. SCRecordingOutput's own bit rate isn't known, so these compare sizes only.
+    func testFileSize() async throws {
+        guard let out = ProcessInfo.processInfo.environment["RECORDER_OCR_OUT"] else { throw XCTSkip("RECORDER_OCR_OUT not set") }
+        let dir = URL(fileURLWithPath: out, isDirectory: true), seconds = 30
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var text = "| Screen | content | before | MB a minute | now | MB a minute | times |\n|---|---|---|---|---|---|---|\n"
+        for width in Self.widths { for scrolling in [false, true] {
+            let scenes = (0...seconds / 5).map { Scene(terminal: $0 % 2 == 1, dark: true, width: width, points: 13, seed: UInt64(9000 + $0)) }
+            var cells: [String] = [], sizes: [Double] = []
+            for size in [TokenEstimator.frameSize(for: scenes[0].screen), TokenEstimator.videoSize(for: scenes[0].screen)] {
+                let pages = scenes.map { Self.scaled(Self.draw($0).image, to: size) }, ctx = Self.context(size)
+                let url = dir.appendingPathComponent("size-\(width)-\(Int(size.width))-\(scrolling ? "scrolling" : "editing").mp4")
+                try? FileManager.default.removeItem(at: url)
+                try await Self.encode(to: url, size: size, frames: seconds * 30) { frame in
+                    if scrolling {
+                        let y = (Double(frame * 4) * size.height / scenes[0].screen.height).truncatingRemainder(dividingBy: size.height)
+                        ctx.draw(pages[0], in: CGRect(x: 0, y: y, width: size.width, height: size.height))
+                        ctx.draw(pages[1], in: CGRect(x: 0, y: y - size.height, width: size.width, height: size.height))
+                    } else {
+                        guard frame % 3 == 0 else { return nil }
+                        let page = frame / 150, shown = size.height * Double(frame % 150) / 150
+                        ctx.draw(pages[page], in: CGRect(origin: .zero, size: size))
+                        ctx.saveGState()
+                        ctx.clip(to: CGRect(x: 0, y: size.height - shown, width: size.width, height: shown))
+                        ctx.draw(pages[page + 1], in: CGRect(origin: .zero, size: size))
+                        ctx.restoreGState()
+                    }
+                    return try Self.pixels(ctx.makeImage()!)
+                }
+                let mb = Double(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) / 1e6 * 60 / Double(seconds)
+                sizes.append(mb)
+                cells.append("\(Int(size.width)) × \(Int(size.height)) | " + String(format: "%.1f", mb))
+            }
+            text += "| \(width) pt | \(scrolling ? "scrolling" : "editing") | \(cells.joined(separator: " | ")) | \(String(format: "%.1f", sizes[1] / sizes[0])) |\n"
+        } }
+        try text.write(to: dir.appendingPathComponent("sizes.md"), atomically: true, encoding: .utf8)
+        print(text)
     }
 
     // MARK: Report
@@ -245,7 +317,7 @@ final class SmallTextMeasurement: XCTestCase {
         let head = "| Total | " + types.map(\.rawValue).joined(separator: " | ") + " | partly | false |\n|" + String(repeating: "---|", count: 11) + "\n"
         var text = ""
         let runs = Source.allCases.flatMap { source in passes(source).map { (source, $0) } }
-        for width in [1440, 2560] {
+        for width in widths {
             text += "\n### \(width) pt screen\n\n| Text · source · pass " + head
             for (source, pass) in runs {
                 let run = results.filter { $0.scene.width == width && $0.source == source && $0.pass == pass }
@@ -264,16 +336,16 @@ final class SmallTextMeasurement: XCTestCase {
     /// Median seconds for reading, upscaling, recognizing and matching one frame, with nothing else running here.
     static func times(_ scenes: [Scene], dir: URL) throws -> String {
         var text = "\n### Seconds per frame\n\n| Frame | pass | median | slowest |\n|---|---|---|---|\n"
-        for width in [1440, 2560] {
+        for width in widths {
             let some = scenes.filter { $0.width == width && $0.points != 12 && $0.dark != $0.terminal }
-            for (suffix, source) in [("-video", Source.video), ("-native", .native)] {
+            for (suffix, source) in [("-video", Source.video), ("-point", .point), ("-native", .native)] {
                 for pass in passes(source) {
                     let seconds = try some.map { scene in
                         let start = Date()
                         _ = try recognize(load(dir.appendingPathComponent(scene.name + suffix + ".jpg")), pass)
                         return Date().timeIntervalSince(start)
                     }.sorted()
-                    text += "| \(width) pt\(suffix == "-native" ? ", before scaling" : "") | \(pass.rawValue) | "
+                    text += "| \(width) pt, \(source.rawValue) | \(pass.rawValue) | "
                         + String(format: "%.2f | %.2f |\n", seconds[seconds.count / 2], seconds.last ?? 0)
                 }
             }
