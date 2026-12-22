@@ -440,7 +440,7 @@ final class SecureJobTests: XCTestCase {
     struct DiskFull: LocalizedError { var errorDescription: String? { "The disk is full." } }
 
     func testAFailureAtEachStepBeforeTheSwapLeavesTheOriginal() async throws {
-        let dir = try await recording(), queue = queue(), original = try contents(dir)
+        let dir = try await recording([Self.pages[0]]), queue = queue(), original = try contents(dir)
         var job = queue.secure(dir)
         for step in SecureWriter.Step.allCases where step != .delete {
             queue.before = { if $0 == step { throw DiskFull() } }
@@ -475,7 +475,7 @@ final class SecureJobTests: XCTestCase {
 
     /// The original goes only when the result is whole. Here it is damaged after it was written.
     func testADamagedResultNeverReplacesTheOriginal() async throws {
-        let dir = try await recording(), queue = queue(), original = try contents(dir)
+        let dir = try await recording([Page(from: 0, lines: [])]), queue = queue(), original = try contents(dir)
         let building = recordings.appendingPathComponent(".\(dir.lastPathComponent).securing", isDirectory: true)
         let short = try await media(Self.pages, Self.small, seconds: 3, tracks: 1), silent = try await media(Self.pages, Self.small, seconds: 4, tracks: 0)
         let small = try await media(Self.pages, CGSize(width: 640, height: 320), seconds: 4, tracks: 1)
