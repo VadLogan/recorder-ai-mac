@@ -143,4 +143,14 @@ final class LibraryTests: XCTestCase {
             XCTAssertTrue(ModelCatalog.supports(ModelCatalog.recommended(forLanguage: code), language: code))
         }
     }
+
+    /// 047: the app the tests run in opens its library at launch, and cleans it up. It must not be the user's.
+    @MainActor
+    func testTestsNeverOpenTheRealLibrary() {
+        let real = URL.applicationSupportDirectory.appending(path: "Recorder/recordings", directoryHint: .isDirectory)
+        XCTAssertEqual(Library.defaultRoot([:]), real)
+        XCTAssertNotNil(ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"], "what the check relies on")
+        XCTAssertTrue(Library.defaultRoot(["XCTestConfigurationFilePath": "x"]).path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        XCTAssertNotEqual(Library.defaultRoot, real)
+    }
 }

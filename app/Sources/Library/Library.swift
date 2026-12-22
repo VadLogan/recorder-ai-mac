@@ -98,9 +98,15 @@ final class Library {
     @ObservationIgnored private var timer: Timer?
 
     /// RECORDER_RECORDINGS_DIR points the app at another folder, e.g. schema/fixtures during development.
-    static var defaultRoot: URL {
-        if let dir = ProcessInfo.processInfo.environment["RECORDER_RECORDINGS_DIR"] {
+    static var defaultRoot: URL { defaultRoot(ProcessInfo.processInfo.environment) }
+
+    nonisolated static func defaultRoot(_ environment: [String: String]) -> URL {
+        if let dir = environment["RECORDER_RECORDINGS_DIR"] {
             return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        // The unit tests run inside the app, which opens and cleans up its library at launch: never the user's (047).
+        if environment["XCTestConfigurationFilePath"] != nil {
+            return FileManager.default.temporaryDirectory.appending(path: "RecorderTests/recordings", directoryHint: .isDirectory)
         }
         return URL.applicationSupportDirectory.appending(path: "Recorder/recordings", directoryHint: .isDirectory)
     }
