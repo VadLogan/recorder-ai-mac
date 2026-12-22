@@ -577,6 +577,19 @@ final class SecureJobTests: XCTestCase {
         }
     }
 
+    /// A real recording's video ended 47 ms before its sound. The writer shows the last picture up to there or not, as it happens.
+    func testTheLastPictureMayStayUntilTheSoundEnds() {
+        let old = SecureWriter.Length(file: 85.1675, tracks: [0...85.12, 0...85.1675])
+        func isGood(_ file: Double, _ tracks: ClosedRange<Double>...) -> Bool { SecureWriter.hasLength(of: old, .init(file: file, tracks: tracks)) }
+        XCTAssertTrue(isGood(85.1667, 0...85.12, 0...85.1667))
+        XCTAssertTrue(isGood(85.1667, 0...85.1667, 0...85.1667))
+        XCTAssertFalse(isGood(85.1667, 0...85.05, 0...85.1667), "the video stops early")
+        XCTAssertFalse(isGood(85.1667, 0...85.1667, 0...85.1), "the sound stops early")
+        XCTAssertFalse(isGood(85.1667, 0.1...85.12, 0...85.1667), "it starts late")
+        XCTAssertFalse(isGood(85.3, 0...85.3, 0...85.1667), "it goes on after the end")
+        XCTAssertFalse(isGood(85.1667, 0...85.12), "a track is missing")
+    }
+
     /// A picture that can't be checked is an error, never a pass.
     func testAnUnreadablePictureIsAnError() async throws {
         let queue = queue(), dir = try await recording()

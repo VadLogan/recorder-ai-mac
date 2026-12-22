@@ -151,24 +151,35 @@ enum SecureWriter {
         guard let b = try? await media(new.media) else { throw fail("the \(original.hasPicture ? "video" : "sound") can't be opened") }
         guard a.size == b.size else { throw fail("the video's size") }
         guard a.sound == b.sound else { throw fail("the sound tracks") }
-        // Every track, not the file: its length is the longest one's, so a video that stops early wouldn't show.
-        guard a.times.count == b.times.count, zip(a.times, b.times).allSatisfy({ abs($0 - $1) <= 1 / 30 + 0.001 }) else { throw fail("the length") }
+        guard hasLength(of: a.length, b.length) else { throw fail("the length") }
     }
 
-    /// `sound`: each track's channels and sample rate, in order. `times`: where the file ends and each track starts and ends.
-    private static func media(_ url: URL) async throws -> (size: CGSize?, sound: [[Double]], times: [Double]) {
+    /// How long a file is, and from when to when each track runs in it.
+    struct Length { var file: Double; var tracks: [ClosedRange<Double>] }
+
+    /// Every track, not only the file: its length is the longest one's, so a video that stops early wouldn't show.
+    /// A track may end later, up to the file's end: the writer can keep the last picture until the sound is over.
+    static func hasLength(of old: Length, _ new: Length) -> Bool {
+        let frame = 1 / 30 + 0.001
+        return old.tracks.count == new.tracks.count && abs(old.file - new.file) <= frame && zip(old.tracks, new.tracks).allSatisfy { old, new in
+            abs(old.lowerBound - new.lowerBound) <= frame && new.upperBound >= old.upperBound - frame
+        }
+    }
+
+    /// `sound`: each track's channels and sample rate, in order.
+    private static func media(_ url: URL) async throws -> (size: CGSize?, sound: [[Double]], length: Length) {
         let asset = AVURLAsset(url: url)
         let video = try await asset.loadTracks(withMediaType: .video).first, sound = try await asset.loadTracks(withMediaType: .audio)
-        var formats: [[Double]] = [], times = [try await asset.load(.duration).seconds]
+        var formats: [[Double]] = [], length = Length(file: try await asset.load(.duration).seconds, tracks: [])
         for track in [video].compactMap({ $0 }) + sound {
             let range = try await track.load(.timeRange)
-            times += [range.start.seconds, range.end.seconds]
+            length.tracks.append(range.start.seconds...max(range.start.seconds, range.end.seconds))
         }
         for track in sound {
             let format = try await track.load(.formatDescriptions).first?.audioStreamBasicDescription
             formats.append([Double(format?.mChannelsPerFrame ?? 0), format?.mSampleRate ?? 0])
         }
-        return (try await video?.load(.naturalSize), formats, times)
+        return (try await video?.load(.naturalSize), formats, length)
     }
 }
 
