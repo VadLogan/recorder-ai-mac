@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recorder: page of made-up secrets</title>
+<!-- 047: recorded by the owner with scripts/secure-check.sh. Every value is made up and cut in two here, so that no scanner
+     takes it for a real one. RealRecordingCheck reads the same list. 1 CSS pixel is 1 point at 100% zoom. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font: 13px/1.5 Menlo, monospace; background: #1e1e1e; color: #d4d4d4; }
+  body.light { background: #fff; color: #24292e; }
+  #code { padding: 28px 40px; white-space: pre; tab-size: 2; }
+  .dim { color: #6a9955; } .light .dim { color: #6a737d; }
+  .str { color: #ce9178; } .light .str { color: #032f62; }
+  .key { color: #569cd6; } .light .key { color: #d73a49; }
+  #start { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center; background: #1e1e1e; color: #fff;
+           font: 20px/1.5 -apple-system, sans-serif; }
+  #start p { margin: 0; max-width: 34em; }
+  #start b { font-size: 28px; }
+</style>
+</head>
+<body>
+<div id="code"></div>
+<div id="start" role="status"></div>
+<script type="application/json" id="scenes">[
+{"pt": 11, "look": "dark", "values": {"key": ["sk-", "proj-yzNcYAQb9gaq89YEUIa605uKBopH"], "env": ["KXzq8U", "HZoMhO1n"], "password": ["yFq9M", "7JjCak"], "email": ["anna.berg", "@example.com"], "phone": ["+44 20 ", "7946 0811"], "card": ["4000 0051", " 6879 5483"]}},
+{"pt": 11, "look": "light", "values": {"key": ["gh", "p_6migiUYKwHzgrCaPhAexbqcilVG1FmYXZFHD"], "env": ["tpN5UI", "jJLWrN2K"], "password": ["fKFvJ", "d9hAAw"], "email": ["tom.hale", "@example.com"], "phone": ["+44 20 ", "7946 0497"], "card": ["4000 0048", " 9876 5098"]}},
+{"pt": 12, "look": "dark", "values": {"key": ["AK", "IA0NFG6TZV8XGF1XDW"], "env": ["L3d7zO", "ZrqnsnD2"], "password": ["Q009t", "C7XCu3"], "email": ["mia.stone", "@example.com"], "phone": ["+44 20 ", "7946 0029"], "card": ["4000 0092", " 1817 7064"]}},
+{"pt": 12, "look": "light", "values": {"key": ["sk-", "proj-sgth7kBvFB9pGKGquJb6MR3y296M"], "env": ["5QFECM", "1fzHGuBV"], "password": ["6muz2", "ei8TFv"], "email": ["leo.park", "@example.com"], "phone": ["+44 20 ", "7946 0147"], "card": ["4000 0070", " 0678 7946"]}},
+{"pt": 13, "look": "dark", "values": {"key": ["gh", "p_pO9JxZYgvekLgp23lfjGkUkefiLz3wh9AsJO"], "env": ["ZHHBOC", "BRAUFbm9"], "password": ["udM8B", "5gCXLh"], "email": ["ida.frost", "@example.com"], "phone": ["+44 20 ", "7946 0156"], "card": ["4000 0015", " 0691 9380"]}},
+{"pt": 13, "look": "light", "values": {"key": ["AK", "IA5ORZDBZM0X7FWV2E"], "env": ["4eErek", "no7BEYms"], "password": ["ahMK0", "aqInIx"], "email": ["max.lund", "@example.com"], "phone": ["+44 20 ", "7946 0735"], "card": ["4000 0005", " 2678 7819"]}},
+{"pt": 14, "look": "dark", "values": {"key": ["sk-", "proj-btYdMn002H3Nac3JLdy5WDmf9r8R"], "env": ["IP6DqO", "0PjecLp0"], "password": ["ULie6", "bihHXi"], "email": ["eva.reed", "@example.com"], "phone": ["+44 20 ", "7946 0949"], "card": ["4000 0060", " 9658 5012"]}},
+{"pt": 14, "look": "light", "values": {"key": ["gh", "p_9CMlaBZY73FFUAvxJtZ5tz10ycNWHrjDzg14"], "env": ["vAQhn5", "9Q7lN4o6"], "password": ["sQpDS", "XHv7j8"], "email": ["sam.holt", "@example.com"], "phone": ["+44 20 ", "7946 0851"], "card": ["4000 0096", " 8799 0294"]}},
+{"pt": 13, "look": "scroll", "values": {"key": ["AK", "IAUCNS2UHJLQVRGSNC"], "env": ["W4rNPn", "mRFFeyPb"], "password": ["PX8Lj", "g4At7o"], "email": ["nora.wick", "@example.com"], "phone": ["+44 20 ", "7946 0631"], "card": ["4000 0022", " 9389 8589"]}}
+]</script>
+<script>
+const SECONDS = 7, SCROLL_SECONDS = 14;
+const scenes = JSON.parse(document.getElementById("scenes").textContent);
+const code = document.getElementById("code"), start = document.getElementById("start");
+const say = (title, text) => { start.hidden = false; start.style.display = ""; start.innerHTML = `<b>${title}</b><p>${text}</p>`; };
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const paint = s => esc(s).replace(/("[^"]*")/g, '<span class="str">$1</span>')
+  .replace(/^(\s*)(import|const|return|export|if|for)\b/, '$1<span class="key">$2</span>').replace(/(^|\s)(\/\/.*|# .*)$/, '$1<span class="dim">$2</span>');
+
+const filler = n => [
+  `import { Header, Sidebar${n} } from "./components/layout";`, `const maxTokens${n} = ${4096 + n};`,
+  `export function renderRow${n}(row, index) {`, `  const isLast = index === rows.length - ${n % 5 + 1};`,
+  `  // keep the order the server gave us`, `  if (!row.isVisible) return null;`,
+  `  return row.cells.map(cell => cell.toString().padEnd(${n % 9 + 12}));`, `}`, ``,
+  `  revision: "9f2c1e7ab04d55${60 + n % 30}", build: ${20260000 + n},`, `  padding: ${n % 8 + 4}, lineHeight: 1.${n % 7 + 2},`,
+][n % 11];
+// Left, middle and right of the screen, as an editor beside a terminal would have them.
+const lines = v => [
+  `  openai: "${v.key}",`, `SESSION_SECRET=${v.env}`, `DATABASE_URL=postgres://app:${v.password}@db.example.com:5432/main`,
+  `  author: "${v.email}",`, `  support: "${v.phone}",`, `  testCard: "${v.card}",`,
+];
+function show(scene, index) {
+  const values = Object.fromEntries(Object.entries(scene.values).map(([k, parts]) => [k, parts.join("")]));
+  document.body.className = scene.look;
+  const size = scene.pt, rows = Math.floor((innerHeight - 56) / (size * 1.5)) * (scene.look === "scroll" ? 4 : 1);
+  code.style.fontSize = size + "px";
+  code.style.transform = "";
+  const planted = lines(values), columns = Math.floor((innerWidth - 80) / (size * 0.602));
+  code.innerHTML = Array.from({ length: rows }, (_, row) => {
+    const n = planted.findIndex((_, i) => row === Math.floor((i + 0.5) * rows / planted.length));
+    if (n < 0) return paint(filler(row + index * 7));
+    const room = Math.max(0, columns - planted[n].length - 2);
+    return " ".repeat(Math.floor(room * [0, 0.45, 0.9][(n + index) % 3])) + paint(planted[n]);
+  }).join("\n");
+}
+const wait = s => new Promise(done => setTimeout(done, s * 1000));
+let isPlaying = false;
+async function play() {
+  if (isPlaying) return;
+  isPlaying = true;
+  start.style.display = "none";
+  document.body.style.cursor = "none";
+  for (const [i, scene] of scenes.entries()) {
+    show(scene, i);
+    if (scene.look !== "scroll") { await wait(SECONDS); continue; }
+    await wait(1);
+    // A page at a time in half a second, then a stop to read, as people scroll.
+    const page = innerHeight * 0.8, last = code.scrollHeight - innerHeight + 28;
+    for (let y = page; y < last + page; y += page) {
+      code.style.transition = "transform 0.5s ease-in-out";
+      code.style.transform = `translateY(${-Math.min(y, last)}px)`;
+      await wait(SCROLL_SECONDS / 5);
+    }
+    code.style.transition = "";
+  }
+  document.body.style.cursor = "";
+  document.body.className = "";
+  isPlaying = false;
+  code.textContent = "";
+  say("Done", "Stop the recording now.");
+}
+say("Page of made-up secrets", "Make this window full screen (Control-Command-F) at 100% zoom (Command-0). Start a recording of the whole screen, then press Space. It plays by itself for about 75 seconds.");
+addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); play(); } });
+</script>
+</body>
+</html>

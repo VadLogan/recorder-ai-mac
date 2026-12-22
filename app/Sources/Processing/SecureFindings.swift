@@ -151,7 +151,7 @@ struct SecureFindings: Sendable {
         return distance(a, b) <= long / 5
     }
 
-    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
+    static func distance(_ a: [Character], _ b: [Character]) -> Int {
         var row = Array(0...b.count)
         for i in 1...a.count {
             var diagonal = row[0]
