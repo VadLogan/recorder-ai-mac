@@ -77,12 +77,12 @@ final class BotSnapshotTests: XCTestCase {
     func testFrames() throws {
         let green = RecordingStatus(length: .ok, voice: [])
         let poor = RecordingStatus(length: .ok, voice: [.tooQuiet])
-        let frames: [(RecordingStatus, Double?)] = [(green, nil), (poor, nil), (green, 0), (green, 0.3), (green, 0.7), (green, 5.64), (poor, 0), (poor, 0.5), (poor, 1.5)]
+        let frames: [(RecordingStatus, Double?)] = [(green, nil), (poor, nil), (green, 0), (green, 0.3), (green, 0.7), (green, 3.76), (poor, 0), (poor, 0.5), (poor, 1.5)]
         let strip = HStack(spacing: 12) {
             ForEach(Array(frames.enumerated()), id: \.offset) { _, f in
                 Canvas { c, size in
                     c.translateBy(x: 14, y: 14)
-                    c.withCGContext { Bot.draw($0, HUDBot.pose(f.0, at: f.1), ink: CGColor(gray: 1, alpha: 1), side: 56) }
+                    c.withCGContext { Bot.drawHead($0, HUDBot.pose(f.0, at: f.1), side: 56) }
                 }
                 .frame(width: 84, height: 84)
             }

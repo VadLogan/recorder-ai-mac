@@ -39,11 +39,10 @@ private struct Welcome: View {
     let next: () -> Void
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: "record.circle")
-                .font(.system(size: 40))
-                .foregroundStyle(.white, .red)
-                .frame(width: 72, height: 72)
-                .background(.black, in: RoundedRectangle(cornerRadius: 18))
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 88, height: 88) // the icon's own margin leaves a 71 pt tile
+                .accessibilityHidden(true)
             Text("Show the bug. Say what to fix.").font(.title2.bold())
             Text("Recorder captures your screen, your voice and your clicks, then hands Claude Code a package it can work from: a timestamped transcript, key frames and click events.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 440)

@@ -3,8 +3,8 @@ import AppKit
 
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let out = here.deletingLastPathComponent().appending(path: "Assets.xcassets/AppIcon.appiconset")
-// Design 01 "Direction A at real sizes": simplified drawings below 128 px.
-func master(_ px: Int) -> String { px <= 16 ? "icon-16" : px <= 32 ? "icon-32" : px <= 64 ? "icon-64" : "icon" }
+// Brand canvas 02 "Sizes": one simplified drawing at 32 px and below.
+func master(_ px: Int) -> String { px <= 32 ? "icon-32" : "icon" }
 
 var images: [[String: String]] = []
 for pt in [16, 32, 128, 256, 512] {

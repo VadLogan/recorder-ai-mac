@@ -321,7 +321,7 @@ struct HUDContent: View {
     var movable = false
     /// 033: Point | Draw, between the counts and Stop.
     var tool = MarkTool.point
-    /// 045: the bot's ink is orange while its "Draw only draws" bubble shows.
+    /// 045: the bot's headband is orange while its "Draw only draws" bubble shows.
     var botOrange = false
     var select: (MarkTool) -> Void = { _ in }
     let stop: () -> Void
@@ -331,7 +331,7 @@ struct HUDContent: View {
         // Compact: long texts live in the tooltip (and in the menu).
         HStack(spacing: 12) {
             HUDBot(status: status, animated: animated,
-                   ink: botOrange ? NSColor(DrawOnlyBubbleView.orange).cgColor : CGColor(gray: 1, alpha: 1))
+                   tint: botOrange ? NSColor(DrawOnlyBubbleView.orange).cgColor : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(formatDuration(elapsed)).font(.title3.weight(.semibold)).monospacedDigit()
                 Text(status.short).font(.caption).opacity(0.85)
@@ -453,26 +453,26 @@ struct MarkToolPicker: View {
     }
 }
 
-/// Design 011/04 "Recording" loop (light blinks every 1.2 s with a pulse ring, slow eye blink) or, while a voice
-/// problem is active, 011/05's poor-voice loop (light flickers, head leans, eyes squint). Static with Reduce Motion.
+/// B-052, canvas "Bot states": breathes, blinks and pulses the ear light or, while a voice problem is active, squints and
+/// rocks its head under a flashing glow. The face takes the status colour. Static with Reduce Motion.
 struct HUDBot: View {
     let status: RecordingStatus
     var animated = true
     var size: CGFloat = 28
     /// Overrides the status's accessibility label (016: "Listening, mark 2").
     var label: String?
-    var ink = CGColor(gray: 1, alpha: 1)
+    var tint: CGColor?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let still = reduceMotion || !animated
-        // The pulse ring grows past the glyph's top, so the canvas overhangs the layout frame.
+        // The head leans past its box, so the canvas overhangs the layout frame.
         let overhang = size / 4
         TimelineView(.animation(paused: still)) { timeline in
             let pose = Self.pose(status, at: still ? nil : timeline.date.timeIntervalSinceReferenceDate)
             Canvas { context, _ in
                 context.translateBy(x: overhang, y: overhang)
-                context.withCGContext { Bot.draw($0, pose, ink: ink, side: size) }
+                context.withCGContext { Bot.drawHead($0, pose, tint: tint, side: size) }
             }
             .frame(width: size + 2 * overhang, height: size + 2 * overhang)
         }
@@ -485,22 +485,23 @@ struct HUDBot: View {
     /// The pose at time `t` in seconds; nil is the static pose.
     static func pose(_ status: RecordingStatus, at t: Double?) -> BotPose {
         let light = NSColor(status.color.hud).cgColor
-        guard let t else { return BotPose(eyes: status.poorVoice ? .squint : .open, light: light, lightRadius: 2.1) }
-        if status.poorVoice {
-            // flicker 2.4 s (steps), lean and squint 3.2 s (ease-in-out).
-            let f = t.truncatingRemainder(dividingBy: 2.4) / 2.4
-            let flicker: CGFloat = f < 0.12 ? 1 : f < 0.16 ? 0.25 : f < 0.22 ? 1 : f < 0.26 ? 0.35 : f < 0.64 ? 1 : f < 0.68 ? 0.3 : 1
-            let l = t.truncatingRemainder(dividingBy: 3.2) / 3.2
-            let lean = keyframes(l, [(0, 0), (0.25, 0), (0.35, 1), (0.6, 1), (1, 0)])
-            return BotPose(eyes: .squint, light: light, lightRadius: 2.1, lightOpacity: flicker,
-                           tilt: -7 * lean, eyeScale: 1.4 - 0.63 * lean)
+        let poor = status.poorVoice
+        var pose = BotPose(eyes: poor ? .squint : .open, light: light, glow: poor ? 1 : nil, smile: !poor && status.color == .green)
+        guard let t else { return pose }
+        /// 0 → 1 → 0 over `period` seconds, eased.
+        func wave(_ period: Double) -> CGFloat {
+            keyframes(t.truncatingRemainder(dividingBy: period) / period, [(0, 0), (0.5, 1), (1, 0)])
         }
-        // rec 1.2 s: on for the first half, dim for the second; ring grows and fades (ease-out).
-        let r = t.truncatingRemainder(dividingBy: 1.2) / 1.2
-        let grow = 1 - (1 - r) * (1 - r)
-        let blink = keyframes(t.truncatingRemainder(dividingBy: 6) / 6, [(0, 1), (0.9, 1), (0.94, 0.08), (1, 1)])
-        return BotPose(eyes: .open, light: light, lightRadius: 2.1, lightOpacity: r < 0.5 ? 1 : 0.18,
-                       ring: (1 + 1.6 * grow, 0.7 * (1 - grow)), eyeScale: blink)
+        if poor {
+            pose.tilt = -7 + 14 * wave(2.2)
+            pose.glow = 1 - 0.65 * wave(0.9)
+            pose.lightOpacity = t.truncatingRemainder(dividingBy: 0.6) < 0.3 ? 1 : 0.15
+        } else {
+            pose.lift = -1.2 * wave(3)
+            pose.lightOpacity = 1 - 0.85 * wave(1.2)
+            pose.eyeScale = keyframes(t.truncatingRemainder(dividingBy: 4) / 4, [(0, 1), (0.9, 1), (0.94, 0.08), (1, 1)])
+        }
+        return pose
     }
 
     /// Eased interpolation between (progress, value) stops.
