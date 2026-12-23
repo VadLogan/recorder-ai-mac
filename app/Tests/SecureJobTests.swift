@@ -659,6 +659,62 @@ final class SecureJobTests: XCTestCase {
         XCTAssertGreaterThan(spread(later, area.rect), 30, "the mark at 3.2 s")
     }
 
+    /// From Settings › Privacy to the hidden files: an own pattern, on screen and spoken, under a box of one colour everywhere.
+    func testASavedPatternAndSolidBoxAreUsedToTheEnd() async throws {
+        let suite = "SecureJobTests.\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PrivacySettings(off: [.email], patterns: [.init(pattern: "ACME-[0-9]{6}", name: "Customer ID")], cover: .solid)
+        defaults.set(settings.rawValue, forKey: Prefs.privacy)
+        let customer = "ACME-" + "204951", line = Self.plain + ["  customer: \"\(customer)\",", "", "  author: \"\(Self.email)\","]
+        let dir = try await recording([Page(from: 0, lines: line)], speech: [.init(start: 0, end: 1.2, text: "The customer is \(customer) again."),
+                                                                            .init(start: 1.5, end: 2.4, text: "Write to \(Self.email).")])
+        let queue = queue(), job = queue.secure(dir, options: .saved(defaults))
+        await wait(job, until: .review)
+        let item = try XCTUnwrap(items(job, [.custom])[.custom])
+        XCTAssertEqual(item.masked, SensitiveText.mask(customer))
+        XCTAssertFalse(item.masked.contains(customer.suffix(6)))
+        XCTAssertFalse(item.covers.isEmpty)
+        job.finish()
+        await wait(job, until: .secured(hidden: 1))
+
+        let after = try SecurePackage(dir)
+        XCTAssertEqual(after.recording?.redactions, [.init(type: "custom", count: 1)])
+        XCTAssertEqual(after.transcript.map(\.text), ["The customer is [hidden] again.", "Write to \(Self.email)."])
+        for (file, data) in try contents(dir) { XCTAssertNil(data.range(of: Data(customer.utf8)), file) }
+        // One colour: no text and no blurred trace of it. The address below it, switched off, is still there.
+        let place = Self.place(3, 13, customer.count), address = Self.place(5, 11, Self.email.count)
+        var pictures = [("video", try await frame(after.media, at: 0.5)), ("video", try await frame(after.media, at: 3.5))]
+        XCTAssertFalse(after.frames.isEmpty)
+        XCTAssertEqual(after.marks.count, 2)
+        for file in after.frames.map(\.file) + after.marks.map(\.still) { pictures.append((file, try SecureCheck.load(dir.appendingPathComponent(file), file))) }
+        for (name, image) in pictures {
+            XCTAssertLessThan(spread(image, place), 1.5, name)
+            XCTAssertGreaterThan(spread(image, address), 30, name)
+        }
+
+        let again = queue.secure(dir, options: .saved(defaults))
+        await wait(again, until: .review)
+        XCTAssertTrue(again.items.isEmpty, "Check Again finds nothing")
+        again.cancel()
+        // The settings are as they were, and nothing found is among anybody's preferences.
+        XCTAssertEqual(defaults.persistentDomain(forName: suite)?.keys.sorted(), [Prefs.privacy])
+        XCTAssertEqual(defaults.string(forKey: Prefs.privacy), settings.rawValue)
+        let saved = "\(UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier!) ?? [:])"
+        for value in [customer, item.masked] { XCTAssertFalse(saved.contains(value), "a found value in the preferences") }
+        try helper.validate(dir)
+    }
+
+    /// A pattern that never ends stops the check with its name; the recording is back as it was, and Claude can open it again.
+    func testASlowPatternFailsTheCheckAndLeavesTheOriginal() async throws {
+        let dir = try await recording(speech: [.init(start: 0, end: 1, text: String(repeating: "a", count: 60) + "!")])
+        let before = try contents(dir), queue = queue()
+        let job = queue.secure(dir, options: SecureOptions(custom: [try NSRegularExpression(pattern: "(a+)+$")]))
+        while job.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(job.state, .failed(SecureError.slowPattern("(a+)+$").localizedDescription))
+        XCTAssertFalse(job.isLocked)
+        XCTAssertEqual(try contents(dir), before)
+    }
+
     /// B-053: a size Core Image's blur came out empty for, in the video and the stills.
     func testACoverOfAnySizeHidesInTheVideoAndTheStills() async throws {
         let size = CGSize(width: 1728, height: 1084), rect = CGRect(x: 84.2 / 1728, y: 1 - 42.8 / 1084, width: 251.6 / 1728, height: 27.6 / 1084)
