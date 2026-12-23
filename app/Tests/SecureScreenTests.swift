@@ -15,7 +15,6 @@ final class SecureScreenTests: XCTestCase {
     /// The tests run in the app, with the preferences of the Recorder on this Mac: these are put back, the rest isn't touched.
     static let kept = [MainNav.openKey, MainNav.collapsedKey, "NSWindow Frame \(MainWindow.frameName)"]
     var saved: [String: Any] = [:]
-    static let assistive = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
 
     override func setUp() async throws {
         try await made.setUp()
@@ -30,7 +29,7 @@ final class SecureScreenTests: XCTestCase {
 
     override func tearDown() async throws {
         UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
-        NSApp.accessibilitySetValue(false, forAttribute: Self.assistive) // it changes how every window moves
+        assistive(false)
         for key in Self.kept { UserDefaults.standard.set(saved[key], forKey: key) }
         capture?.main?.close()
         capture = nil
@@ -217,32 +216,8 @@ final class SecureScreenTests: XCTestCase {
 
     // MARK: The page itself, through accessibility and the mouse
 
-    struct Element { let role: NSAccessibility.Role?, label: String, value: String, enabled: Bool, frame: NSRect, object: NSObject }
-
-    func elements(_ window: NSWindow) -> [Element] {
-        var out: [Element] = [], seen = Set<ObjectIdentifier>()
-        // Dynamic calls: SwiftUI's elements answer them without declaring the protocol.
-        func walk(_ any: Any) {
-            guard let o = any as? NSObject, seen.insert(ObjectIdentifier(o)).inserted else { return }
-            let e = o as AnyObject
-            if o.responds(to: #selector(NSView.accessibilityRole)) {
-                let label = [e.accessibilityLabel?(), e.accessibilityTitle?()].compactMap { $0 ?? nil }.first { !$0.isEmpty } ?? ""
-                let value: Any? = o.responds(to: Selector(("accessibilityValue"))) ? o.perform(Selector(("accessibilityValue")))?.takeUnretainedValue() : nil
-                out.append(Element(role: e.accessibilityRole?() ?? nil, label: label, value: value.map { "\($0)" } ?? "",
-                                   enabled: e.isAccessibilityEnabled?() ?? false, frame: e.accessibilityFrame?() ?? .zero, object: o))
-                for child in (e.accessibilityChildren?() ?? nil) ?? [] { walk(child) }
-            }
-            for child in (o as? NSView)?.subviews ?? [] { walk(child) }
-        }
-        walk(window.contentView!)
-        return out
-    }
-
-    func settle(_ seconds: Double = 0.4) async throws { try await Task.sleep(for: .seconds(seconds)) }
-
     func page(_ dir: URL, size: NSSize = NSSize(width: 1280, height: 900)) async throws -> NSWindow {
-        // SwiftUI makes its elements only once something like VoiceOver asks for them.
-        NSApp.accessibilitySetValue(true, forAttribute: Self.assistive)
+        assistive(true)
         let window = capture.mainWindow() // not shown, and its size isn't remembered
         window.setFrameAutosaveName("")
         nav.destination = .item(dir.lastPathComponent)
@@ -250,19 +225,6 @@ final class SecureScreenTests: XCTestCase {
         try await settle(1)
         return window
     }
-
-    func element(_ window: NSWindow, _ label: String, line: UInt = #line) throws -> Element {
-        try XCTUnwrap(elements(window).first { $0.label.hasPrefix(label) }, "no \(label.prefix(20))", line: line)
-    }
-
-    func press(_ window: NSWindow, _ label: String, line: UInt = #line) async throws {
-        let e = try element(window, label, line: line)
-        XCTAssertTrue(e.enabled, "\(label.prefix(20)) is disabled", line: line)
-        _ = (e.object as AnyObject).accessibilityPerformPress?()
-        try await settle()
-    }
-
-    func shows(_ window: NSWindow, _ text: String) -> Bool { elements(window).contains { $0.label.contains(text) || $0.value.contains(text) } }
 
     func testNothingCanBeChangedOrHandedOverOnThePageWhileItIsSecured() async throws {
         let dir = try await made.recording()

@@ -36,7 +36,7 @@ struct PageCard<Content: View>: View {
     }
 }
 
-private struct Note: View {
+struct Note: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
@@ -114,7 +114,7 @@ struct AgentPage: View {
     }
 }
 
-/// Settings: Appearance, recording length, transcription, storage.
+/// Settings: Appearance, privacy (047), recording length, transcription, storage.
 struct SettingsPage: View {
     let library: Library
     let installer: ModelInstaller
@@ -131,6 +131,7 @@ struct SettingsPage: View {
                 .frame(maxWidth: 360, alignment: .leading)
                 Note("System follows the Mac’s Light or Dark appearance and switches with it.")
             }
+            PrivacyCard()
             PageCard(title: "Recording length") {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     GridRow { Text("Up to 5 min"); Text("No warning").foregroundStyle(Palette.tertiary) }
