@@ -713,6 +713,11 @@ final class SecureJobTests: XCTestCase {
         XCTAssertEqual(job.state, .failed(SecureError.slowPattern("(a+)+$").localizedDescription))
         XCTAssertFalse(job.isLocked)
         XCTAssertEqual(try contents(dir), before)
+        // On screen it is the pattern's fault too, not the picture's.
+        do {
+            _ = try await SecureCheck.run(SecurePackage(dir), SecureOptions(), read: { _, _ in throw SecureError.slowPattern("(a+)+$") }) { _ in }
+            XCTFail("no error")
+        } catch { XCTAssertEqual(error as? SecureError, .slowPattern("(a+)+$")) }
     }
 
     /// B-053: a size Core Image's blur came out empty for, in the video and the stills.
