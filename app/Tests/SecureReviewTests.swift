@@ -120,7 +120,7 @@ final class SecureReviewTests: XCTestCase {
         XCTAssertEqual(SecureReview.meta(often, said: [], duration: 48), "\(often.masked) · 0:00–0:02, 0:10–0:12 and 3 more")
         var visible = key
         visible.isTicked = false
-        XCTAssertEqual(SecureReview.meta(visible, said: [], duration: 48), "Claude will see this")
+        XCTAssertEqual(SecureReview.meta(visible, said: [], duration: 48), "\(key.masked) · Claude will see this", "still says which one (B-056)")
     }
 
     func testEveryTypeIsInOneGroupWithALabel() {

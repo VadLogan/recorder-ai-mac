@@ -480,7 +480,8 @@ final class SecureScreenTests: XCTestCase {
         XCTAssertFalse(shows(window, "Claude will see this"))
         try await press(window, "Hide \(label), \(item.masked)")
         XCTAssertEqual(job.items.first { $0.id == item.id }?.isTicked, false)
-        XCTAssertTrue(shows(window, "Claude will see this"))
+        // Shown and read out with its masked value, once.
+        XCTAssertTrue(elements(window).contains { $0.role == .button && $0.label == "\(label), \(item.masked) · Claude will see this" })
         XCTAssertTrue(shows(window, "\(job.items.count - 1) of \(job.items.count) hidden"))
         XCTAssertTrue(shows(window, "Blur \(job.items.count - 1) and Finish"))
         nav.detail?.player.seek(0)

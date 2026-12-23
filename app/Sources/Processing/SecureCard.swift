@@ -177,7 +177,7 @@ struct SecureCard: View {
             }
             .buttonStyle(.plain)
             .help("Show it in the video")
-            .accessibilityLabel("\(label), \(item.isTicked ? "" : "\(item.masked), ")\(meta)")
+            .accessibilityLabel("\(label), \(meta)")
             .accessibilityHint("Moves the player there")
         }
     }

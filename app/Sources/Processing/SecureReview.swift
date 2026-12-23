@@ -81,7 +81,7 @@ enum SecureReview {
 
     /// "sk-p••••3cW · 0:09–0:22, said 0:14", or what leaving it means. `said`: when phrases with it begin.
     static func meta(_ item: SecureItem, said: [Double], duration: Double) -> String {
-        guard item.isTicked else { return "Claude will see this" }
+        guard item.isTicked else { return "\(item.masked) · Claude will see this" }
         var ranges: [(start: Double, end: Double)] = []
         for c in item.covers.sorted(by: { $0.start < $1.start }) {
             if let last = ranges.last, c.start <= last.end { ranges[ranges.count - 1].end = max(last.end, c.end) } else { ranges.append((c.start, c.end)) }
