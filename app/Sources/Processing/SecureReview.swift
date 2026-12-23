@@ -25,6 +25,9 @@ struct PictureSpace {
 /// 047: what the card, the review and the sidebar row say. Masked values only.
 @MainActor
 enum SecureReview {
+    /// Solid box doesn't blur, and Audio only, which has no pictures to count, has nothing to: then it says "hide".
+    static func isBlur(_ job: SecureJob) -> Bool { job.options.cover == .blur && job.total > 0 }
+
     // MARK: Progress
 
     /// The sidebar row, in place of the length and size.
@@ -34,7 +37,7 @@ enum SecureReview {
         case .checking: job.total == 0 ? "Checking" : "Checking \(job.done) of \(job.total)"
         case .checkingTexts: "Checking transcript"
         case .review: "Review needed"
-        case .blurring: job.total == 0 ? "Hiding" : "Blurring \(job.done) of \(job.total)"
+        case .blurring: job.total == 0 ? "Hiding" : "\(isBlur(job) ? "Blurring" : "Hiding") \(job.done) of \(job.total)"
         case .failed: "Stopped"
         case .secured, .cancelled: ""
         }

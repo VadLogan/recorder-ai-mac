@@ -23,9 +23,9 @@ final class SecureScreenTests: XCTestCase {
         override([:])
     }
 
-    /// Read before the saved preferences, and never saved.
+    /// Read before the saved preferences, and never saved. Settings › Privacy at its defaults, whatever this Mac has.
     func override(_ more: [String: Any]) {
-        UserDefaults.standard.setVolatileDomain([Prefs.afterFramesOpen: true, Prefs.afterTranscriptOpen: true].merging(more) { $1 }, forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain([Prefs.afterFramesOpen: true, Prefs.afterTranscriptOpen: true, Prefs.privacy: PrivacySettings().rawValue].merging(more) { $1 }, forName: UserDefaults.argumentDomain)
     }
 
     override func tearDown() async throws {
@@ -329,6 +329,79 @@ final class SecureScreenTests: XCTestCase {
         XCTAssertGreaterThan(told.count, 2)
         XCTAssertEqual(SecureReview.status(job), "Review needed")
         next.cancel()
+        job.cancel()
+    }
+
+    // MARK: Settings › Privacy
+
+    func testTheButtonsUseTheSettingsAsTheyAreWhenPressed() async throws {
+        let dir = try await made.recording()
+        open()
+        func set(_ settings: PrivacySettings) { override([Prefs.privacy: settings.rawValue]) }
+        set(PrivacySettings(off: [.email, .phone]))
+        let window = try await page(dir)
+        set(PrivacySettings(off: [.phone])) // changed while the page is open
+        try await press(window, "Make Secure")
+        let job = try XCTUnwrap(queue.job(dir.lastPathComponent))
+        set(PrivacySettings(off: [.key, .env, .email], cover: .solid)) // too late for this one
+        await made.wait(job, until: .review)
+        XCTAssertEqual(Set(job.items.map(\.type)), [.key, .env, .email])
+        queue.before = { _ in throw SecureJobTests.DiskFull() }
+        job.finish()
+        while job.isRunning { try await settle(0.02) }
+        queue.before = { _ in }
+        try await settle()
+        try await press(window, "Try Again")
+        await made.wait(job, until: .review)
+        XCTAssertEqual(Set(job.items.map(\.type)), [.key, .env, .email], "Try Again keeps what it began with")
+        XCTAssertEqual(job.options.cover, .blur)
+        for item in job.items { job.tick(item.id, false) }
+        job.finish()
+        try await settle(1)
+        try await press(window, "Check Again")
+        let again = try XCTUnwrap(queue.job(dir.lastPathComponent))
+        XCTAssertFalse(again === job)
+        await made.wait(again, until: .review)
+        XCTAssertEqual(again.items.map(\.type), [.phone])
+        XCTAssertEqual(again.options.cover, .solid)
+        again.cancel()
+    }
+
+    /// With Solid box nothing is blurred, so nothing says so.
+    func testSolidBoxIsNeverCalledABlur() async throws {
+        let dir = try await made.recording()
+        open()
+        override([Prefs.privacy: PrivacySettings(cover: .solid).rawValue])
+        let window = try await page(dir), gate = DispatchSemaphore(value: 0)
+        queue.before = { step in if step == .check { _ = gate.wait(timeout: .now() + 20) } }
+        try await press(window, "Make Secure")
+        let job = try XCTUnwrap(queue.job(dir.lastPathComponent))
+        await made.wait(job, until: .review)
+        try await settle()
+        XCTAssertTrue(shows(window, "Ticked items are hidden for good, in the video too."))
+        XCTAssertTrue(shows(window, "Draw Blur Area"), "the one name that stays")
+        XCTAssertFalse(elements(window).contains { ($0.label + $0.value).localizedCaseInsensitiveContains("blur") && $0.label != "Draw Blur Area" })
+        try await press(window, "Hide \(job.items.count) and Finish")
+        while job.state == .blurring, job.done == 0 { try await settle(0.02) }
+        try await settle()
+        XCTAssertEqual(job.state, .blurring)
+        XCTAssertTrue(shows(window, "Hiding for good"))
+        XCTAssertTrue(shows(window, "Hiding \(job.done) of \(job.total)"), "the sidebar row")
+        XCTAssertFalse(elements(window).contains { ($0.label + $0.value).localizedCaseInsensitiveContains("blur") })
+        gate.signal()
+        while job.isRunning { try await settle(0.02) }
+    }
+
+    /// Audio only has nothing to blur either.
+    func testAudioOnlyIsNeverCalledABlur() async throws {
+        let dir = try await made.meeting(shared: false, me: SecureJobTests.speech, others: [])
+        open()
+        let window = try await page(dir), job = queue.secure(dir)
+        await made.wait(job, until: .review)
+        try await settle()
+        XCTAssertTrue(shows(window, "Hide \(job.items.count) and Finish"))
+        XCTAssertTrue(shows(window, "Ticked items are removed for good, from the sound too."))
+        XCTAssertFalse(elements(window).contains { ($0.label + $0.value).localizedCaseInsensitiveContains("blur") })
         job.cancel()
     }
 

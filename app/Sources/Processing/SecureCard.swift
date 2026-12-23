@@ -71,12 +71,12 @@ struct SecureCard: View {
             text(hidden == 0 ? (checked.isEmpty ? "" : "\(checked). ")
                 + (left ? "You left everything visible." : "Nothing is hidden in this \(job.isMeeting ? "meeting" : "recording").")
                 : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
-            Button("Check Again") { queue.secure(job.folder) }.buttonStyle(DarkButton(fill: true))
+            Button("Check Again") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true))
         } else {
             SecureHeader(title: "Sensitive data", note: "Not checked")
             text("Check \(job.isAudioOnly ? "" : "every frame and ")the transcript for keys, passwords and personal data before you hand it over.")
             smallText
-            Button("Make Secure") { queue.secure(job.folder) }.buttonStyle(DarkButton(fill: true))
+            Button("Make Secure") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true))
         }
     }
 
@@ -98,7 +98,7 @@ struct SecureCard: View {
         VStack(alignment: .leading, spacing: 4) {
             SecureHeader(title: "Sensitive data", note: all == 0 ? "Nothing found" : "\(n) of \(all) hidden")
             text((job.isAudioOnly ? "The transcript is checked." : "\(run.total) frames and the transcript checked.")
-                + (all == 0 ? "" : job.isAudioOnly ? " Ticked items are removed for good, from the sound too." : " Ticked items are blurred for good, in the video too."))
+                + (all == 0 ? "" : job.isAudioOnly ? " Ticked items are removed for good, from the sound too." : " Ticked items are \(SecureReview.isBlur(run) ? "blurred" : "hidden") for good, in the video too."))
             smallText
         }
         if all > 0 {
@@ -122,7 +122,7 @@ struct SecureCard: View {
                 .keyboardShortcut(drawing ? .cancelAction : nil)
                 .help(drawing ? "Drag over the video, or press Esc" : "Hide a part of the picture that the check missed")
             }
-            Button(n == 0 ? "Finish, Hide Nothing" : "Blur \(n) and Finish") { finish(run) }
+            Button(n == 0 ? "Finish, Hide Nothing" : "\(SecureReview.isBlur(run) ? "Blur" : "Hide") \(n) and Finish") { finish(run) }
                 .buttonStyle(CreamButton())
                 // Not the default button: it can't be undone, so Return needs the focus on it.
                 .onKeyPress(.return) { finish(run); return .handled }
@@ -204,7 +204,7 @@ private struct SecureProgress: View {
     let isAudioOnly: Bool
 
     var body: some View {
-        let title = job.state == .blurring ? (isAudioOnly ? "Hiding for good" : "Blurring for good") : "Checking for sensitive data"
+        let title = job.state == .blurring ? (SecureReview.isBlur(job) ? "Blurring for good" : "Hiding for good") : "Checking for sensitive data"
         if job.state == .waiting {
             SecureHeader(title: "Sensitive data", note: "")
             Text("Waiting for the other check to finish").font(.system(size: 13)).foregroundStyle(Palette.secondary)
