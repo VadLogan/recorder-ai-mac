@@ -28,6 +28,7 @@ if [ "$1" = try ]; then
   cp -Rp "$RECORDING" "$TRY/recordings/"
   open -n --env RECORDER_RECORDINGS_DIR="$TRY/recordings" "$APP"
   echo "Recorder is open with a copy of one recording of made-up secrets. Open it and press Make Secure."
+  echo "What it looks for is in Settings > Privacy. This Recorder shares its settings with yours: what you change there stays changed."
   echo "Your own recordings aren't shown and aren't touched. Quit this Recorder when you're done; run this again for a fresh copy."
   exit 0
 fi
