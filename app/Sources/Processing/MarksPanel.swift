@@ -272,6 +272,7 @@ struct PromptRow: View {
                 Text(prompt).font(.system(size: 14, design: .monospaced))
                     .foregroundStyle(enabled ? Palette.cream : Palette.tertiary)
                     .textSelection(.enabled)
+                    .allowsHitTesting(enabled) // not to be selected and copied either
             }
             Spacer()
             Button {

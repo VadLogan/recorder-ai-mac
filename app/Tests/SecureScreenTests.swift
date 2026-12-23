@@ -12,8 +12,24 @@ final class SecureScreenTests: XCTestCase {
     var nav: MainNav { capture.nav }
     var queue: SecureQueue { capture.secure }
 
-    override func setUp() async throws { try await made.setUp() }
+    /// The tests run in the app, with the preferences of the Recorder on this Mac: these are put back, the rest isn't touched.
+    static let kept = [MainNav.openKey, MainNav.collapsedKey, "NSWindow Frame \(MainWindow.frameName)"]
+    var saved: [String: Any] = [:]
+
+    override func setUp() async throws {
+        try await made.setUp()
+        for key in Self.kept { saved[key] = UserDefaults.standard.object(forKey: key) }
+        override([:])
+    }
+
+    /// Read before the saved preferences, and never saved.
+    func override(_ more: [String: Any]) {
+        UserDefaults.standard.setVolatileDomain([Prefs.afterFramesOpen: true, Prefs.afterTranscriptOpen: true].merging(more) { $1 }, forName: UserDefaults.argumentDomain)
+    }
+
     override func tearDown() async throws {
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        for key in Self.kept { UserDefaults.standard.set(saved[key], forKey: key) }
         capture?.main?.close()
         capture = nil
         try await made.tearDown()
@@ -195,5 +211,238 @@ final class SecureScreenTests: XCTestCase {
         while job.isRunning { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(nav.detail?.job === live)
         XCTAssertFalse(nav.detail!.job.transcript!.contains { $0.text.contains(SecureJobTests.password) })
+    }
+
+    // MARK: The page itself, through accessibility and the mouse
+
+    struct Element { let role: NSAccessibility.Role?, label: String, value: String, enabled: Bool, frame: NSRect, object: NSObject }
+
+    func elements(_ window: NSWindow) -> [Element] {
+        var out: [Element] = [], seen = Set<ObjectIdentifier>()
+        // Dynamic calls: SwiftUI's elements answer them without declaring the protocol.
+        func walk(_ any: Any) {
+            guard let o = any as? NSObject, seen.insert(ObjectIdentifier(o)).inserted else { return }
+            let e = o as AnyObject
+            if o.responds(to: #selector(NSView.accessibilityRole)) {
+                let label = [e.accessibilityLabel?(), e.accessibilityTitle?()].compactMap { $0 ?? nil }.first { !$0.isEmpty } ?? ""
+                let value: Any? = o.responds(to: Selector(("accessibilityValue"))) ? o.perform(Selector(("accessibilityValue")))?.takeUnretainedValue() : nil
+                out.append(Element(role: e.accessibilityRole?() ?? nil, label: label, value: value.map { "\($0)" } ?? "",
+                                   enabled: e.isAccessibilityEnabled?() ?? false, frame: e.accessibilityFrame?() ?? .zero, object: o))
+                for child in (e.accessibilityChildren?() ?? nil) ?? [] { walk(child) }
+            }
+            for child in (o as? NSView)?.subviews ?? [] { walk(child) }
+        }
+        walk(window.contentView!)
+        return out
+    }
+
+    func settle(_ seconds: Double = 0.4) async throws { try await Task.sleep(for: .seconds(seconds)) }
+
+    func page(_ dir: URL, size: NSSize = NSSize(width: 1280, height: 900)) async throws -> NSWindow {
+        // SwiftUI makes its elements only once something like VoiceOver asks for them.
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let window = capture.mainWindow() // not shown, and its size isn't remembered
+        window.setFrameAutosaveName("")
+        nav.destination = .item(dir.lastPathComponent)
+        window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+        try await settle(1)
+        return window
+    }
+
+    func element(_ window: NSWindow, _ label: String, line: UInt = #line) throws -> Element {
+        try XCTUnwrap(elements(window).first { $0.label.hasPrefix(label) }, "no \(label.prefix(20))", line: line)
+    }
+
+    func press(_ window: NSWindow, _ label: String, line: UInt = #line) async throws {
+        let e = try element(window, label, line: line)
+        XCTAssertTrue(e.enabled, "\(label.prefix(20)) is disabled", line: line)
+        _ = (e.object as AnyObject).accessibilityPerformPress?()
+        try await settle()
+    }
+
+    func shows(_ window: NSWindow, _ text: String) -> Bool { elements(window).contains { $0.label.contains(text) || $0.value.contains(text) } }
+
+    func testNothingCanBeChangedOrHandedOverOnThePageWhileItIsSecured() async throws {
+        let dir = try await made.recording()
+        open()
+        let window = try await page(dir)
+        let locked = ["Title", "Delete", "Copy /recorder:last 1", "Copy /recorder:last", "What to fix, mark 1", "Mark 1 as done",
+                      "Mark 1 · ", "Mark 2, To do", "Copy Prompt for What’s Left", "Copy Prompt for All Marks"]
+        func check(_ enabled: Bool, _ when: String) throws {
+            let all = elements(window)
+            for label in locked {
+                let found = all.filter { $0.label.hasPrefix(label) && $0.role != .staticText }
+                XCTAssertFalse(found.isEmpty, "no \(label) \(when)")
+                XCTAssertTrue(found.allSatisfy { $0.enabled == enabled }, "\(label) \(when)")
+            }
+            XCTAssertTrue(try element(window, "Play recording").enabled, "watching is fine")
+        }
+        try check(true, "before")
+        let gate = DispatchSemaphore(value: 0) // holds the blurring, which runs off the main thread
+        queue.before = { step in if step == .video { _ = gate.wait(timeout: .now() + 20) } }
+        try await press(window, "Make Secure")
+        let job = try XCTUnwrap(queue.job(dir.lastPathComponent))
+        await made.wait(job, until: .review)
+        try await settle()
+        try check(false, "in the review")
+        XCTAssertTrue(shows(window, "Paused: Claude can’t open this recording until you finish or cancel."))
+        XCTAssertTrue(shows(window, "Review needed"), "the sidebar row")
+        XCTAssertFalse(elements(window).contains { $0.label.contains(SecureJobTests.password) && $0.role == .button && $0.label.hasPrefix("0:") }, "read out")
+        try await press(window, "Blur ")
+        XCTAssertEqual(job.state, .blurring)
+        try check(false, "while blurring")
+        XCTAssertTrue(shows(window, "Blurring for good"))
+        XCTAssertTrue(shows(window, "Blurring \(job.done) of \(job.total)"), "the sidebar row")
+        XCTAssertFalse(elements(window).contains { $0.label.hasPrefix("Key frame at") && $0.label.hasSuffix(" found") }, "no results any more")
+        gate.signal()
+        while job.isRunning { try await settle(0.02) }
+        try await settle(1)
+        guard case .secured(let hidden) = job.state else { return XCTFail("\(job.state)") }
+        XCTAssertTrue(shows(window, "Secured · \(hidden) hidden"))
+        try check(true, "after")
+        XCTAssertFalse(shows(window, SecureJobTests.password))
+    }
+
+    func testProgressIsToldInTheSameWordsEverywhere() async throws {
+        let dir = try await made.recording(), other = try await made.recording()
+        open()
+        let window = try await page(other)
+        let job = queue.secure(dir), next = queue.secure(other)
+        var told = Set<String>()
+        try await settle(0.1)
+        if next.state == .waiting {
+            XCTAssertTrue(shows(window, "Waiting for the other check to finish"))
+            XCTAssertEqual(SecureReview.status(next), "Waiting")
+        }
+        while [.waiting, .checking, .checkingTexts].contains(job.state) {
+            told.insert(SecureReview.status(job))
+            if job.state == .checking, job.total > 0 {
+                XCTAssertEqual(SecureReview.status(job), "Checking \(job.done) of \(job.total)")
+                XCTAssertEqual(SecureReview.line(job), "Frame \(job.done) of \(job.total)")
+                XCTAssertEqual(SecureReview.fraction(job), Double(job.done) / Double(job.total), accuracy: 0.0001)
+                XCTAssertEqual(SecureReview.found(job), job.found == 0 ? "Nothing found so far" : "\(job.found) found so far")
+            }
+            try await settle(0.01)
+        }
+        XCTAssertGreaterThan(told.count, 2)
+        XCTAssertEqual(SecureReview.status(job), "Review needed")
+        next.cancel()
+        job.cancel()
+    }
+
+    // MARK: Drawing
+
+    func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) } }
+
+    /// The picture as AVKit itself draws it, in window points from the bottom left.
+    func picture(_ window: NSWindow) throws -> NSRect {
+        let view = try XCTUnwrap(views(AVPlayerView.self, in: window.contentView!).first)
+        return view.convert(view.videoBounds, to: nil)
+    }
+
+    func drag(_ window: NSWindow, from a: NSPoint, to b: NSPoint) async throws {
+        let target = try XCTUnwrap(window.contentView?.superview?.hitTest(a)) // as the window finds it
+        func send(_ type: NSEvent.EventType, _ p: NSPoint) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: target.mouseDown(with: event)
+            case .leftMouseDragged: target.mouseDragged(with: event)
+            default: target.mouseUp(with: event)
+            }
+        }
+        try send(.leftMouseDown, a)
+        try await settle(0.05)
+        try send(.leftMouseDragged, NSPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
+        try await settle(0.05)
+        try send(.leftMouseDragged, b)
+        try await settle(0.05)
+        try send(.leftMouseUp, b)
+        try await settle(0.2)
+    }
+
+    func testAnAreaLandsWhereItWasDrawnAtAnyWindowSize() async throws {
+        let dir = try await made.recording()
+        open()
+        let window = try await page(dir)
+        let job = queue.secure(dir)
+        await made.wait(job, until: .review)
+        nav.detail?.player.seek(1)
+        for size in [NSSize(width: 1280, height: 900), NSSize(width: 1000, height: 640), NSSize(width: 1500, height: 960)] {
+            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+            try await settle(1)
+            let picture = try picture(window), count = job.areas.count
+            XCTAssertEqual(picture.width / picture.height, 2, accuracy: 0.02)
+            func at(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: picture.minX + x * picture.width, y: picture.maxY - y * picture.height) }
+            try await press(window, "Draw Blur Area")
+            XCTAssertTrue(shows(window, "Cancel Drawing"))
+            // From the bottom right to the top left, across the middle, where the Play button was.
+            try await drag(window, from: at(0.7, 0.8), to: at(0.3, 0.2))
+            XCTAssertEqual(job.areas.count, count + 1, "\(size)")
+            let area = try XCTUnwrap(job.areas.last)
+            for (a, b) in [(area.rect.minX, 0.3), (area.rect.minY, 0.2), (area.rect.maxX, 0.7), (area.rect.maxY, 0.8)] {
+                XCTAssertEqual(a, b, accuracy: 0.005, "\(size)")
+            }
+            XCTAssertEqual(area.start, 1, accuracy: 0.05)
+            XCTAssertTrue(shows(window, "Draw Blur Area"), "drawing is over")
+        }
+        XCTAssertTrue(shows(window, "Drawn by you"))
+        let count = job.areas.count
+        try await press(window, "Delete Area 1")
+        XCTAssertEqual(job.areas.count, count - 1)
+
+        // Without the button, a drag draws nothing. Neither do a click and a drag beside the picture.
+        let picture = try picture(window)
+        try await drag(window, from: NSPoint(x: picture.minX + 20, y: picture.minY + 20), to: NSPoint(x: picture.minX + 90, y: picture.minY + 90))
+        XCTAssertEqual(job.areas.count, count - 1)
+        try await press(window, "Draw Blur Area")
+        try await drag(window, from: NSPoint(x: picture.midX, y: picture.midY), to: NSPoint(x: picture.midX + 1, y: picture.midY))
+        XCTAssertEqual(job.areas.count, count - 1, "a click")
+        // Esc ends drawing, and only that.
+        XCTAssertTrue(shows(window, "Cancel Drawing"))
+        let esc = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                 context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        XCTAssertTrue(window.performKeyEquivalent(with: esc))
+        try await settle()
+        XCTAssertTrue(shows(window, "Draw Blur Area"))
+        XCTAssertEqual(job.state, .review)
+        job.cancel()
+    }
+
+    // MARK: The list
+
+    func testTheReviewListTicksSeeksAndDoesntFinishOnReturn() async throws {
+        let dir = try await made.recording()
+        open()
+        let window = try await page(dir)
+        let job = queue.secure(dir)
+        await made.wait(job, until: .review)
+        try await settle()
+        let item = try XCTUnwrap(job.items.first { $0.type == .password || $0.type == .env }), label = SecureReview.label(item.type)
+        XCTAssertTrue(shows(window, "\(job.selected) of \(job.items.count) hidden"))
+        XCTAssertFalse(shows(window, "Claude will see this"))
+        try await press(window, "Hide \(label), \(item.masked)")
+        XCTAssertEqual(job.items.first { $0.id == item.id }?.isTicked, false)
+        XCTAssertTrue(shows(window, "Claude will see this"))
+        XCTAssertTrue(shows(window, "\(job.items.count - 1) of \(job.items.count) hidden"))
+        XCTAssertTrue(shows(window, "Blur \(job.items.count - 1) and Finish"))
+        nav.detail?.player.seek(0)
+        try await press(window, "\(label), \(item.masked)")
+        XCTAssertEqual(try XCTUnwrap(nav.detail?.player.time), item.times[0], accuracy: 0.1)
+        XCTAssertGreaterThan(item.times[0], 0, "it moved")
+
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                   context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
+        try await settle()
+        XCTAssertEqual(job.state, .review, "Return isn't Finish")
+
+        for item in job.items { job.tick(item.id, false) }
+        try await settle()
+        XCTAssertTrue(shows(window, "Finish, Hide Nothing"))
+        XCTAssertTrue(elements(window).contains { $0.label.hasPrefix("Key frame at") && $0.label.hasSuffix(" found") }, "results on the strip")
+        try await press(window, "Cancel")
+        XCTAssertEqual(job.state, .cancelled)
+        XCTAssertTrue(shows(window, "Make Secure"))
     }
 }

@@ -159,9 +159,8 @@ struct SecureCard: View {
     private func row(_ run: SecureJob, _ item: SecureItem) -> some View {
         let label = SecureReview.label(item.type), meta = SecureReview.meta(item, said: texts?.said[item.id] ?? [], duration: job.durationSec)
         return HStack(alignment: .top, spacing: 10) {
-            Toggle("Hide \(label)", isOn: Binding(get: { item.isTicked }, set: { run.tick(item.id, $0) }))
+            Toggle("Hide \(label), \(item.masked)", isOn: Binding(get: { item.isTicked }, set: { run.tick(item.id, $0) }))
                 .toggleStyle(.checkbox).labelsHidden().tint(Palette.yellow)
-                .accessibilityLabel("Hide \(label), \(item.masked)")
             Button { if let t = item.times.first { player.seek(t) } } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label).font(.system(size: 13)).foregroundStyle(Palette.cream)
@@ -324,33 +323,56 @@ struct SecureOverlay: View {
                 Color.clear
                 ForEach(Array(SecureReview.boxes(job.items, job.areas, at: player.time).enumerated()), id: \.offset) { _, unit in box(space.view(unit)) }
                 if let drag, let unit = space.unit(drag) { box(space.view(unit)) }
+                if drawing {
+                    DragArea { drag = $0 } done: { rect in
+                        drag = nil
+                        // A click isn't an area.
+                        guard let unit = space.unit(rect), space.view(unit).width >= 4, space.view(unit).height >= 4 else { return }
+                        job.add(SecureReview.area(unit, at: player.time, frames: frames))
+                        drawing = false
+                    }
+                }
             }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                if drag == nil { player.pause() }
-                drag = Self.rect(value)
-            }.onEnded { value in
-                defer { drag = nil }
-                // A click isn't an area.
-                guard drawing, let unit = space.unit(Self.rect(value)), space.view(unit).width >= 4, space.view(unit).height >= 4 else { return }
-                job.add(SecureReview.area(unit, at: player.time, frames: frames))
-                drawing = false
-            })
-            .pointerStyle(.rectSelection)
-            .allowsHitTesting(drawing)
         }
+        .allowsHitTesting(drawing)
         .onChange(of: drawing) { drag = nil }
         .accessibilityHidden(true)
-    }
-
-    private static func rect(_ value: DragGesture.Value) -> CGRect {
-        CGRect(x: value.startLocation.x, y: value.startLocation.y, width: value.location.x - value.startLocation.x,
-               height: value.location.y - value.startLocation.y).standardized
     }
 
     private func box(_ rect: CGRect) -> some View {
         Rectangle().strokeBorder(Self.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             .frame(width: rect.width, height: rect.height).offset(x: rect.minX, y: rect.minY)
+    }
+}
+
+/// A crosshair, and the rectangle dragged under it, in this view's points from its top left. AppKit's own events: they come
+/// for the whole drag, outside the view too, and a test can send them.
+private struct DragArea: NSViewRepresentable {
+    let changed: (CGRect) -> Void
+    let done: (CGRect) -> Void
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) { (view.changed, view.done) = (changed, done) }
+
+    final class DragView: NSView {
+        var changed: (CGRect) -> Void = { _ in }, done: (CGRect) -> Void = { _ in }
+        private var start: CGPoint?
+
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+
+        private func rect(_ event: NSEvent) -> CGRect? {
+            let p = convert(event.locationInWindow, from: nil)
+            return start.map { CGRect(x: $0.x, y: $0.y, width: p.x - $0.x, height: p.y - $0.y).standardized }
+        }
+
+        override func mouseDown(with event: NSEvent) { start = convert(event.locationInWindow, from: nil) }
+        override func mouseDragged(with event: NSEvent) { rect(event).map(changed) }
+        override func mouseUp(with event: NSEvent) {
+            rect(event).map(done)
+            start = nil
+        }
     }
 }
 
