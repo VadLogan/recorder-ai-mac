@@ -661,7 +661,7 @@ final class SecureJobTests: XCTestCase {
 
     /// From Settings › Privacy to the hidden files: an own pattern, on screen and spoken, under a box of one colour everywhere.
     func testASavedPatternAndSolidBoxAreUsedToTheEnd() async throws {
-        let suite = "SecureJobTests.\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+        let suite = root.appendingPathComponent("preferences").path, defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = PrivacySettings(off: [.email], patterns: [.init(pattern: "ACME-[0-9]{6}", name: "Customer ID")], cover: .solid)
         defaults.set(settings.rawValue, forKey: Prefs.privacy)

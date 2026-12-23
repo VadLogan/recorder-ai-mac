@@ -5,11 +5,15 @@ import XCTest
 /// the preferences of the Recorder on this Mac.
 @MainActor
 final class PrivacySettingsTests: XCTestCase {
-    let suite = "PrivacySettingsTests.\(UUID().uuidString)"
+    /// A path, so that its file isn't left in ~/Library/Preferences.
+    let suite = FileManager.default.temporaryDirectory.appendingPathComponent("PrivacySettingsTests.\(UUID().uuidString)").path
     var defaults: UserDefaults!
 
     override func setUp() async throws { defaults = UserDefaults(suiteName: suite) }
-    override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(atPath: suite + ".plist")
+    }
 
     func store(_ settings: PrivacySettings) { defaults.set(settings.rawValue, forKey: Prefs.privacy) }
     /// Another instance, as after a relaunch.

@@ -5,7 +5,8 @@ import XCTest
 /// 047: Settings › Privacy as it is used, over preferences of its own.
 @MainActor
 final class PrivacyCardTests: XCTestCase {
-    let suite = "PrivacyCardTests.\(UUID().uuidString)"
+    /// A path, so that its file isn't left in ~/Library/Preferences.
+    let suite = FileManager.default.temporaryDirectory.appendingPathComponent("PrivacyCardTests.\(UUID().uuidString)").path
     var defaults: UserDefaults!
     var window: NSWindow!
 
@@ -19,6 +20,7 @@ final class PrivacyCardTests: XCTestCase {
         assistive(false)
         window?.close()
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(atPath: suite + ".plist")
     }
 
     /// A new page, as after a relaunch.
