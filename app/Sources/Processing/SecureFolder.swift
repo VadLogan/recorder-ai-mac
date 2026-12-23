@@ -7,6 +7,8 @@ enum SecureError: LocalizedError, Equatable {
     case locked
     /// A picture that can't be read is an error: skipping it would pass it as checked.
     case unreadable(String)
+    /// One of the user's own patterns didn't come to an end on some text.
+    case slowPattern(String)
     /// The finished result doesn't match the original.
     case damagedResult(String)
     /// After the swap: the hidden version is in place, but the original is still on the disk.
@@ -18,6 +20,8 @@ enum SecureError: LocalizedError, Equatable {
         case .busy: "Another copy of Recorder is checking this recording."
         case .locked: "It can't be changed until Make Secure is finished or canceled."
         case .unreadable(let file): "\(file) can't be read, so it can't be checked."
+        case .slowPattern(let pattern):
+            "Your pattern \(pattern) takes too long to check. Cancel, change it in Settings › Privacy, then press Make Secure again."
         case .damagedResult(let what): "The new version didn't come out right (\(what)). The original is unchanged."
         case .originalLeft(let reason):
             "Everything was hidden, but the original version couldn't be deleted and is still on this Mac. \(reason)"

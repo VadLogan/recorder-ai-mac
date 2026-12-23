@@ -98,12 +98,12 @@ enum ScreenReader {
                 : try KeyFrames.scaled(image, to: .init(width: image.width * upscale, height: image.height * upscale))
             try VNImageRequestHandler(cgImage: input).perform([request])
             func flipped(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height) }
-            return (request.results ?? []).compactMap { line in
+            return try (request.results ?? []).compactMap { line in
                 guard let best = line.topCandidates(1).first else { return nil }
                 let read = best.string, text = plain(read)
                 // Character by character: the two strings' indices differ.
                 func index(_ i: String.Index) -> String.Index { read.index(read.startIndex, offsetBy: text.distance(from: text.startIndex, to: i)) }
-                let matches = SensitiveText.find(in: text, types: options.types, custom: options.custom).map { match in
+                let matches = try SensitiveText.find(in: text, options).map { match in
                     // Without a box of its own, the whole line is hidden rather than nothing.
                     let range = index(match.range.lowerBound)..<index(match.range.upperBound)
                     let box = (try? best.boundingBox(for: range))?.boundingBox ?? line.boundingBox

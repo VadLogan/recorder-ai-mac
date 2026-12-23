@@ -29,16 +29,41 @@ struct SensitiveMatch: Equatable, Sendable {
 
 /// Pure detectors, the same for text read off the screen and for the transcript. Never log what they return.
 enum SensitiveText {
-    /// Matches in text order, never overlapping. `area` has no detector.
-    static func find(in text: String, types: Set<SensitiveType> = Set(SensitiveType.allCases),
-                     custom: [NSRegularExpression] = []) -> [SensitiveMatch] {
+    /// What `options` ask for. Throws `slowPattern` when one of the user's patterns doesn't come to an end on `text`.
+    static func find(in text: String, _ options: SecureOptions) throws -> [SensitiveMatch] {
+        let own = options.types.contains(.custom) ? try options.custom.flatMap { try ranges(of: $0, in: text) } : []
+        return find(in: text, types: options.types, own: own)
+    }
+
+    /// A pattern can take twice as long for every character more (`(a+)+$`), and on a very long text the engine gives up and
+    /// reports no match. Both would let a value through, or never end, so both are errors.
+    /// ponytail: a limit per text, not per check. A pattern that stays just below it on every line makes a check take hours,
+    /// but Cancel works; add up the time per pattern if that happens to somebody.
+    private static func ranges(of pattern: NSRegularExpression, in text: String) throws -> [NSRange] {
+        // This thread's own time: a busy Mac doesn't make a good pattern slow. An ordinary line takes a millionth of a second.
+        func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+        let limit = now() + 100_000_000
+        var found: [NSRange] = [], isWhole = true, isCancelled = false
+        pattern.enumerateMatches(in: text, options: [.reportProgress, .reportCompletion], range: NSRange(text.startIndex..., in: text)) { match, flags, stop in
+            if let match, match.range.length > 0 { found.append(match.range) }
+            if Task.isCancelled { isCancelled = true }
+            if flags.contains(.internalError) || now() > limit { isWhole = false }
+            if isCancelled || !isWhole { stop.pointee = true }
+        }
+        if isCancelled { throw CancellationError() }
+        guard isWhole else { throw SecureError.slowPattern(pattern.pattern) }
+        return found
+    }
+
+    /// Matches in text order, never overlapping. `own`: where the user's patterns match. `area` has no detector.
+    static func find(in text: String, types: Set<SensitiveType> = Set(SensitiveType.allCases), own: [NSRange] = []) -> [SensitiveMatch] {
         let source = text as NSString
         // What an earlier run hid isn't found again.
         let hidden = placeholders.ranges(in: source)
         var claimed = IndexSet()
         var found: [(type: SensitiveType, range: NSRange)] = []
         for type in SensitiveType.allCases where types.contains(type) {
-            for match in matches(type, in: source, custom: custom) where !hidden.contains(where: { NSIntersectionRange($0, match).length > 0 }) {
+            for match in type == .custom ? own : matches(type, in: source) where !hidden.contains(where: { NSIntersectionRange($0, match).length > 0 }) {
                 guard let range = Range(match) else { continue }
                 var free = IndexSet(integersIn: range)
                 free.subtract(claimed)
@@ -73,12 +98,14 @@ enum SensitiveText {
 
     // MARK: Rules
 
-    private static func matches(_ type: SensitiveType, in text: NSString, custom: [NSRegularExpression]) -> [NSRange] {
+    private static func matches(_ type: SensitiveType, in text: NSString) -> [NSRange] {
         switch type {
         case .key: keyPattern.ranges(in: text) + randomStrings(in: text)
         case .env: assignedSecrets(in: text)
         case .password: urlPassword.ranges(in: text, group: 1)
-        case .email: email.ranges(in: text)
+        case .email:
+            // `user:password@host.com` isn't an address, also when passwords in URLs aren't looked for.
+            email.ranges(in: text).filter { range in !urlPassword.ranges(in: text, group: 1).contains { NSIntersectionRange($0, range).length > 0 } }
         case .phone:
             // The last groups of a card number can look like a phone, which would leave the card's start readable.
             phone.ranges(in: text).filter { range in
@@ -86,8 +113,7 @@ enum SensitiveText {
                     && !cards(in: text).contains { NSIntersectionRange($0, range).length > 0 }
             }
         case .card: cards(in: text)
-        case .custom: custom.flatMap { $0.ranges(in: text) }.filter { $0.length > 0 }
-        case .area: []
+        case .custom, .area: []
         }
     }
 

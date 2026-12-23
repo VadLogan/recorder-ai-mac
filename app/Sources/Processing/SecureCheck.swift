@@ -67,7 +67,7 @@ enum SecureCheck {
         await progress(.texts)
         try Task.checkCancellation()
         for (text, t) in package.texts {
-            for match in SensitiveText.find(in: text, types: options.types, custom: options.custom) {
+            for match in try SensitiveText.find(in: text, options) {
                 result.findings.add(match.type, Secret(value: String(text[match.range])), textAt: t)
             }
         }
@@ -130,7 +130,7 @@ enum SecureCheck {
 
     /// Vision's own error doesn't say which picture.
     private static func reading<T>(_ name: String, _ body: () throws -> T) throws -> T {
-        do { return try body() } catch { throw SecureError.unreadable(name) }
+        do { return try body() } catch let error where error is CancellationError || error is SecureError { throw error } catch { throw SecureError.unreadable(name) }
     }
 
     /// A whole picture: one that breaks off decodes to grey without an error.
@@ -309,7 +309,9 @@ struct SecureTexts {
 
     /// In text order, never overlapping. `item` nil: found by a rule but not in the list, so nobody chose to leave it visible.
     func hits(in text: String) -> [Hit] {
-        var hits = SensitiveText.find(in: text, types: options.types, custom: options.custom).map { match in
+        // The check has read this text already. Should a pattern be too slow only now, all of the text is hidden.
+        let matches = (try? SensitiveText.find(in: text, options)) ?? [SensitiveMatch(type: .custom, range: text.startIndex..<text.endIndex)]
+        var hits = matches.map { match in
             // The type may have changed when readings were joined.
             let value = String(text[match.range])
             let item = ([match.type] + SensitiveType.allCases).lazy.compactMap { ids[Key(type: $0, value: SecureFindings.canonical(value, $0))] }.first

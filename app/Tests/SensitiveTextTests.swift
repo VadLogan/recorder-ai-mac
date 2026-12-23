@@ -10,7 +10,7 @@ final class SensitiveTextTests: XCTestCase {
     /// What was found, as (type, matched text).
     private func found(_ text: String, types: Set<SensitiveType> = Set(SensitiveType.allCases), custom: [String] = []) -> [String] {
         let patterns = custom.map { try! NSRegularExpression(pattern: $0) }
-        return SensitiveText.find(in: text, types: types, custom: patterns).map { "\($0.type.rawValue) \(text[$0.range])" }
+        return try! SensitiveText.find(in: text, SecureOptions(types: types, custom: patterns)).map { "\($0.type.rawValue) \(text[$0.range])" }
     }
 
     private func assertClean(_ texts: [String], line: UInt = #line) {
