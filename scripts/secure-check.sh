@@ -2,6 +2,7 @@
 # 047: tries Make Secure on a real recording of a page of made-up secrets (secure-check.html).
 #   scripts/secure-check.sh            opens this build with a library of its own, waits for your recording, then checks it
 #   scripts/secure-check.sh <folder>   checks a copy of that recording, which stays as it is
+#   scripts/secure-check.sh try        opens this build with a fresh copy of the recording made here, to try Make Secure by hand
 # Your recordings folder is never opened. Quit Recorder yourself first: two at once would share the hotkeys.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,10 +13,29 @@ mkdir -p "$LIBRARY"
 
 ready() { ls -t "$LIBRARY"/*/manifest.json 2>/dev/null | while read -r m; do grep -q '"status" *: *"ready"' "$m" && dirname "$m" && break; done || true; }
 
+not_running() { if pgrep -x Recorder >/dev/null; then echo "Recorder is running. Quit it from its menu, then run this again."; exit 1; fi; }
+
+if [ "$1" = try ]; then
+  not_running
+  RECORDING=$(ready)
+  [ -n "$RECORDING" ] || { echo "No recording in $LIBRARY yet: run scripts/secure-check.sh first."; exit 1; }
+  "$ROOT/scripts/rebuild.sh" build
+  not_running # it may have been opened during the build
+  # Finish deletes the original, so every run starts with a new copy in a library of its own.
+  TRY="$ROOT/build/secure-try"
+  rm -rf "$TRY"
+  mkdir -p "$TRY/recordings"
+  cp -Rp "$RECORDING" "$TRY/recordings/"
+  open -n --env RECORDER_RECORDINGS_DIR="$TRY/recordings" "$APP"
+  echo "Recorder is open with a copy of one recording of made-up secrets. Open it and press Make Secure."
+  echo "Your own recordings aren't shown and aren't touched. Quit this Recorder when you're done; run this again for a fresh copy."
+  exit 0
+fi
+
 if [ $# -gt 0 ]; then
   RECORDING=$(cd "$1" && pwd)
 else
-  if pgrep -x Recorder >/dev/null; then echo "Recorder is running. Quit it from its menu, then run this again."; exit 1; fi
+  not_running
   echo "Building..."
   "$ROOT/scripts/rebuild.sh" build
   BEFORE=$(ready)
