@@ -122,8 +122,11 @@ enum SecureCheck {
             let result = unit.file.map { (name: $0, count: findings.count(in: $0)) }
             await progress(.picture(n: n, total: units.count, t: unit.t, found: findings.count, file: result))
         }
-        return Result(findings: findings, isSmall: package.rect.map { size.width < 0.8 * $0.width } ?? false, total: units.count)
+        return Result(findings: findings, isSmall: isSmall(size, package.rect), total: units.count)
     }
+
+    /// Fewer than 0.8 px per point, as before 047: small text may be missed.
+    static func isSmall(_ video: CGSize, _ rect: Manifest.Capture.Rect?) -> Bool { rect.map { video.width < 0.8 * $0.width } ?? false }
 
     /// Vision's own error doesn't say which picture.
     private static func reading<T>(_ name: String, _ body: () throws -> T) throws -> T {

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 /// Design 013/01, and 046/01–03: the main window's detail of a recording or meeting, live while it processes and the same
@@ -8,17 +9,19 @@ struct AfterRecordingView: View {
     let player: PlayerModel
     let library: Library
     let agent: AgentMonitor
+    let secure: SecureQueue
     let recordNext: () -> Void
     /// Moves the item to the Trash (046: through the main window, which selects the next item and offers Undo).
     let delete: () -> Void
     @State private var isFullScreen: Bool
 
-    init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, startsFullScreen: Bool = false,
+    init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, secure: SecureQueue, startsFullScreen: Bool = false,
          recordNext: @escaping () -> Void, delete: @escaping () -> Void) {
         self.job = job
         self.player = player
         self.library = library
         self.agent = agent
+        self.secure = secure
         self.recordNext = recordNext
         self.delete = delete
         _isFullScreen = State(initialValue: startsFullScreen)
@@ -38,6 +41,18 @@ struct AfterRecordingView: View {
     /// Nil follows the job: open while processing, collapsed to "Ready for Claude" once ready.
     @State private var stepsOpen: Bool?
 
+    /// 047: this item's Make Secure run.
+    private var run: SecureJob? { secure.job(job.folder.lastPathComponent) }
+    /// From Make Secure until Finish or Cancel nothing else changes the package, and it can't be handed over.
+    private var isLocked: Bool { run?.isLocked == true }
+    private var isReviewing: Bool { run?.state == .review }
+    @State private var drawing = false
+    /// Made when a review begins.
+    @State private var reviewTexts: SecureReview.Texts?
+    /// The video's pixels, once read.
+    @State private var videoSize: CGSize?
+    @State private var viewport: CGFloat = 0
+
     private var duration: Double { job.durationSec }
     private var noun: String { job.isMeeting ? "meeting" : "recording" }
 
@@ -53,6 +68,7 @@ struct AfterRecordingView: View {
                     }
                     .padding(24)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
                 .background(Palette.window)
             }
         }
@@ -77,6 +93,14 @@ struct AfterRecordingView: View {
             guard marks == nil, let rect = job.manifest?.capture.rect else { return }
             marks = MarksModel(dir: url, size: CGSize(width: rect.width, height: rect.height))
         }
+        .onChange(of: run?.state, initial: true) { _, state in
+            drawing = false
+            reviewTexts = state == .review ? run.map { SecureReview.Texts($0.items, $0.options, job.transcript ?? []) } : nil
+        }
+        .task(id: job.url) {
+            guard job.isReady, !job.isAudioOnly else { return }
+            videoSize = try? await AVURLAsset(url: job.media).loadTracks(withMediaType: .video).first?.load(.naturalSize)
+        }
         .confirmationDialog("Move this \(noun) to the Trash?", isPresented: $confirmDelete) {
             Button("Move to Trash", role: .destructive, action: delete)
         } message: {
@@ -96,8 +120,11 @@ struct AfterRecordingView: View {
                     .background(Palette.well, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
             } else {
-                VideoBox(player: player, duration: duration, clicks: job.clicks, marks: marks?.marks.map(\.t) ?? [], aspect: job.aspect) {
+                VideoBox(player: player, duration: duration, clicks: job.clicks, marks: marks?.marks.map(\.t) ?? [], aspect: job.aspect, isDrawing: drawing) {
                     overlay
+                    if isReviewing, let run, let videoSize {
+                        SecureOverlay(job: run, player: player, video: videoSize, frames: job.frames ?? [], drawing: $drawing)
+                    }
                 }
                 if job.isReady, !job.isMeeting {
                     HStack(spacing: 16) {
@@ -109,7 +136,7 @@ struct AfterRecordingView: View {
                 }
             }
             keyFrames
-            if let marks { MarksSection(model: marks, player: player) }
+            if let marks { MarksSection(model: marks, player: player, isLocked: isLocked) }
             transcript
         }
     }
@@ -147,6 +174,7 @@ struct AfterRecordingView: View {
                 .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
                 .onSubmit(rename)
+                .disabled(isLocked).opacity(isLocked ? 0.6 : 1)
                 .accessibilityLabel("Title")
         } else {
             Text(Self.heading(job)).font(.system(size: 22, weight: .bold)).fixedSize()
@@ -172,7 +200,7 @@ struct AfterRecordingView: View {
                 .buttonStyle(DarkButton())
             Button("Delete") { confirmDelete = true }
                 .buttonStyle(DarkButton(destructive: true))
-                .disabled(!job.isFinished)
+                .disabled(!job.isFinished || isLocked)
         }
         .fixedSize()
     }
@@ -239,7 +267,7 @@ struct AfterRecordingView: View {
                         .frame(maxWidth: .infinity, minHeight: 75)
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.controlBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 } else if let frames = job.frames {
-                    FrameStrip(frames: frames, folder: job.folder, player: player)
+                    FrameStrip(frames: frames, folder: job.folder, player: player, secure: run)
                 }
             }
         }
@@ -257,7 +285,7 @@ struct AfterRecordingView: View {
                         } else {
                             VStack(alignment: .leading, spacing: 4) {
                                 TranscriptList(segments: segments, player: player, timeColor: Palette.yellow, highlight: Palette.yellow,
-                                               name: { job.meeting?.speakerName($0) ?? Speaker.name($0) })
+                                               name: { job.meeting?.speakerName($0) ?? Speaker.name($0) }, lines: chips(segments))
                                     .font(.system(size: 14)).foregroundStyle(Palette.text)
                             }
                             .padding(.horizontal, -6)
@@ -273,6 +301,18 @@ struct AfterRecordingView: View {
         .padding(16)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
+    }
+
+    /// 047: segments with a chip for what is hidden, or will be once the review is finished.
+    private func chips(_ segments: [TranscriptSegment]) -> [Int: (shown: AttributedString, spoken: String)] {
+        var out: [Int: (shown: AttributedString, spoken: String)] = [:]
+        if let run, let reviewTexts {
+            let visible = Set(run.items.filter { !$0.isTicked }.map(\.id))
+            for (n, s) in segments.enumerated() { out[n] = reviewTexts.line(n, s.text, visible: visible) }
+        } else if secure.redactions(job.folder)?.isEmpty == false {
+            for (n, s) in segments.enumerated() { out[n] = SecureReview.Texts.secured(s.text).map { ($0, s.text) } }
+        }
+        return out
     }
 
     /// The hand-off (007's rule): `/recorder:meeting <id>` for a meeting, `/recorder:last` for the latest recording,
@@ -294,13 +334,21 @@ struct AfterRecordingView: View {
     private var right: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !job.isReady { steps }
-            HandOffCard(job: job, mark: marks?.selectedItem?.n, latestID: library.ready.first?.id)
+            if job.isReady {
+                SecureCard(job: job, player: player, queue: secure, texts: reviewTexts,
+                           isSmall: videoSize.map { SecureCheck.isSmall($0, job.manifest?.capture.rect ?? job.meeting?.capture.rect) } ?? false,
+                           viewport: viewport, drawing: $drawing)
+            }
+            // A locked recording isn't in the library, but may be the latest again when it is done.
+            HandOffCard(job: job, mark: marks?.selectedItem?.n, isPaused: isLocked,
+                        latestID: (isLocked ? secure.recordings.first { $0.manifest.status == .ready } : library.ready.first)?.id)
             if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
                 SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
                     do { try job.renameSpeaker(id, to: name); library.refresh() } catch { self.error = error.localizedDescription }
                 })
+                .disabled(isLocked)
             }
-            if let marks { MarksCard(model: marks, id: job.id) }
+            if let marks { MarksCard(model: marks, id: job.id, isLocked: isLocked) }
             if job.isReady { steps }
         }
     }
@@ -343,6 +391,8 @@ struct AfterRecordingView: View {
 struct MarksCard: View {
     let model: MarksModel
     let id: String?
+    /// 047: being secured, so nothing is ticked or handed over.
+    var isLocked = false
     @State var open = true
 
     var body: some View {
@@ -380,6 +430,7 @@ struct MarksCard: View {
                     }
                 }
                 .toggleStyle(.checkbox)
+                .disabled(isLocked)
             }
             VStack(spacing: 6) {
                 Button("Copy Prompt for What’s Left") { copy(Recording.prompt(id, marks: left)) }
@@ -387,6 +438,7 @@ struct MarksCard: View {
                 Button("Copy Prompt for All Marks") { copy(Recording.prompt(id, marks: [])) }
             }
             .buttonStyle(DarkButton(fill: true))
+            .disabled(isLocked)
             .padding(.top, 4)
     }
 
@@ -444,6 +496,8 @@ struct VideoBox<Overlay: View>: View {
     let clicks: [Click]
     var marks: [Double] = []
     let aspect: CGFloat?
+    /// 047: Draw Blur Area is on, so nothing lies over the picture.
+    var isDrawing = false
     /// Drawn over the picture, in its frame (046: 007's click rings and cursor).
     @ViewBuilder var overlay: () -> Overlay
 
@@ -461,7 +515,7 @@ struct VideoBox<Overlay: View>: View {
                 .overlay { overlay() }
                 .aspectRatio(aspect ?? 16 / 10, contentMode: .fit)
                 .padding(.bottom, 48)
-            if !player.isPlaying {
+            if !player.isPlaying, !isDrawing {
                 Button { player.toggle() } label: {
                     Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(Palette.titleBar)
                         .frame(width: 64, height: 64)
@@ -601,9 +655,12 @@ struct FrameStrip: View {
     var showsClickNumber = true
     /// The time under each frame; `.secondary` on a light window (039's Recordings window).
     var textColor: Color = Palette.secondary
+    /// 047: the check that is running or being reviewed; its results show on the frames.
+    var secure: SecureJob?
 
     var body: some View {
         let clickNumbers = Self.clickNumbers(frames)
+        let results = secure.map { [.checking, .checkingTexts, .review].contains($0.state) ? $0.results : [:] } ?? [:]
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(Array(frames.enumerated()), id: \.offset) { i, f in
@@ -614,13 +671,14 @@ struct FrameStrip: View {
                                 .frame(width: size.width, height: size.height)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.line))
+                                .overlay(alignment: .topTrailing) { results[f.file].map(FrameResult.init) }
                             Text(showsClickNumber ? label : formatDuration(f.t))
                                 .font(.system(size: 11, design: .monospaced)).foregroundStyle(textColor)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Key frame at \(label)")
+                    .accessibilityLabel("Key frame at \(label)" + (results[f.file].map { ", \($0) found" } ?? ""))
                     .accessibilityHint("Plays the recording from here")
                 }
             }
@@ -845,33 +903,37 @@ private struct IndeterminateBar: View {
 private struct HandOffCard: View {
     let job: ProcessingJob
     var mark: Int?
+    /// 047: being secured, so Claude can't open it.
+    var isPaused = false
     /// The latest ready recording's id.
     var latestID: String?
 
     /// The recording's id when it isn't the latest.
     private var id: String? { job.id == latestID ? nil : job.id }
+    private var isReady: Bool { job.isReady && !isPaused }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(job.isMeeting ? "Triage it in Claude Code" : "Hand it to Claude Code").font(.system(size: 15, weight: .semibold))
-            Text(job.isReady ? (job.isMeeting ? "The agent splits the meeting into bugs, features and goals, with an owner for each."
+            Text(isPaused ? "Paused: Claude can’t open this \(job.isMeeting ? "meeting" : "recording") until you finish or cancel."
+                 : job.isReady ? (job.isMeeting ? "The agent splits the meeting into bugs, features and goals, with an owner for each."
                                               : "Ready. Run this in Claude Code and the agent will watch the recording and do what you showed.")
                  : job.error != nil ? "Processing failed, so there is nothing to hand over. Delete it and record again."
                  : "Available when the package is ready.")
                 .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if job.isMeeting {
-                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: job.isReady)
+                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: isReady)
             } else if let mark {
-                PromptRow(title: "Selected mark only", prompt: Recording.prompt(id, marks: [mark]), enabled: job.isReady)
-                PromptRow(title: "All marks", prompt: Recording.prompt(id, marks: []), enabled: job.isReady)
+                PromptRow(title: "Selected mark only", prompt: Recording.prompt(id, marks: [mark]), enabled: isReady)
+                PromptRow(title: "All marks", prompt: Recording.prompt(id, marks: []), enabled: isReady)
             } else {
-                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: job.isReady)
+                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: isReady)
             }
         }
         .padding(18)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(job.isReady ? Palette.green : Palette.line))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isReady ? Palette.green : Palette.line))
     }
 }
 

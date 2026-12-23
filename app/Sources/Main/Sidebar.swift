@@ -391,6 +391,8 @@ struct SidebarRow: View {
 
     @ViewBuilder private var meta: some View {
         switch item.state {
+        case _ where item.secure != nil:
+            Text(SecureReview.status(item.secure!)).monospacedDigit().foregroundStyle(Palette.yellow)
         case let .processing(step):
             Text(step).foregroundStyle(Palette.yellow)
         case .failed:
@@ -413,7 +415,7 @@ struct SidebarItemIcon: View {
 
     var body: some View {
         Group {
-            if item.isProcessing {
+            if !item.canDelete { // processing or being secured
                 Circle().strokeBorder(Palette.yellow, lineWidth: 2).frame(width: 10, height: 10)
             } else if item.state == .failed {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.redText)

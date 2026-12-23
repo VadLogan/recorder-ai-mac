@@ -57,7 +57,7 @@ struct MainView: View {
         switch nav.destination {
         case .item:
             if let detail = nav.detail {
-                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent,
+                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent, secure: capture.secure,
                                    recordNext: { capture.start(kind: detail.job.isMeeting ? .meeting : .video) },
                                    delete: { trash(detail.id, items: items) })
                     .id(detail.token)

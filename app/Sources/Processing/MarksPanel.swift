@@ -150,6 +150,8 @@ final class MarksModel {
 struct MarksSection: View {
     let model: MarksModel
     let player: PlayerModel
+    /// 047: being secured, so neither What to fix nor done can change.
+    var isLocked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -229,6 +231,7 @@ struct MarksSection: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isLocked).opacity(isLocked ? 0.4 : 1)
                 .accessibilityLabel(done ? "Mark \(item.n) done. Mark as to do" : "Mark \(item.n) as done")
             }
             Text("What to fix").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.secondary)
@@ -239,6 +242,7 @@ struct MarksSection: View {
                 .padding(8)
                 .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
+                .disabled(isLocked).opacity(isLocked ? 0.6 : 1)
                 .accessibilityLabel("What to fix, mark \(item.n)")
             if let error = model.error { Text(error).font(.system(size: 12)).foregroundStyle(Palette.redText) }
             Group {

@@ -87,6 +87,14 @@ final class PlayerModel {
         isPlaying = player.rate != 0
     }
 
+    /// Stops on the picture that shows; `time` is that picture's.
+    func pause() {
+        guard player.rate != 0 else { return }
+        player.pause()
+        isPlaying = false
+        time = player.currentTime().seconds
+    }
+
     func seek(_ t: Double) {
         player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         time = t
@@ -152,9 +160,11 @@ struct TranscriptList: View {
     var highlight: Color = .accentColor
     /// A meeting's speaker names (044: renamed speakers).
     var name: (String) -> String = Speaker.name
+    /// 047: how some segments, by index, look and are read out instead of their text.
+    var lines: [Int: (shown: AttributedString, spoken: String)] = [:]
 
     var body: some View {
-        ForEach(Array(segments.enumerated()), id: \.offset) { _, s in
+        ForEach(Array(segments.enumerated()), id: \.offset) { n, s in
             let current = player.time >= s.start && player.time < s.end
             Button { player.seek(s.start) } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -164,13 +174,13 @@ struct TranscriptList: View {
                         Text(name(speaker)).fontWeight(.semibold).foregroundStyle(Speaker.color(speaker))
                             .lineLimit(1).frame(minWidth: 48, maxWidth: 120, alignment: .leading)
                     }
-                    Text(s.text).multilineTextAlignment(.leading)
+                    (lines[n].map { Text($0.shown) } ?? Text(s.text)).multilineTextAlignment(.leading)
                 }
                 .padding(.vertical, 2).padding(.horizontal, 6)
                 .background(current ? highlight.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 4))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(formatDuration(s.start)), \(s.speaker.map { name($0) + ": " } ?? "")\(s.text)")
+            .accessibilityLabel("\(formatDuration(s.start)), \(s.speaker.map { name($0) + ": " } ?? "")\(lines[n]?.spoken ?? s.text)")
             .accessibilityHint("Plays the recording from here")
         }
     }
