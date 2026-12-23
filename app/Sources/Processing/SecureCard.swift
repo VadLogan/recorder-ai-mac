@@ -66,7 +66,11 @@ struct SecureCard: View {
             let checked = run?.state != .cancelled && run.map { $0.total > 0 } == true ? "\(run!.total) frames checked" : ""
             // Beside the longer title there is no room for the count.
             SecureHeader(title: hidden == 0 ? "Checked · nothing hidden" : "Secured · \(hidden) hidden", note: hidden == 0 ? "" : checked)
-            text(hidden == 0 ? (checked.isEmpty ? "" : "\(checked). ") + "You left everything visible." : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
+            // `found` is what the review listed; the manifest alone doesn't tell whether there was anything to leave (B-055).
+            let left = run?.state == .secured(hidden: 0) && run!.found > 0
+            text(hidden == 0 ? (checked.isEmpty ? "" : "\(checked). ")
+                + (left ? "You left everything visible." : "Nothing is hidden in this \(job.isMeeting ? "meeting" : "recording").")
+                : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
             Button("Check Again") { queue.secure(job.folder) }.buttonStyle(DarkButton(fill: true))
         } else {
             SecureHeader(title: "Sensitive data", note: "Not checked")

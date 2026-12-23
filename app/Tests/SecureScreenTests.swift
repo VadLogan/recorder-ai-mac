@@ -411,6 +411,61 @@ final class SecureScreenTests: XCTestCase {
         job.cancel()
     }
 
+    // MARK: Nothing hidden
+
+    func finish(_ job: SecureJob) async throws {
+        for item in job.items { job.tick(item.id, false) }
+        job.finish()
+        while job.isRunning { try await settle(0.02) }
+        try await settle(1)
+    }
+
+    /// B-055: only what was found can have been left visible.
+    func testTheCardSaysLeftVisibleOnlyWhenSomethingWasFound() async throws {
+        let left = "You left everything visible.", none = "Nothing is hidden in this recording."
+        let dir = try await made.recording()
+        let quiet = try await made.meeting(shared: false, me: [TranscriptSegment(start: 0, end: 1, text: "Hello there.")], others: [])
+        var manifest = try MeetingManifest.load(from: quiet)
+        manifest.redactions = nil // the fixture's
+        try PackageWriter.writeJSON(manifest, quiet, "manifest")
+        open()
+
+        // Found, and all of it left.
+        var window = try await page(dir)
+        var job = queue.secure(dir)
+        await made.wait(job, until: .review)
+        XCTAssertFalse(job.items.isEmpty)
+        try await finish(job)
+        XCTAssertTrue(shows(window, "\(job.total) frames checked. \(left)"))
+        XCTAssertFalse(shows(window, none))
+
+        // A new check that found the same but was canceled left nothing.
+        job = queue.secure(dir)
+        await made.wait(job, until: .review)
+        job.cancel()
+        try await settle()
+        XCTAssertTrue(shows(window, none))
+        XCTAssertFalse(shows(window, left))
+
+        // Nothing found.
+        window = try await page(quiet)
+        job = queue.secure(quiet)
+        await made.wait(job, until: .review)
+        XCTAssertTrue(job.items.isEmpty)
+        try await finish(job)
+        XCTAssertTrue(shows(window, "Checked · nothing hidden"))
+        XCTAssertTrue(shows(window, "Nothing is hidden in this meeting."))
+        XCTAssertFalse(shows(window, left))
+
+        // Opened later: the manifest doesn't say whether anything was found.
+        window.close()
+        open()
+        window = try await page(dir)
+        XCTAssertTrue(shows(window, none))
+        XCTAssertFalse(shows(window, left))
+        XCTAssertFalse(shows(window, "frames checked"))
+    }
+
     // MARK: The list
 
     func testTheReviewListTicksSeeksAndDoesntFinishOnReturn() async throws {

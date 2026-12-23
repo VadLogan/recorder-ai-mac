@@ -105,7 +105,9 @@ final class SecureSnapshotTests: XCTestCase {
         await made.wait(job, until: .review)
         XCTAssertTrue(job.items.isEmpty)
         try card(dir, "14-nothing-found")
-        job.cancel()
+        job.finish()
+        while job.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        try card(dir, "15-nothing-found-finished")
     }
 
     func testTheWindowInReview() async throws {
