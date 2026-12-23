@@ -15,6 +15,7 @@ final class SecureScreenTests: XCTestCase {
     /// The tests run in the app, with the preferences of the Recorder on this Mac: these are put back, the rest isn't touched.
     static let kept = [MainNav.openKey, MainNav.collapsedKey, "NSWindow Frame \(MainWindow.frameName)"]
     var saved: [String: Any] = [:]
+    static let assistive = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
 
     override func setUp() async throws {
         try await made.setUp()
@@ -29,6 +30,7 @@ final class SecureScreenTests: XCTestCase {
 
     override func tearDown() async throws {
         UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        NSApp.accessibilitySetValue(false, forAttribute: Self.assistive) // it changes how every window moves
         for key in Self.kept { UserDefaults.standard.set(saved[key], forKey: key) }
         capture?.main?.close()
         capture = nil
@@ -240,7 +242,7 @@ final class SecureScreenTests: XCTestCase {
 
     func page(_ dir: URL, size: NSSize = NSSize(width: 1280, height: 900)) async throws -> NSWindow {
         // SwiftUI makes its elements only once something like VoiceOver asks for them.
-        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        NSApp.accessibilitySetValue(true, forAttribute: Self.assistive)
         let window = capture.mainWindow() // not shown, and its size isn't remembered
         window.setFrameAutosaveName("")
         nav.destination = .item(dir.lastPathComponent)
