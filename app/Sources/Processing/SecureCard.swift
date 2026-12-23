@@ -63,9 +63,10 @@ struct SecureCard: View {
     @ViewBuilder private var idle: some View {
         // The manifest, not the last run: it also knows what was hidden before the app was opened, or before this check.
         if let hidden = queue.redactions(job.folder)?.reduce(0, { $0 + $1.count }) {
-            SecureHeader(title: hidden == 0 ? "Checked · nothing hidden" : "Secured · \(hidden) hidden",
-                         note: run?.state != .cancelled && run.map { $0.total > 0 } == true ? "\(run!.total) frames checked" : "")
-            text(hidden == 0 ? "You left everything visible." : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
+            let checked = run?.state != .cancelled && run.map { $0.total > 0 } == true ? "\(run!.total) frames checked" : ""
+            // Beside the longer title there is no room for the count.
+            SecureHeader(title: hidden == 0 ? "Checked · nothing hidden" : "Secured · \(hidden) hidden", note: hidden == 0 ? "" : checked)
+            text(hidden == 0 ? (checked.isEmpty ? "" : "\(checked). ") + "You left everything visible." : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
             Button("Check Again") { queue.secure(job.folder) }.buttonStyle(DarkButton(fill: true))
         } else {
             SecureHeader(title: "Sensitive data", note: "Not checked")
