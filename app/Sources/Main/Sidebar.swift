@@ -156,7 +156,7 @@ struct SidebarView: View {
             // ⌘-click and ⇧-click pick several items without the Select button.
             let flags = NSEvent.modifierFlags
             if flags.contains(.command) {
-                if let open = rows.first(where: { $0.id == nav.selectedID }), !open.isProcessing { nav.pick(open) }
+                if let open = rows.first(where: { $0.id == nav.selectedID }), open.canDelete { nav.pick(open) }
                 nav.pick(item)
             } else if flags.contains(.shift) {
                 nav.pickRange(to: item, in: rows)
@@ -176,7 +176,7 @@ struct SidebarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// Select mode: a checkbox instead of the icon; a processing item is dimmed and can't be picked.
+    /// Select mode: a checkbox instead of the icon; an item being processed or secured is dimmed and can't be picked.
     private func pickRow(_ item: SidebarItem) -> some View {
         let picked = nav.picked.contains(item.id)
         return Button {
@@ -194,19 +194,20 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(picked ? Palette.picked : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .opacity(item.isProcessing ? 0.5 : 1)
+            .opacity(item.canDelete ? 1 : 0.5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(item.isProcessing)
+        .disabled(!item.canDelete)
         .accessibilityLabel(item.title)
-        .accessibilityValue(item.isProcessing ? "Processing, can’t delete yet" : picked ? "Selected" : "Not selected")
+        .accessibilityValue(!item.canDelete ? "Processing, can’t delete yet" : picked ? "Selected" : "Not selected")
         .accessibilityAddTraits(.isToggle)
     }
 
     static func pickMeta(_ item: SidebarItem) -> String {
         switch item.state {
-        case .processing: "Processing, can’t delete yet"
+        case _ where !item.canDelete: "Processing, can’t delete yet"
+        case .processing: "" // never deletable
         case .failed: "Failed"
         case .ready: formatDuration(item.durationSec) + " · " + (item.marks?.text ?? item.sizeBytes.formatted(.byteCount(style: .file)))
         }
@@ -390,6 +391,8 @@ struct SidebarRow: View {
 
     @ViewBuilder private var meta: some View {
         switch item.state {
+        case _ where item.secure != nil:
+            Text(SecureReview.status(item.secure!)).monospacedDigit().foregroundStyle(Palette.yellow)
         case let .processing(step):
             Text(step).foregroundStyle(Palette.yellow)
         case .failed:
@@ -412,7 +415,7 @@ struct SidebarItemIcon: View {
 
     var body: some View {
         Group {
-            if item.isProcessing {
+            if !item.canDelete { // processing or being secured
                 Circle().strokeBorder(Palette.yellow, lineWidth: 2).frame(width: 10, height: 10)
             } else if item.state == .failed {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.redText)

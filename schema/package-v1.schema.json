@@ -103,7 +103,20 @@
             "marks": { "type": "integer", "minimum": 0, "description": "Marks in marks.json; 0 or missing when there are none." }
           }
         },
-        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames and mark stills of width*height/750 plus transcript characters/4." }
+        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames and mark stills of width*height/750 plus transcript characters/4." },
+        "redactions": { "$ref": "#/$defs/redactions" }
+      }
+    },
+    "redactions": {
+      "type": "array",
+      "description": "047: what the user had hidden with Make Secure in a recording or meeting. Missing means never checked, [] means checked and nothing hidden. At most one entry per type, in the order of the enum (validate.py checks both). Never values, names, times or positions. Readers skip a type they don't know. Whoever rewrites manifest.json keeps it as it is.",
+      "items": {
+        "type": "object",
+        "required": ["type", "count"],
+        "properties": {
+          "type": { "enum": ["key", "env", "password", "email", "phone", "card", "custom", "area"] },
+          "count": { "type": "integer", "minimum": 1, "description": "Different values hidden (areas for area), not places." }
+        }
       }
     },
     "meetingManifest": {
@@ -164,7 +177,8 @@
           }
         },
         "counts": { "$ref": "#/$defs/manifest/properties/counts", "description": "As a recording's; clicks is 0 and marks missing." },
-        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." }
+        "tokenEstimate": { "type": "integer", "minimum": 0, "description": "Sum over frames of width*height/750 plus transcript characters/4." },
+        "redactions": { "$ref": "#/$defs/redactions" }
       }
     },
     "segment": {

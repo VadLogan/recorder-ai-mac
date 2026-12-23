@@ -34,6 +34,14 @@ struct Manifest: Codable, Equatable, Sendable {
     var transcription: Transcription
     var counts: Counts
     var tokenEstimate: Int
+    var redactions: [Redaction]?
+}
+
+/// 047: how many different values of one type Make Secure hid. In a manifest, nil means never checked and [] checked, nothing
+/// hidden. `type` is a string, so a rename keeps a type this app doesn't know.
+struct Redaction: Codable, Equatable, Sendable {
+    var type: String
+    var count: Int
 }
 
 /// Manifest of a meeting (036): a recording's manifest plus `audio`. `capture.mode` `none` (Audio only) has no `rect`
@@ -69,6 +77,7 @@ struct MeetingManifest: Codable, Equatable, Sendable {
     var speakers: [Speaker]?
     var counts: Manifest.Counts
     var tokenEstimate: Int
+    var redactions: [Redaction]?
 
     /// One other voice: `id` is the transcript's `speaker` ("s1", …); `name` nil means `Speaker <n>`.
     struct Speaker: Codable, Equatable, Sendable {

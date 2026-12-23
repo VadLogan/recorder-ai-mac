@@ -2,6 +2,7 @@
 # Rebuild Recorder and relaunch it. Works from any folder.
 #   scripts/rebuild.sh          build, quit the running app, open the new build
 #   scripts/rebuild.sh test     run the unit tests first, stop if they fail
+#   scripts/rebuild.sh test-only   run the unit tests, nothing else
 #   scripts/rebuild.sh build    build only, don't launch (extra args go to xcodebuild)
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,10 +22,11 @@ fi
 
 cd "$ROOT/app"
 xcodegen --quiet
-if [ "$MODE" = "test" ]; then
+if [ "$MODE" = "test" ] || [ "$MODE" = "test-only" ]; then
   # Hardened runtime off for tests: a self-signed cert has no Team ID, so the test bundle would not load.
   xcodebuild test -project Recorder.xcodeproj -scheme Recorder -destination 'platform=macOS' -derivedDataPath "$ROOT/build" -quiet ENABLE_HARDENED_RUNTIME=NO "$@"
 fi
+[ "$MODE" = "test-only" ] && exit 0
 xcodebuild build -project Recorder.xcodeproj -scheme Recorder -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$ROOT/build" -quiet "$@"
 [ "$MODE" = "build" ] && exit 0
 

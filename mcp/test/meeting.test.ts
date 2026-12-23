@@ -57,8 +57,8 @@ test("list_meetings: empty", async () => {
 
 test("list_meetings: only meetings, newest first, with what was shared", async () => {
   expect(texts(await call(await library({ audio: true }), "list_meetings"))[0]!.split("\n")).toEqual([
-    `${AUDIO}  2026-12-08T10:00:00Z  01:02  audio only  ~1851 tokens  Audio only call`,
-    `${MEET}  2026-12-08T10:00:00Z  01:02  window  ~1851 tokens  Thanks for joining. Can you share the sign-up page?`,
+    `${AUDIO}  2026-12-08T10:00:00Z  01:02  audio only  ~1857 tokens  Audio only call`,
+    `${MEET}  2026-12-08T10:00:00Z  01:02  window  ~1857 tokens  Thanks for joining. Can you share the sign-up page?`,
   ]);
 });
 
@@ -67,10 +67,11 @@ test("get_meeting without id: header with speakers, named transcript (an unnamed
   expect(r.isError).toBeFalsy();
   const [head, ...labels] = texts(r);
   const lines = head.split("\n");
-  expect(lines.slice(0, 4)).toEqual([
+  expect(lines.slice(0, 5)).toEqual([
     "🤖 Recorder meeting · “Thanks for joining. Can you share the sign-up page?”",
     "0:01:02 · window · Me + 2 others (Zoom) · 3 frames · voice in en",
     `id ${MEET}, recorded 2026-12-08T10:00:00Z`,
+    "Hidden on purpose: 1 phone number. Blurred or covered areas and [placeholders] are not bugs.",
     "Speakers: Me, Anna, Zoom 2",
   ]);
   expect(lines).toContain("[0:01] Anna: Thanks for joining. Can you share the sign-up page?");
@@ -94,9 +95,9 @@ test("get_meeting by id; a segment without speaker reads ?, any other string as 
   expect(head).toContain("\n[0:05] Dana: Sure, sharing");
 });
 
-/** The sample meeting as it was before 044: no speakers, Others lines. */
+/** The sample meeting as it was before 044: no speakers, Others lines, never checked for sensitive data (047). */
 async function oldMeeting(root: string) {
-  await editManifest(root, MEET, (m) => (delete m.speakers, m));
+  await editManifest(root, MEET, (m) => (delete m.speakers, delete m.redactions, m));
   const file = join(root, MEET, "transcript.json");
   const t = JSON.parse(await readFile(file, "utf8"));
   await writeFile(file, JSON.stringify(t.map((s: any) => ({ ...s, speaker: s.speaker === "me" ? "me" : "others" }))));
@@ -120,7 +121,7 @@ test("get_meeting with all apps' sound (no systemApp): Others and Speaker n as b
   const root = await library();
   await editManifest(root, MEET, (m) => (delete m.audio.systemApp, m));
   let lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
-  expect(lines[3]).toBe("Speakers: Me, Anna, Speaker 2");
+  expect(lines[4]).toBe("Speakers: Me, Anna, Speaker 2");
   await oldMeeting(root);
   lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
   expect(lines).toContain("[0:01] Others: Thanks for joining. Can you share the sign-up page?");
@@ -131,12 +132,12 @@ test("get_meeting: one other voice, an empty name reads the app's name alone (B-
   await editManifest(root, MEET, (m) => ({ ...m, speakers: [{ id: "s1", name: "  ", talkSec: 31.2 }] }));
   let lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
   expect(lines[1]).toBe("0:01:02 · window · Me + 1 other (Zoom) · 3 frames · voice in en");
-  expect(lines[3]).toBe("Speakers: Me, Zoom");
+  expect(lines[4]).toBe("Speakers: Me, Zoom");
   expect(lines).toContain("[0:01] Zoom: Thanks for joining. Can you share the sign-up page?");
   await editManifest(root, MEET, (m) => ({ ...m, speakers: [] }));
   lines = texts(await call(root, "get_meeting"))[0]!.split("\n");
   expect(lines[1]).toBe("0:01:02 · window · Me only (Zoom) · 3 frames · voice in en");
-  expect(lines[3]).toBe("Speakers: Me");
+  expect(lines[4]).toBe("Speakers: Me");
 });
 
 test("get_meeting: Audio only and all apps' sound, no frames", async () => {

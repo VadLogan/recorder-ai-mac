@@ -49,6 +49,8 @@ enum Prefs {
     static let afterTranscriptOpen = "afterRecording.transcriptOpen"
     /// Settings › Appearance: "system", "light" or "dark" (046).
     static let appearance = "appearance"
+    /// Settings › Privacy, as `PrivacySettings` writes it (047).
+    static let privacy = "privacy"
 
     /// Unset reads as `true`: the agent notifications are on by default.
     static func bool(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }

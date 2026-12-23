@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { NewerVersionError, lastRecording, listRecordings, loadRecording } from "../src/package";
@@ -48,6 +48,8 @@ test("list is newest first and skips partial, unfinished and broken packages", a
   await addPackage(root, "not-a-recording");
 
   expect((await listRecordings(root)).map((m) => m.id)).toEqual([newer, older]);
+  await expect(lastRecording(root)).rejects.toThrow(/being made secure/); // …DC8 (047)
+  await rm(join(root, "01M93Q3JZY3Z971N6JFJS90DC8"), { recursive: true });
   expect((await lastRecording(root))?.manifest.id).toBe(newer);
 });
 

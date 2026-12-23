@@ -12,6 +12,22 @@ const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const seconds = z.number().min(0);
 const size = z.object({ width: z.number().int().min(1), height: z.number().int().min(1) });
 
+/** 047: what `redactions[].type` can be, in the contract's order, and its words for one and several. */
+export const REDACTED = {
+  key: ["api key", "api keys"],
+  env: ["secret", "secrets"],
+  password: ["password", "passwords"],
+  email: ["email", "emails"],
+  phone: ["phone number", "phone numbers"],
+  card: ["card number", "card numbers"],
+  custom: ["custom match", "custom matches"],
+  area: ["drawn area", "drawn areas"],
+} as const;
+type RedactedType = keyof typeof REDACTED;
+export const REDACTED_TYPES = Object.keys(REDACTED) as RedactedType[];
+
+const Redaction = z.object({ type: z.enum(REDACTED_TYPES), count: z.number().int().min(1) });
+
 export const Manifest = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   kind: z.literal("recording").optional(),
@@ -34,6 +50,12 @@ export const Manifest = z.object({
     marks: z.number().int().min(0).optional(),
   }),
   tokenEstimate: z.number().int().min(0),
+  /** 047: missing means never checked, [] checked and nothing hidden. An entry we can't read (a newer type) is skipped: it never fails the package. */
+  redactions: z
+    .array(z.unknown())
+    .optional()
+    .catch(undefined)
+    .transform((list) => list?.flatMap((r) => Redaction.safeParse(r).data ?? [])),
 });
 
 /** Manifest of a meeting (036): a recording's plus `audio`; `capture.mode` `none` (Audio only) has no `rect` or `frameSize`. */
@@ -149,12 +171,27 @@ async function readManifest<K extends Kind>(dir: string, want: K): Promise<Manif
 }
 
 /** Ready recordings, newest first. Skips other kinds, `.partial` folders and broken packages; throws on a newer format. */
-export const listRecordings = (root = recordingsDir()) => list("recording", root);
+export const listRecordings = (root = recordingsDir()) => ready("recording", root);
 
 /** Ready meetings, newest first, like listRecordings. */
-export const listMeetings = (root = recordingsDir()) => list("meeting", root);
+export const listMeetings = (root = recordingsDir()) => ready("meeting", root);
 
-async function list<K extends Kind>(kind: K, root: string): Promise<ManifestOf<K>[]> {
+const ready = async <K extends Kind>(kind: K, root: string) => (await scan(kind, root)).filter((m) => m.status === "ready");
+
+/** The id of the newest ready one, or undefined when there is none. A finished folder is `processing` only while the user makes it
+ * secure (047): when that one is newer, say so rather than hand over an older one without a word. */
+async function newestId(kind: Kind, root: string): Promise<string | undefined> {
+  const newest = (await scan(kind, root)).find((m) => m.status !== "failed");
+  if (newest?.status === "processing")
+    throw new RecordingError(
+      "the newest one is being made secure",
+      "Finish or cancel it in Recorder, then run this again. For an older one, pass its id.",
+    );
+  return newest?.id;
+}
+
+/** Every finished folder of `kind`, whatever its status, newest first. */
+async function scan<K extends Kind>(kind: K, root: string): Promise<ManifestOf<K>[]> {
   const entries = await readdir(root, { withFileTypes: true }).catch((e) => {
     if (e.code === "ENOENT") return [];
     throw e;
@@ -164,7 +201,7 @@ async function list<K extends Kind>(kind: K, root: string): Promise<ManifestOf<K
     if (!e.isDirectory() || !ULID.test(e.name)) continue;
     try {
       const m = await readManifest(join(root, e.name), kind);
-      if (m.status === "ready" && m.id === e.name) found.push(m);
+      if (m.id === e.name) found.push(m);
     } catch (err) {
       if (err instanceof NewerVersionError) throw err;
     }
@@ -221,16 +258,16 @@ export async function loadMeeting(id: string, root = recordingsDir()): Promise<M
   return { dir, manifest, transcript, frames };
 }
 
-/** The newest ready meeting, or undefined when there is none. */
+/** The newest ready meeting, or undefined when there is none. Throws while a newer one is being made secure. */
 export async function lastMeeting(root = recordingsDir()): Promise<Meeting | undefined> {
-  const [newest] = await listMeetings(root);
-  return newest && loadMeeting(newest.id, root);
+  const id = await newestId("meeting", root);
+  return id ? loadMeeting(id, root) : undefined;
 }
 
-/** The newest ready recording, or undefined when there is none. */
+/** The newest ready recording, like lastMeeting. */
 export async function lastRecording(root = recordingsDir()): Promise<Recording | undefined> {
-  const [newest] = await listRecordings(root);
-  return newest && loadRecording(newest.id, root);
+  const id = await newestId("recording", root);
+  return id ? loadRecording(id, root) : undefined;
 }
 
 /** progress.json, read fresh every time: the app and mark_recording_done both write it. Missing means nothing is done. */

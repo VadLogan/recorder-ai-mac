@@ -13,6 +13,9 @@ enum Destination: Hashable {
 @MainActor
 final class ItemDetail {
     let id: String
+    /// The page's identity. Not the object's: a new detail may get a freed one's address, and the page would keep the old
+    /// pictures and texts (047).
+    let token = UUID()
     let job: ProcessingJob
     let player = PlayerModel()
 
@@ -63,6 +66,13 @@ final class MainNav {
         if detail?.id == id, detail?.job === job { return }
         detail?.player.unload()
         detail = ItemDetail(id: id, job: job)
+    }
+
+    /// The open item's files were replaced: everything made from them is made again.
+    func reloadDetail() {
+        detail?.player.unload()
+        detail = nil
+        updateDetail()
     }
 
     var selectedID: String? {
@@ -173,9 +183,9 @@ extension MainNav {
         lastTrashed = []
     }
 
-    /// A row's checkbox (or ⌘-click): picks or unpicks one item, turning select mode on. Processing items can't be picked.
+    /// A row's checkbox (or ⌘-click): picks or unpicks one item, turning select mode on. An item being processed or secured can't be picked.
     func pick(_ item: SidebarItem) {
-        guard !item.isProcessing else { return }
+        guard item.canDelete else { return }
         selecting = true
         lastTrashed = []
         if picked.contains(item.id) { picked.remove(item.id) } else { picked.insert(item.id) }
@@ -190,15 +200,15 @@ extension MainNav {
         }
         selecting = true
         lastTrashed = []
-        for row in rows[min(a, b)...max(a, b)] where !row.isProcessing { picked.insert(row.id) }
+        for row in rows[min(a, b)...max(a, b)] where row.canDelete { picked.insert(row.id) }
         pickAnchor = item.id
     }
 
     enum PickState { case none, some, all }
 
-    /// A section's "All recordings" box: how many of its deletable items are picked. Processing items never count.
+    /// A section's "All recordings" box: how many of its deletable items are picked. The others never count.
     func pickState(_ section: SidebarSection) -> (state: PickState, text: String) {
-        let ids = section.items.filter { !$0.isProcessing }.map(\.id)
+        let ids = section.items.filter(\.canDelete).map(\.id)
         let k = ids.filter(picked.contains).count
         let state: PickState = k == 0 ? .none : k == ids.count ? .all : .some
         return (state, "\(k) of \(ids.count)")
@@ -206,7 +216,7 @@ extension MainNav {
 
     /// Clicking the box: empty or mixed picks all of the section, checked clears it.
     func pickAll(_ section: SidebarSection) {
-        let ids = section.items.filter { !$0.isProcessing }.map(\.id)
+        let ids = section.items.filter(\.canDelete).map(\.id)
         lastTrashed = []
         if pickState(section).state == .all { picked.subtract(ids) } else { picked.formUnion(ids) }
     }
@@ -224,7 +234,7 @@ extension MainNav {
 
     /// Delete…, or the Delete key: asks about the picked items, or (none picked) about the open one.
     func askDelete(open item: SidebarItem? = nil) {
-        if picked.isEmpty, let item, !item.isProcessing {
+        if picked.isEmpty, let item, item.canDelete {
             selecting = true
             picked = [item.id]
         }
@@ -243,7 +253,8 @@ extension MainNav {
     /// Moves `items` to the Trash; `list` is the rows in order, to pick the next open item.
     func trash(_ items: [SidebarItem], list: [SidebarItem]) {
         var done: [TrashedItem] = []
-        for item in items {
+        // It may have been picked before its Make Secure began.
+        for item in items where item.canDelete {
             if let to = try? trashItem(item.url) { done.append(TrashedItem(id: item.id, from: item.url, trashed: to)) }
         }
         lastTrashed = done

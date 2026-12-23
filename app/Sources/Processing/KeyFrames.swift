@@ -60,8 +60,9 @@ enum KeyFrames {
         var imageTokens: Double
     }
 
+    /// `size` is the manifest's `capture.frameSize`: the video is larger (047), the frames are exactly this.
     /// `interval` `.infinity`: the first frame only, then scene changes (a meeting, 038).
-    static func extract(video: URL, clicks: [Click], into dir: URL, interval: Double = 10) async throws -> Output {
+    static func extract(video: URL, clicks: [Click], size: Manifest.Capture.Size, into dir: URL, interval: Double = 10) async throws -> Output {
         let asset = AVURLAsset(url: video)
         let duration = try await asset.load(.duration).seconds
 
@@ -90,7 +91,7 @@ enum KeyFrames {
         var output = Output(frames: [], imageTokens: 0)
         var lastKept: [UInt8]?
         for c in plan(duration: duration, clicks: clicks.map(\.t), scenes: scenes, interval: interval) {
-            let (image, _) = try await generator.image(at: CMTime(seconds: c.t, preferredTimescale: 600))
+            let image = try scaled(await generator.image(at: CMTime(seconds: c.t, preferredTimescale: 600)).image, to: size)
             let thumb = thumbnail(image)
             if c.reason != .click, let lastKept, difference(lastKept, thumb) < duplicateThreshold { continue }
             lastKept = thumb
@@ -100,6 +101,18 @@ enum KeyFrames {
             output.imageTokens += Double(image.width * image.height) / 750
         }
         return output
+    }
+
+    /// `image` at exactly `size`; itself when it already is. `AVAssetImageGenerator.maximumSize` keeps the aspect ratio, so it
+    /// can be a pixel off.
+    static func scaled(_ image: CGImage, to size: Manifest.Capture.Size) throws -> CGImage {
+        guard image.width != size.width || image.height != size.height else { return image }
+        let ctx = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        ctx?.interpolationQuality = .high
+        ctx?.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        guard let scaled = ctx?.makeImage() else { throw CocoaError(.fileWriteUnknown) }
+        return scaled
     }
 
     static func writeJPEG(_ image: CGImage, to url: URL) throws {

@@ -11,6 +11,7 @@ struct RecorderApp: App {
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
+        SecureFolder.recover(in: Library.defaultRoot) // 047: before the first look at the folder
         let library = Library()
         let installer = ModelInstaller()
         _library = State(initialValue: library)

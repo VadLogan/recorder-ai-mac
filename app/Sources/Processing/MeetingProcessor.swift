@@ -22,8 +22,10 @@ enum MeetingProcessor {
             let media = dir.appendingPathComponent(shared ? "video.mp4" : "audio.m4a")
             // First frame and scene changes only: no interval frames after the first, no clicks.
             await progress(.step(.frames))
-            let frames = shared ? try await KeyFrames.extract(video: media, clicks: [], into: dir, interval: .infinity)
-                                : KeyFrames.Output(frames: [], imageTokens: 0)
+            var frames = KeyFrames.Output(frames: [], imageTokens: 0)
+            if shared, let size = manifest.capture.frameSize { // always there when something was shared
+                frames = try await KeyFrames.extract(video: media, clicks: [], size: size, into: dir, interval: .infinity)
+            }
             await progress(.frames(frames.frames))
             await progress(.step(.transcript))
             let tracks = try await transcribe(media, manifest.transcription)

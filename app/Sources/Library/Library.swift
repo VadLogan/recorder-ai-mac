@@ -51,6 +51,7 @@ extension MeetingManifest {
 
     /// Renames a speaker in the package's `manifest.json`, rewritten atomically; a blank name goes back to the default (`defaultSpeakerName`).
     static func rename(speaker id: String, to name: String, in dir: URL) throws {
+        try SecureFolder.assertUnlocked(dir)
         var m = try load(from: dir)
         guard let i = m.speakers?.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,15 +93,21 @@ final class Library {
     private(set) var recordings: [Recording] = []
     /// Ready and failed meetings, newest first (039). Kept apart: recordings never list them.
     private(set) var meetings: [MeetingEntry] = []
-    /// 046's search: each package's transcript text, read once (a finished package's transcript doesn't change).
+    /// 046's search: each package's transcript text, read once; only Make Secure changes a finished one (`replaced`).
     @ObservationIgnored private var transcripts: [URL: String] = [:]
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
 
     /// RECORDER_RECORDINGS_DIR points the app at another folder, e.g. schema/fixtures during development.
-    static var defaultRoot: URL {
-        if let dir = ProcessInfo.processInfo.environment["RECORDER_RECORDINGS_DIR"] {
+    static var defaultRoot: URL { defaultRoot(ProcessInfo.processInfo.environment) }
+
+    nonisolated static func defaultRoot(_ environment: [String: String]) -> URL {
+        if let dir = environment["RECORDER_RECORDINGS_DIR"] {
             return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        // The unit tests run inside the app, which opens and cleans up its library at launch: never the user's (047).
+        if environment["XCTestConfigurationFilePath"] != nil {
+            return FileManager.default.temporaryDirectory.appending(path: "RecorderTests/recordings", directoryHint: .isDirectory)
         }
         return URL.applicationSupportDirectory.appending(path: "Recorder/recordings", directoryHint: .isDirectory)
     }
@@ -139,6 +146,7 @@ final class Library {
     func rename(at dir: URL, to title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
+        try SecureFolder.assertUnlocked(dir)
         if var manifest = try? MeetingManifest.load(from: dir) {
             manifest.title = title
             try PackageWriter.writeJSON(manifest, dir, "manifest")
@@ -163,6 +171,12 @@ final class Library {
         let text = segments.map(\.text).joined(separator: " ")
         transcripts[dir] = text
         return text
+    }
+
+    /// Make Secure replaced the package in `dir` (047): search must not find the old texts.
+    func replaced(_ dir: URL) {
+        transcripts = transcripts.filter { $0.key.standardizedFileURL.path != dir.standardizedFileURL.path }
+        refresh()
     }
 
     /// Moves the package to the Trash, so a mistaken delete can be undone from Finder.

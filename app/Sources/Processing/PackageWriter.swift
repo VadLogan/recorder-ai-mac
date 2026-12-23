@@ -28,7 +28,7 @@ enum PackageWriter {
             let video = dir.appendingPathComponent("video.mp4")
 
             await progress(.step(.frames))
-            let frames = try await KeyFrames.extract(video: video, clicks: clicks, into: dir)
+            let frames = try await KeyFrames.extract(video: video, clicks: clicks, size: manifest.capture.frameSize, into: dir)
             await progress(.frames(frames.frames))
 
             await progress(.step(.transcript))
@@ -37,7 +37,8 @@ enum PackageWriter {
 
             await progress(.step(.matching))
             let kept = try await writeMarks(MarkWords.match(marks, transcript), video: video, into: dir,
-                                          size: CGSize(width: manifest.capture.rect.width, height: manifest.capture.rect.height))
+                                          size: CGSize(width: manifest.capture.rect.width, height: manifest.capture.rect.height),
+                                          frameSize: manifest.capture.frameSize)
             await progress(.marks(kept.count))
 
             await progress(.step(.package))
@@ -66,9 +67,10 @@ enum PackageWriter {
 
     /// `marks.json`, `stills/<n>.jpg` and `strokes/<n>.json` (032) for the kept marks; nothing when none is kept.
     /// A click's still is the last frame before the click (what was clicked, not its result); a drawing's, the frame at its end.
-    /// Each still has its mark drawn in (B-037); `size` is the capture area in points, which marks count in.
+    /// Each still has its mark drawn in (B-037); `size` is the capture area in points, which marks count in;
+    /// `frameSize` the stills' pixels, like the key frames' (the video is larger, 047).
     static func writeMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], video: URL, into dir: URL,
-                           size: CGSize) async throws -> [RecordingMark] {
+                           size: CGSize, frameSize: Manifest.Capture.Size) async throws -> [RecordingMark] {
         guard !kept.isEmpty else { return [] }
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("stills"), withIntermediateDirectories: true)
@@ -79,9 +81,8 @@ enum PackageWriter {
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = .zero
         for ((mark, entry), still) in zip(kept, stillMarks(kept, size: size)) {
-            // ponytail: mark times count from Record, the video from its first frame a moment later; 0.1 s back covers that gap.
-            let t = min(max(0, entry.type == .click ? entry.t - 0.1 : entry.t), max(0, duration - 0.05))
-            let (image, _) = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600))
+            let t = stillTime(entry, duration: duration)
+            let image = try KeyFrames.scaled(await generator.image(at: CMTime(seconds: t, preferredTimescale: 600)).image, to: frameSize)
             let drawn = StillMarker.draw(still, on: image)
             try KeyFrames.writeJPEG(drawn, to: dir.appendingPathComponent(entry.still))
             if let path = entry.path {
@@ -92,6 +93,12 @@ enum PackageWriter {
         let entries = kept.map(\.entry)
         try writeJSON(entries, dir, "marks")
         return entries
+    }
+
+    /// The video time a mark's still is taken at.
+    // ponytail: mark times count from Record, the video from its first frame a moment later; 0.1 s back covers that gap.
+    static func stillTime(_ entry: RecordingMark, duration: Double) -> Double {
+        min(max(0, entry.type == .click ? entry.t - 0.1 : entry.t), max(0, duration - 0.05))
     }
 
     /// Each kept mark as drawn on its still: its own point or stroke, plus the strokes of every earlier kept drawing mark

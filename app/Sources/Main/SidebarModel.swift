@@ -19,8 +19,11 @@ struct SidebarItem: Identifiable, Equatable {
     /// A recording with marks (034); nil otherwise.
     let marks: MarkState?
     let url: URL
+    /// 047: its Make Secure run, while that locks it; the row shows how far it is.
+    var secure: SecureJob?
 
     var isProcessing: Bool { if case .processing = state { true } else { false } }
+    var canDelete: Bool { !isProcessing && secure == nil }
 }
 
 /// A section of the list: its items grouped under day headings, newest first, processing ones first.
@@ -42,8 +45,9 @@ struct SidebarSection: Equatable {
 enum SidebarModel {
     static let kinds: [PackageKind] = [.recording, .meeting]
 
-    /// Processing jobs (newest first) and the library's finished packages.
-    static func items(recordings: [Recording], meetings: [MeetingEntry], jobs: [ProcessingJob]) -> [SidebarItem] {
+    /// Processing jobs (newest first) and the library's finished packages, those being secured among them.
+    static func items(recordings: [Recording], meetings: [MeetingEntry], jobs: [ProcessingJob], securing: [SecureJob] = []) -> [SidebarItem] {
+        func secure(_ id: String) -> SecureJob? { securing.first { $0.isLocked && $0.itemID == id } }
         let processing = jobs.filter { !$0.isFinished }.map { job in
             SidebarItem(id: job.itemID, kind: job.isMeeting ? .meeting : .recording,
                         title: job.manifest?.title ?? job.meeting?.title ?? AfterRecordingView.heading(job),
@@ -54,12 +58,12 @@ enum SidebarModel {
         let recs = recordings.filter { !ids.contains($0.id) }.map { r in
             SidebarItem(id: r.id, kind: .recording, title: r.manifest.title, createdAt: r.manifest.createdAt,
                         durationSec: r.manifest.durationSec, state: r.manifest.status == .failed ? .failed : .ready,
-                        sizeBytes: r.sizeBytes, marks: r.hasMarks ? r.markState : nil, url: r.url)
+                        sizeBytes: r.sizeBytes, marks: r.hasMarks ? r.markState : nil, url: r.url, secure: secure(r.id))
         }
         let meets = meetings.filter { !ids.contains($0.id) }.map { m in
             SidebarItem(id: m.id, kind: .meeting, title: m.manifest.title, createdAt: m.manifest.createdAt,
                         durationSec: m.manifest.durationSec, state: m.manifest.status == .failed ? .failed : .ready,
-                        sizeBytes: m.sizeBytes, marks: nil, url: m.url)
+                        sizeBytes: m.sizeBytes, marks: nil, url: m.url, secure: secure(m.id))
         }
         return processing + recs + meets
     }
