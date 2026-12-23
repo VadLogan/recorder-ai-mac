@@ -376,11 +376,11 @@ final class SecureScreenTests: XCTestCase {
             func at(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: picture.minX + x * picture.width, y: picture.maxY - y * picture.height) }
             try await press(window, "Draw Blur Area")
             XCTAssertTrue(shows(window, "Cancel Drawing"))
-            // From the bottom right to the top left, across the middle, where the Play button was.
-            try await drag(window, from: at(0.7, 0.8), to: at(0.3, 0.2))
+            // From the middle, where the Play button was, to the top left.
+            try await drag(window, from: at(0.5, 0.5), to: at(0.3, 0.1))
             XCTAssertEqual(job.areas.count, count + 1, "\(size)")
             let area = try XCTUnwrap(job.areas.last)
-            for (a, b) in [(area.rect.minX, 0.3), (area.rect.minY, 0.2), (area.rect.maxX, 0.7), (area.rect.maxY, 0.8)] {
+            for (a, b) in [(area.rect.minX, 0.3), (area.rect.minY, 0.1), (area.rect.maxX, 0.5), (area.rect.maxY, 0.5)] {
                 XCTAssertEqual(a, b, accuracy: 0.005, "\(size)")
             }
             XCTAssertEqual(area.start, 1, accuracy: 0.05)
@@ -396,7 +396,7 @@ final class SecureScreenTests: XCTestCase {
         try await drag(window, from: NSPoint(x: picture.minX + 20, y: picture.minY + 20), to: NSPoint(x: picture.minX + 90, y: picture.minY + 90))
         XCTAssertEqual(job.areas.count, count - 1)
         try await press(window, "Draw Blur Area")
-        try await drag(window, from: NSPoint(x: picture.midX, y: picture.midY), to: NSPoint(x: picture.midX + 1, y: picture.midY))
+        try await drag(window, from: NSPoint(x: picture.midX, y: picture.midY), to: NSPoint(x: picture.midX + 2, y: picture.midY + 2))
         XCTAssertEqual(job.areas.count, count - 1, "a click")
         // Esc ends drawing, and only that.
         XCTAssertTrue(shows(window, "Cancel Drawing"))
