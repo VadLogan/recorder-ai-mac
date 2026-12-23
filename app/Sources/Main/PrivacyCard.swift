@@ -117,10 +117,11 @@ struct PrivacyCard: View {
             }
             HStack(spacing: 8) {
                 Button("Add", action: add).buttonStyle(DarkButton())
-                Button("Cancel", action: close).buttonStyle(DarkButton()).keyboardShortcut(.cancelAction)
+                Button("Cancel", action: close).buttonStyle(DarkButton())
             }
         }
         .onChange(of: pattern) { problem = nil }
+        .onExitCommand(perform: close)
     }
 
     private func field(_ label: String, _ prompt: String, _ text: Binding<String>, _ field: Field, _ design: Font.Design) -> some View {

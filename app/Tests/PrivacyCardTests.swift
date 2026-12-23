@@ -98,7 +98,7 @@ final class PrivacyCardTests: XCTestCase {
         try await type("ok", in: "Pattern")
         XCTAssertFalse(shows(window, "This matches empty text"), "gone with the next key")
         // Esc closes the form and keeps nothing of it.
-        XCTAssertTrue(window.performKeyEquivalent(with: try key("\u{1b}", 53)))
+        window.sendEvent(try key("\u{1b}", 53))
         try await settle()
         XCTAssertTrue(shows(window, "Add pattern…"))
         XCTAssertNil(settings)
@@ -129,5 +129,30 @@ final class PrivacyCardTests: XCTestCase {
         XCTAssertEqual(switches().map(\.value), Array(repeating: "1", count: 6))
         try await press(window, "Phone numbers")
         XCTAssertEqual(settings?.off, [.phone], "and it can be used again")
+    }
+
+    /// Drawn to PNGs for review, as `SecureSnapshotTests`; skipped unless RECORDER_SNAPSHOTS names an output folder.
+    func testSnapshots() async throws {
+        guard let out = ProcessInfo.processInfo.environment["RECORDER_SNAPSHOTS"] else { throw XCTSkip("RECORDER_SNAPSHOTS not set") }
+        try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        func save(_ name: String) async throws {
+            for (suffix, look) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                window.appearance = NSAppearance(named: look)
+                window.setContentSize(window.contentView!.fittingSize)
+                try await settle()
+                let view = window.contentView!, rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "\(out)/047-settings-\(name)-\(suffix).png"))
+            }
+        }
+        try await save("01-default")
+        defaults.set(PrivacySettings(off: [.phone], patterns: [.init(pattern: "ACME-[0-9]{6}", name: "Customer ID"), .init(pattern: "ORD-[A-Z]+", name: "")],
+                                     cover: .solid).rawValue, forKey: Prefs.privacy)
+        try await show()
+        try await save("02-patterns")
+        try await press(window, "Add pattern…")
+        try await type("a*", in: "Pattern")
+        try await press(window, "Add")
+        try await save("03-form-error")
     }
 }
