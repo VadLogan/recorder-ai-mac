@@ -225,7 +225,7 @@ final class RecordingSession {
         }
     }
 
-    static func windowFrame(_ id: CGWindowID) -> CGRect? {
+    nonisolated static func windowFrame(_ id: CGWindowID) -> CGRect? {
         guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first,
               let dict = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: dict)
