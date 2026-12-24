@@ -120,6 +120,8 @@ final class MainNav {
     @ObservationIgnored var restoreItem: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
     /// Called after folders moved, so the library rescans. Set by the controller.
     @ObservationIgnored var changed: () -> Void = {}
+    /// 021: a deleted item's link goes, and comes back with Undo. Set by the controller.
+    @ObservationIgnored var projects: ProjectStore?
 
     @ObservationIgnored private let defaults: UserDefaults
     /// 046's set of collapsed sections, read once to pick the open section.
@@ -172,6 +174,8 @@ struct TrashedItem: Equatable {
     let id: String
     let from: URL
     let trashed: URL
+    /// 021: its project, if it had one.
+    var link: ProjectLink?
 }
 
 extension MainNav {
@@ -255,7 +259,9 @@ extension MainNav {
         var done: [TrashedItem] = []
         // It may have been picked before its Make Secure began.
         for item in items where item.canDelete {
-            if let to = try? trashItem(item.url) { done.append(TrashedItem(id: item.id, from: item.url, trashed: to)) }
+            if let to = try? trashItem(item.url) {
+                done.append(TrashedItem(id: item.id, from: item.url, trashed: to, link: projects?.dropLink(of: item.id)))
+            }
         }
         lastTrashed = done
         let gone = Set(done.map(\.id))
@@ -268,7 +274,10 @@ extension MainNav {
 
     /// Undo: puts the folders back where they were.
     func undoTrash() {
-        for item in lastTrashed { try? restoreItem(item.trashed, item.from) }
+        for item in lastTrashed {
+            guard (try? restoreItem(item.trashed, item.from)) != nil else { continue }
+            if let link = item.link { projects?.restore(link, of: item.id) }
+        }
         lastTrashed = []
         changed()
     }

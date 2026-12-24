@@ -27,6 +27,8 @@ final class CaptureController {
     private(set) var jobs: [ProcessingJob] = []
     /// Make Secure's runs (047).
     let secure: SecureQueue
+    /// Which project each item is about (021).
+    let projects: ProjectStore
 
     init(library: Library, installer: ModelInstaller, agent: AgentMonitor, permissions: Permissions = Permissions()) {
         self.library = library
@@ -34,6 +36,8 @@ final class CaptureController {
         self.agent = agent
         self.permissions = permissions
         secure = SecureQueue(library: library)
+        projects = ProjectStore(file: library.projectsFile, agent: agent)
+        nav.projects = projects
         secure.onReplaced = { [weak self] in self?.replaced($0) }
         HotKey.register { [weak self] in self?.toggle() }
         nav.resolve = { [weak self] id in

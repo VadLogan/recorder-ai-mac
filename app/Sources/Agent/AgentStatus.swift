@@ -5,6 +5,8 @@ struct AgentRead: Codable, Equatable, Sendable {
     var id: String
     var at: Date
     var frames: Int
+    /// The project folder the reading session works in (021); nil outside a project and in lines older than that.
+    var project: String?
 }
 
 /// One `agent/<pid>.json`, rewritten by a running MCP server.
@@ -13,6 +15,8 @@ struct AgentProcess: Codable, Equatable, Sendable {
     var client: String?
     var startedAt: Date
     var reading: String?
+    /// Its session's project folder (021); nil outside a project.
+    var project: String?
 }
 
 enum AgentState: Equatable {
@@ -77,6 +81,8 @@ struct AgentSnapshot: Equatable {
 final class AgentMonitor {
     let dir: URL
     private(set) var snapshot = AgentSnapshot()
+    /// Every change, the old and the new snapshot (021's projects).
+    @ObservationIgnored var onChange: ((AgentSnapshot, AgentSnapshot) -> Void)?
     /// No agent → connected. Not called for what was already there at launch.
     @ObservationIgnored var onConnect: ((AgentState) -> Void)?
     /// Each read appended after launch.
@@ -100,6 +106,7 @@ final class AgentMonitor {
         guard new != snapshot else { return }
         let old = snapshot
         snapshot = new
+        onChange?(old, new)
         if !old.state.isConnected, new.state.isConnected { onConnect?(new.state) }
         if new.reads.count > old.reads.count { new.reads[old.reads.count...].forEach { onRead?($0) } }
     }
