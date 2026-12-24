@@ -26,6 +26,25 @@ final class ItemDetail {
     }
 }
 
+/// The sidebar's project filter (021).
+enum ProjectFilter: Equatable {
+    case all, none
+    case project(String)
+
+    func shows(_ path: String?) -> Bool {
+        switch self { case .all: true; case .none: path == nil; case let .project(p): path == p }
+    }
+
+    /// As it is remembered: a project's path, "none", or "".
+    var stored: String {
+        switch self { case .all: ""; case .none: "none"; case let .project(path): path }
+    }
+
+    init(stored: String) {
+        self = stored.isEmpty ? .all : stored == "none" ? .none : .project(stored)
+    }
+}
+
 /// The main window's navigation: the destination, and the detail it resolves to. The menu, the stop path and the
 /// sidebar all set `destination`.
 @Observable @MainActor
@@ -86,6 +105,25 @@ final class MainNav {
         didSet { if query != oldValue { shut = [] } }
     }
     var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// 021: which project's items both sections show, remembered across launches. Picked items could be hidden by a new
+    /// one, so the picks go.
+    var projectFilter = ProjectFilter.all {
+        didSet {
+            guard projectFilter != oldValue else { return }
+            defaults.set(projectFilter.stored, forKey: Self.filterKey)
+            picked = []
+            confirming = false
+        }
+    }
+    /// The filter as it applies: a project that was removed no longer filters.
+    var filter: ProjectFilter {
+        if case let .project(path) = projectFilter, projects?.project(at: path) == nil { return .all }
+        return projectFilter
+    }
+    /// The filter's control shows from two projects on, and whenever something is filtered.
+    var showsFilter: Bool { (projects?.projects.count ?? 0) > 1 || filter != .all }
+    /// Whether the filter shows an item.
+    func shows(_ id: String) -> Bool { filter.shows(projects?.project(of: id)?.path) }
     /// B-051: the one open section (nil: both closed), remembered across launches. A search leaves it alone.
     var open: PackageKind? = .recording {
         didSet { defaults.set(open?.rawValue ?? "", forKey: Self.openKey) }
@@ -121,13 +159,14 @@ final class MainNav {
     /// Called after folders moved, so the library rescans. Set by the controller.
     @ObservationIgnored var changed: () -> Void = {}
     /// 021: a deleted item's link goes, and comes back with Undo. Set by the controller.
-    @ObservationIgnored var projects: ProjectStore?
+    var projects: ProjectStore?
 
     @ObservationIgnored private let defaults: UserDefaults
     /// 046's set of collapsed sections, read once to pick the open section.
     static let closedKey = "main.closedSections"
     static let openKey = "main.openSection"
     static let collapsedKey = "main.sidebarCollapsed"
+    static let filterKey = "main.projectFilter"
     /// `defaults` keeps the sidebar's state; tests pass their own suite.
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -139,6 +178,7 @@ final class MainNav {
             open = SidebarModel.kinds.first { !closed.contains($0) }
         }
         collapsed = defaults.bool(forKey: Self.collapsedKey)
+        projectFilter = ProjectFilter(stored: defaults.string(forKey: Self.filterKey) ?? "")
     }
 
     /// A section heading: opening one closes the other; the open one closes. While searching, collapses just that one.

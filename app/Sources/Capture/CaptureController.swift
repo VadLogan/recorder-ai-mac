@@ -203,6 +203,7 @@ final class CaptureController {
             // Already open: the new row slides into the top of the list.
             withAnimation(plan == nil ? .easeOut(duration: 0.3) : nil) { jobs.insert(job, at: 0) }
         }
+        if !nav.shows(job.itemID) { nav.projectFilter = .all } // 021: a new recording is always in view
         window.open(.item(job.itemID), plan: plan)
     }
 

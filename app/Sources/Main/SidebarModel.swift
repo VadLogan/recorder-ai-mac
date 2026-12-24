@@ -82,12 +82,13 @@ enum SidebarModel {
 
     /// Recordings then Meetings, each newest first with processing items on top, grouped by day. With a query, only
     /// items whose title or transcript (`text`) contains it, case-insensitive; sections with no match are left out.
+    /// `shows` is the project filter (021), given an item's id.
     static func sections(_ items: [SidebarItem], query: String = "", text: (SidebarItem) -> String = { _ in "" },
-                         now: Date = .now) -> [SidebarSection] {
+                         shows: (String) -> Bool = { _ in true }, now: Date = .now) -> [SidebarSection] {
         let q = query.trimmingCharacters(in: .whitespaces)
         return kinds.compactMap { kind in
             let mine = items.filter { item in
-                item.kind == kind && (q.isEmpty || item.title.localizedCaseInsensitiveContains(q) || text(item).localizedCaseInsensitiveContains(q))
+                item.kind == kind && shows(item.id) && (q.isEmpty || item.title.localizedCaseInsensitiveContains(q) || text(item).localizedCaseInsensitiveContains(q))
             }
             .sorted { a, b in
                 a.isProcessing != b.isProcessing ? a.isProcessing : a.createdAt > b.createdAt
@@ -113,6 +114,13 @@ enum SidebarModel {
         if calendar.isDate(date, inSameDayAs: now) { return "Today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+
+    /// "17 items · 1.2 GB", or with a project filter "5 of 17 items · 214 MB". Unfinished items don't count yet.
+    static func footer(_ items: [SidebarItem], filter: ProjectFilter = .all, shows: (String) -> Bool = { _ in true }) -> String {
+        let finished = items.filter { !$0.isProcessing }, shown = finished.filter { shows($0.id) }
+        let size = shown.reduce(Int64(0)) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file))
+        return (filter == .all ? "" : "\(shown.count) of ") + "\(MainNav.items(finished.count)) · \(size)"
     }
 
     /// The rows ↑/↓ move through: open sections only.

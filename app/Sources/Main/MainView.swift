@@ -12,7 +12,7 @@ struct MainView: View {
     var body: some View {
         let items = SidebarModel.items(recordings: capture.secure.recordings, meetings: capture.secure.meetings,
                                        jobs: capture.jobs, securing: capture.secure.jobs)
-        let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) })
+        let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) }, shows: nav.shows)
         HStack(spacing: 0) {
             Group {
                 if nav.collapsed {
@@ -81,7 +81,9 @@ struct MainView: View {
 
     /// The detail's Delete (it asked already): the same path as bulk delete, with Undo and the next item opening.
     private func trash(_ id: String, items: [SidebarItem]) {
-        let rows = SidebarModel.sections(items).flatMap(\.items)
+        // The next item opens from the rows the filter shows, unless the open one isn't among them.
+        let all = SidebarModel.sections(items).flatMap(\.items), shown = all.filter { nav.shows($0.id) }
+        let rows = shown.contains { $0.id == id } ? shown : all
         nav.trash(rows.filter { $0.id == id }, list: rows)
     }
 }
