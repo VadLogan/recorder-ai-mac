@@ -102,13 +102,15 @@ enum PackageWriter {
     }
 
     /// Each kept mark as drawn on its still: its own point or stroke, plus the strokes of every earlier kept drawing mark
-    /// (B-043), so the last still shows the whole drawing. Only kept marks count, so every stroke is in some strokes/<n>.json.
+    /// (B-043), so the last still shows the whole drawing, each where its content was when this mark was made and left out while
+    /// that was scrolled out of sight (B-066). Only kept marks count, so every stroke is in some strokes/<n>.json.
     static func stillMarks(_ kept: [(mark: RecordingMarks.Mark, entry: RecordingMark)], size: CGSize) -> [StillMark] {
-        var earlier: [[CGPoint]] = []
+        var earlier: [RecordingMarks.Mark] = []
         return kept.map { mark, entry in
             let own = mark.stroke.isEmpty ? [] : [mark.stroke]
-            defer { earlier += own }
-            return StillMark(n: entry.n, kind: entry.type, point: mark.point, strokes: own, earlier: earlier, size: size)
+            defer { if !mark.stroke.isEmpty { earlier.append(mark) } }
+            let before = earlier.compactMap { e in (mark.earlier == nil ? .zero : mark.earlier?[e.id]).map { e.shifted(by: $0).stroke } }
+            return StillMark(n: entry.n, kind: entry.type, point: mark.point, strokes: own, earlier: before, size: size)
         }
     }
 

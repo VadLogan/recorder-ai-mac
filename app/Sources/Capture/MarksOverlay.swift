@@ -132,6 +132,7 @@ final class MarksOverlay {
     private let session: RecordingSession
     private let tap: DrawTap
     private let live: LiveStrokeView
+    private let follower: ContentFollower
 
     init(session: RecordingSession) {
         self.session = session
@@ -144,6 +145,7 @@ final class MarksOverlay {
         let marksView = NSHostingView(rootView: MarksLayer(marks: session.marks, size: session.target.rect.size, area: session.area))
         let live = LiveStrokeView(marks: session.marks, area: session.area)
         self.live = live
+        follower = ContentFollower(marks: session.marks)
         handler.redraw = { [weak live] in live?.needsDisplay = true }
         let content = NSView(frame: NSRect(origin: .zero, size: session.target.rect.size))
         for view in [marksView, live] {
@@ -175,6 +177,7 @@ final class MarksOverlay {
 
     func close() {
         tap.stop()
+        follower.close()
         session.tick = nil
         panel.orderOut(nil)
     }
@@ -192,7 +195,7 @@ final class MarksOverlay {
 
 /// Designs 1–2 (031 canvas, as 042 changes them): 8 pt dots and 3 pt strokes, always solid orange. Area points.
 /// Finished marks only: the stroke being drawn is `LiveStrokeView`, on top.
-/// Only the marks made on the window in front, where that window is now and clipped to it (B-049).
+/// Only the marks made on the window in front, where that window and their content are now, clipped to it (B-049, B-066).
 struct MarksLayer: View {
     let marks: RecordingMarks
     let size: CGSize
@@ -204,16 +207,19 @@ struct MarksLayer: View {
         let clip = shown.clip ?? CGRect(origin: .zero, size: size)
         ZStack(alignment: .topLeading) {
             Color.clear.frame(width: size.width, height: size.height)
-            ForEach(shown.marks, id: \.mark.id) { n, mark in
+            ForEach(shown.marks, id: \.mark.id) { n, mark, view in
                 Group { if mark.kind == .click { dot(mark) } else { stroke(mark.stroke) } }
+                    .mask(alignment: .topLeading) { window(view ?? clip) }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Mark \(n), \(mark.kind == .click ? "point" : "drawing")")
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .mask(alignment: .topLeading) { Rectangle().frame(width: clip.width, height: clip.height).offset(x: clip.minX, y: clip.minY) }
+        .mask(alignment: .topLeading) { window(clip) }
         .allowsHitTesting(false)
     }
+
+    private func window(_ r: CGRect) -> some View { Rectangle().frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY) }
 
     private func dot(_ mark: RecordingMarks.Mark) -> some View {
         let p = mark.point ?? .zero

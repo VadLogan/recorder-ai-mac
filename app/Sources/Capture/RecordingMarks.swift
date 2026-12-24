@@ -71,6 +71,27 @@ final class RecordingMarks {
         var element: RecordingMark.Element?
         /// The window it was made on (B-049), nil when there was none. In memory only: not in the package.
         var window: Owner?
+        /// Where the content it was made on is now (B-066); nil when it can't be told, and the mark stays put in its window.
+        /// In memory only.
+        var content: Content?
+        /// How far the content of each earlier mark had scrolled when this one was made, for this mark's still; out of sight: left out.
+        var earlier: [UUID: CGVector]?
+
+        /// `shift`: how far the content scrolled in its window since the mark was made. `viewport`: the scrolling view it is in,
+        /// in window points. `lags`: the app reports the place late while scrolling (Chromium).
+        struct Content: Equatable, Sendable {
+            var shift: CGVector
+            var inSight: Bool
+            let viewport: CGRect
+            let lags: Bool
+        }
+
+        /// Where to look for what the mark is on: a dot's point; a drawing's middle (often around something), then its path.
+        var places: [CGPoint] {
+            if let point { return [point] }
+            guard let b = bounds else { return [] }
+            return [CGPoint(x: b.midX, y: b.midY), stroke[0], stroke[stroke.count / 2], stroke[stroke.count - 1]]
+        }
 
         /// A window and, `offset`, what turns the mark's area points into points from that window's origin.
         struct Owner: Equatable, Sendable {
@@ -108,6 +129,10 @@ final class RecordingMarks {
     @ObservationIgnored var liveStroke: [CGPoint] = []
     /// The window the live stroke is drawn on (B-049).
     @ObservationIgnored var liveWindow: Mark.Owner?
+    /// A scroll is going on, or was a moment ago (B-066): marks whose place comes late hide.
+    var scrolling = false
+    /// Called with each new mark (B-066: what it sits on is looked up). From the Draw tap too: keep it cheap.
+    @ObservationIgnored var onAdd: (Mark) -> Void = { _ in }
     /// The window in front now (B-049), refreshed each tick (`refreshFront`). Marks show only over their own window.
     private(set) var front: AppWindow?
     /// Window lookups, injectable for tests: the front window, and the window under a click (Quartz global).
@@ -126,23 +151,57 @@ final class RecordingMarks {
         return true
     }
 
-    /// The marks to show now (B-049), with their numbers: only those made on the front window, moved to where it is now,
-    /// in points of the capture area `area` (Quartz global, now). `clip` is that window's frame in the same points.
-    func visible(in area: CGRect) -> (marks: [(n: Int, mark: Mark)], clip: CGRect?) {
-        let shown = marks.enumerated().compactMap { i, m -> (n: Int, mark: Mark)? in
-            guard m.window?.id == front?.id else { return nil }
-            guard let w = m.window, let f = front else { return (i + 1, m) }
-            return (i + 1, m.shifted(by: CGVector(dx: w.offset.dx + f.frame.minX - area.minX, dy: w.offset.dy + f.frame.minY - area.minY)))
+    /// Where the content of a mark is now (B-066).
+    func place(_ id: UUID, _ content: Mark.Content) {
+        guard let i = marks.firstIndex(where: { $0.id == id }), marks[i].content != content else { return }
+        marks[i].content = content
+    }
+
+    /// What a new mark sits on, found a moment after it was made: by now the earlier marks' places are right too.
+    func attach(_ id: UUID, _ content: Mark.Content) {
+        place(id, content)
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        marks[i].earlier = scrolled(marks[..<i])
+    }
+
+    /// How far the content of each mark in sight has scrolled since it was made.
+    private func scrolled(_ marks: some Sequence<Mark>) -> [UUID: CGVector] {
+        Dictionary(uniqueKeysWithValues: marks.compactMap { m in
+            m.content?.inSight == false ? nil : (m.id, m.content?.shift ?? .zero)
+        })
+    }
+
+    private func add(_ mark: Mark) -> Mark {
+        var mark = mark
+        mark.earlier = scrolled(marks)
+        marks.append(mark)
+        onAdd(mark)
+        return mark
+    }
+
+    /// The marks to show now (B-049), with their numbers: only those made on the front window, moved to where it and their
+    /// content (B-066) are now, in points of the capture area `area` (Quartz global, now). `clip` is that window's frame in the
+    /// same points; a scrolled mark's own `clip` is the view it scrolls in, so it never shows over a toolbar.
+    func visible(in area: CGRect) -> (marks: [(n: Int, mark: Mark, clip: CGRect?)], clip: CGRect?) {
+        let shown = marks.enumerated().compactMap { i, m -> (n: Int, mark: Mark, clip: CGRect?)? in
+            guard m.window?.id == front?.id, m.content?.inSight != false, !(scrolling && m.content?.lags == true) else { return nil }
+            guard let w = m.window, let f = front else { return (i + 1, m, nil) }
+            let origin = CGVector(dx: f.frame.minX - area.minX, dy: f.frame.minY - area.minY)
+            let shift = m.content?.shift ?? .zero
+            return (i + 1, m.shifted(by: CGVector(dx: w.offset.dx + origin.dx + shift.dx, dy: w.offset.dy + origin.dy + shift.dy)),
+                    shift == .zero ? nil : m.content?.viewport.offsetBy(dx: origin.dx, dy: origin.dy))
         }
         return (shown, front.map { $0.frame.offsetBy(dx: -area.minX, dy: -area.minY) })
     }
 
-    /// The topmost mark at an area point made on `window`, if any (window points, so the area may have moved since).
+    /// The topmost mark at an area point made on `window`, if any (window points, so the area may have moved since), where its
+    /// content is now (B-066).
     func hit(_ p: CGPoint, on window: Mark.Owner? = nil) -> UUID? {
         func local(_ q: CGPoint, _ o: Mark.Owner?) -> CGPoint { CGPoint(x: q.x + (o?.offset.dx ?? 0), y: q.y + (o?.offset.dy ?? 0)) }
         let p = local(p, window)
         return marks.last { m in
-            guard m.window?.id == window?.id else { return false }
+            guard m.window?.id == window?.id, m.content?.inSight != false else { return false }
+            let m = m.shifted(by: m.content?.shift ?? .zero)
             if let c = m.point.map({ local($0, m.window) }) { return hypot(p.x - c.x, p.y - c.y) <= Self.reach }
             let s = m.stroke.map { local($0, m.window) }
             return zip(s, s.dropFirst()).contains { Self.distance(p, $0, $1) <= Self.reach }
@@ -168,8 +227,7 @@ final class RecordingMarks {
         guard tool == .point, click.button == .left, !onOwnWindow else { return nil }
         let window = global.flatMap { g in Mark.Owner(lookupWindow(g), areaOrigin: CGPoint(x: g.x - point.x, y: g.y - point.y)) }
         guard hit(point, on: window) == nil else { return nil }
-        marks.append(Mark(kind: .click, t: click.t, point: point, element: element(), window: window))
-        return marks.last
+        return add(Mark(kind: .click, t: click.t, point: point, element: element(), window: window))
     }
 
     /// A finished Draw stroke, area points. Draw stays selected.
@@ -178,8 +236,7 @@ final class RecordingMarks {
         liveStroke = []
         liveWindow = nil
         guard stroke.count > 1 else { return nil }
-        marks.append(Mark(kind: .drawing, t: t, stroke: stroke, window: window))
-        return marks.last
+        return add(Mark(kind: .drawing, t: t, stroke: stroke, window: window))
     }
 }
 

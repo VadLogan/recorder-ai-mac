@@ -69,4 +69,15 @@ extension StillMarkerTests {
         let ring = StillMarker.draw(stills[3], on: white())
         XCTAssertTrue(rgb(ring, 400, 100)[2] < 200 && rgb(ring, 400, 300)[2] < 200, "a click's still shows the drawings before it")
     }
+
+    /// B-066: the page scrolled between the marks: an earlier stroke is on a later still where its content was then,
+    /// and not at all while that was out of sight.
+    func testEarlierStrokesAreWhereTheirContentWas() {
+        let a = line(200, t: 1), b = line(250, t: 2)
+        var click = RecordingMarks.Mark(kind: .click, t: 3, point: CGPoint(x: 200, y: 20))
+        click.earlier = [a.id: CGVector(dx: 0, dy: -120)]
+        let still = PackageWriter.stillMarks(kept([a, b, click]), size: size)[2]
+        XCTAssertEqual(still.earlier, [[CGPoint(x: 50, y: 80), CGPoint(x: 350, y: 80)]])
+        XCTAssertEqual(still.point, CGPoint(x: 200, y: 20))
+    }
 }

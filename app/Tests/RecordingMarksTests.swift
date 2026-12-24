@@ -275,6 +275,99 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertTrue(marks.visible(in: area).marks.isEmpty, "window closed: hidden")
     }
 
+    /// B-066: a mark belongs to the content it was made on. It moves when that scrolls, hides while it is out of sight and
+    /// comes back with it; a mark on content that doesn't scroll stays. The recorded mark itself never changes.
+    func testMarksScrollWithTheirContent() {
+        let marks = RecordingMarks()
+        let w = AppWindow(id: 1, pid: 10, frame: area)
+        marks.lookupFront = { w }
+        marks.lookupWindow = { _ in w }
+        marks.refreshFront()
+        func click(_ x: Double, _ y: Double) -> RecordingMarks.Mark {
+            marks.click(Click(t: 1, x: x, y: y, button: .left), onOwnWindow: false, at: CGPoint(x: area.minX + x, y: area.minY + y))!
+        }
+        let dot = click(80, 200), fixed = click(80, 20)
+        let stroke = marks.addDrawing([CGPoint(x: 50, y: 220), CGPoint(x: 90, y: 220)], t: 2, window: .init(w, areaOrigin: area.origin))!
+        let page = CGRect(x: 0, y: 40, width: 400, height: 260)
+        func scroll(_ dy: CGFloat, inSight: Bool = true) {
+            for m in [dot, stroke] { marks.place(m.id, .init(shift: CGVector(dx: 0, dy: dy), inSight: inSight, viewport: page, lags: false)) }
+        }
+        scroll(-120)
+        XCTAssertEqual(marks.visible(in: area).marks.map(\.n), [1, 2, 3])
+        XCTAssertEqual(marks.visible(in: area).marks[0].mark.point, CGPoint(x: 80, y: 80), "scrolled with the page")
+        XCTAssertEqual(marks.visible(in: area).marks[1].mark.point, CGPoint(x: 80, y: 20), "not on the page: stays")
+        XCTAssertEqual(marks.visible(in: area).marks[2].mark.stroke, [CGPoint(x: 50, y: 100), CGPoint(x: 90, y: 100)])
+        XCTAssertEqual(marks.visible(in: area).marks[0].clip, page, "never drawn over the toolbar above the page")
+        XCTAssertNil(marks.visible(in: area).marks[1].clip)
+        XCTAssertEqual(marks.hit(CGPoint(x: 80, y: 80), on: dot.window), dot.id, "a click on the dot where it is now")
+        XCTAssertNil(marks.hit(CGPoint(x: 80, y: 200), on: dot.window), "nothing where it was: a new mark can go there")
+
+        let later = click(300, 100)
+        XCTAssertEqual(later.earlier?[stroke.id], CGVector(dx: 0, dy: -120), "where the drawing was when this mark was made")
+
+        scroll(-400, inSight: false)
+        XCTAssertEqual(marks.visible(in: area).marks.map(\.n), [2, 4], "scrolled out of sight: hidden")
+        XCTAssertNil(marks.hit(CGPoint(x: 80, y: 80), on: dot.window))
+        XCTAssertNil(click(300, 140).earlier?[stroke.id], "not on that mark's still")
+
+        scroll(0)
+        XCTAssertEqual(marks.visible(in: area).marks.map(\.n), [1, 2, 3, 4, 5], "scrolled back: shown again")
+        XCTAssertEqual(marks.visible(in: area).marks[0].mark.point, CGPoint(x: 80, y: 200))
+        XCTAssertEqual(marks.marks[0].point, CGPoint(x: 80, y: 200), "the recorded mark is unchanged")
+        XCTAssertEqual(marks.marks[1].id, fixed.id)
+    }
+
+    /// B-066: Chrome reports scrolled positions up to half a second late, so its marks hide while the page scrolls.
+    func testMarksOnLateContentHideWhileItScrolls() {
+        let marks = RecordingMarks()
+        let m = marks.click(Click(t: 1, x: 80, y: 60, button: .left), onOwnWindow: false)!
+        marks.place(m.id, .init(shift: .zero, inSight: true, viewport: area, lags: true))
+        marks.scrolling = true
+        XCTAssertTrue(marks.visible(in: area).marks.isEmpty)
+        marks.scrolling = false
+        XCTAssertEqual(marks.visible(in: area).marks.count, 1)
+        marks.place(m.id, .init(shift: .zero, inSight: true, viewport: area, lags: false))
+        marks.scrolling = true
+        XCTAssertEqual(marks.visible(in: area).marks.count, 1, "Safari and native apps report it at once: marks follow live")
+    }
+
+    /// B-066: scrolling another window doesn't touch the marks.
+    func testOnlyAScrollOverTheMarkedWindowCounts() {
+        let marks = RecordingMarks()
+        marks.lookupFront = { [area] in AppWindow(id: 1, pid: 10, frame: area) }
+        marks.refreshFront()
+        let follower = ContentFollower(marks: marks)
+        defer { follower.close() }
+        follower.scrolled(at: CGPoint(x: 600, y: 100))
+        XCTAssertFalse(marks.scrolling)
+        follower.scrolled(at: CGPoint(x: 200, y: 100))
+        XCTAssertTrue(marks.scrolling)
+    }
+
+    /// B-066: how far an element moved, from its frame when the mark was made and now. Numbers as measured in Chrome 159
+    /// (viewport 713 pt high from y 147), which cuts frames off at the viewport, and in WebKit and AppKit, which don't.
+    func testShiftOfAScrolledElement() {
+        let page = CGRect(x: 40, y: 147, width: 800, height: 713)
+        func shift(_ a: CGRect, _ b: CGRect, cuts: Bool = true) -> CGFloat? { ContentAnchor.shift(from: a, to: b, viewport: page, cuts: cuts)?.dy }
+        let text = CGRect(x: 60, y: 669, width: 89, height: 19)
+        XCTAssertEqual(shift(text, text.offsetBy(dx: 0, dy: -388)), -388)
+        XCTAssertNil(shift(text, CGRect(x: 60, y: 147, width: 89, height: 1)), "out of sight: Chrome leaves it at the edge, 1 pt high")
+        let card = CGRect(x: 60, y: 300, width: 745, height: 200)
+        XCTAssertEqual(shift(card, CGRect(x: 60, y: 147, width: 745, height: 53)), -300, "cut at the top: the bottom edge tells")
+        XCTAssertEqual(shift(card, CGRect(x: 60, y: 760, width: 745, height: 100)), 460, "cut at the bottom: the top edge tells")
+        let cut = CGRect(x: 60, y: 147, width: 745, height: 53)
+        XCTAssertEqual(shift(cut, CGRect(x: 60, y: 200, width: 745, height: 200)), 200, "marked while cut at the top, then scrolled into view")
+        XCTAssertEqual(shift(card, CGRect(x: 60, y: 280, width: 745, height: 260)), -20, "it grew: its top edge tells")
+        let list = CGRect(x: 40, y: 147, width: 800, height: 9100)
+        XCTAssertEqual(shift(list, CGRect(x: 40, y: -1473, width: 800, height: 8401), cuts: false), -1620, "AppKit re-estimates a long text's height")
+        XCTAssertEqual(shift(text, CGRect(x: 60, y: -951, width: 89, height: 19), cuts: false), -1620)
+
+        XCTAssertFalse(ContentAnchor.isUsable(page, viewport: page), "fills the page: it never seems to move")
+        XCTAssertFalse(ContentAnchor.isUsable(CGRect(x: 60, y: 147, width: 89, height: 1), viewport: page))
+        XCTAssertTrue(ContentAnchor.isUsable(text, viewport: page))
+        XCTAssertTrue(ContentAnchor.isUsable(list, viewport: page), "longer than the page: its real frame")
+    }
+
     func testSaidIsSplitByMarkTimes() {
         let t = [TranscriptSegment(start: 0, end: 2, text: "Before."), TranscriptSegment(start: 3, end: 5, text: "First."),
                  TranscriptSegment(start: 5.5, end: 6, text: "Also first."), TranscriptSegment(start: 9, end: 12, text: "Last.")]
