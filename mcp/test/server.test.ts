@@ -157,12 +157,12 @@ test("error: anything else thrown", async () => {
 });
 
 // Agent status side channel (010). Recordings live in <tmp>/recordings, status in <tmp>/agent.
-async function statusSetup() {
+async function statusSetup(project: string | null = "/work/shop-web") {
   const base = await mkdtemp(join(tmpdir(), "recorder-"));
   const root = join(base, "recordings");
   await cp(FIXTURE, join(root, ID), { recursive: true });
   const dir = agentDir(root);
-  const status = agentStatus(dir, 4242);
+  const status = agentStatus(dir, 4242, project);
   const writes: unknown[] = [];
   const write = status.write;
   status.write = (p) => (writes.push(p), write(p));
@@ -175,7 +175,7 @@ const readStatus = async (dir: string) => JSON.parse(await readFile(join(dir, "4
 test("status file is written on initialize with the client name", async () => {
   const { dir } = await statusSetup();
   const s = await readStatus(dir);
-  expect(s).toMatchObject({ pid: 4242, client: "claude-code", reading: null });
+  expect(s).toMatchObject({ pid: 4242, client: "claude-code", reading: null, project: "/work/shop-web" });
   expect(s.startedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
 });
 
@@ -187,7 +187,17 @@ test("get_recording sets reading, clears it and appends to reads.jsonl", async (
   expect((await readStatus(dir)).reading).toBeNull();
   const lines = (await readFile(join(dir, "reads.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
   expect(lines).toHaveLength(1);
-  expect(lines[0]).toMatchObject({ id: ID, frames: 4 });
+  expect(lines[0]).toMatchObject({ id: ID, frames: 4, project: "/work/shop-web" });
+});
+
+test("a session outside a project says so, and no tool's output names the project", async () => {
+  const { dir, client } = await statusSetup(null);
+  await client.callTool({ name: "get_recording", arguments: {} });
+  expect((await readStatus(dir)).project).toBeNull();
+  expect(JSON.parse((await readFile(join(dir, "reads.jsonl"), "utf8")).trim()).project).toBeNull();
+  const inProject = await statusSetup();
+  const r = await inProject.client.callTool({ name: "get_recording", arguments: {} });
+  expect(texts(r).join("\n")).not.toContain("shop-web");
 });
 
 test("a failing get_recording clears reading and logs no read", async () => {

@@ -25,6 +25,7 @@ import {
   damaged,
   recordingsDir,
 } from "./package";
+import { projectFolder } from "./project";
 
 // ponytail: fixed cap, tune during the eval (plan, Decisions); add a tool argument if agents need more.
 export const MAX_FRAMES = 20;
@@ -208,15 +209,15 @@ export function withEstimate(content: Content, w: number, h: number): Content {
 
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
-/** Status side channel the app watches: `<pid>.json` (who is connected, what it reads) and `reads.jsonl`. */
+/** Status side channel the app watches: `<pid>.json` (who is connected, in which project, what it reads) and `reads.jsonl`. */
 export const agentDir = (root: string) => join(dirname(root), "agent");
 
 export type AgentStatus = ReturnType<typeof agentStatus>;
 
 /** Bookkeeping only: every failure is logged to stderr and swallowed so tools never fail because of it. */
-export function agentStatus(dir: string, pid = process.pid) {
+export function agentStatus(dir: string, pid = process.pid, project = projectFolder()) {
   const file = join(dir, `${pid}.json`);
-  let state = { pid, client: null as string | null, startedAt: now(), reading: null as string | null };
+  let state = { pid, client: null as string | null, startedAt: now(), reading: null as string | null, project };
   let queue = Promise.resolve();
   const safe = (what: string, f: () => Promise<void>) =>
     (queue = queue.then(f).catch((e) => console.error(`recorder: agent status ${what} failed: ${e}`)));
@@ -235,7 +236,7 @@ export function agentStatus(dir: string, pid = process.pid) {
     read: (id: string, frames: number) =>
       safe("append", async () => {
         await mkdir(dir, { recursive: true });
-        await appendFile(join(dir, "reads.jsonl"), JSON.stringify({ id, at: now(), frames }) + "\n");
+        await appendFile(join(dir, "reads.jsonl"), JSON.stringify({ id, at: now(), frames, project }) + "\n");
       }),
     remove: () => {
       try {
