@@ -49,9 +49,11 @@ export function projectFolder(
   try {
     const dir = real(env.CLAUDE_PROJECT_DIR || cwd());
     if (!dir) return null;
-    const project = repoTop(dir);
     const homeDir = real(home) ?? home;
-    if (project === "/" || project === homeDir) return null;
+    const refused = (path: string) => path === "/" || path === homeDir;
+    const top = repoTop(dir);
+    const project = refused(top) ? dir : top; // a home folder kept in git doesn't hide the folders in it (B-060)
+    if (refused(project)) return null;
     const inside = (parent: string) => project === parent || project.startsWith(parent + sep);
     return [join(homeDir, "Library"), ...temporary].some((p) => inside(real(p) ?? p)) ? null : project;
   } catch (e) {

@@ -67,6 +67,22 @@ test("no project for /, home, ~/Library, temporary folders and a missing folder"
   for (const dir of ["/", homedir(), base, "/tmp"]) expect(projectFolder({ CLAUDE_PROJECT_DIR: dir })).toBeNull();
 });
 
+test("B-060: a repo at home doesn't hide the folders in it", async () => {
+  const dotfiles = join(base, "dotfiles"), at = (dir: string, temporary: string[] = []) =>
+    projectFolder({ CLAUDE_PROJECT_DIR: join(dotfiles, dir) }, () => "/nowhere", dotfiles, temporary);
+  for (const dir of ["notes/deep", "Library/scratch", "tmp/x", "app/src"]) await mkdir(join(dotfiles, dir), { recursive: true });
+  git(dotfiles, "init", "-q");
+  git(dotfiles, "commit", "-q", "--allow-empty", "-m", "first");
+  git(join(dotfiles, "app"), "init", "-q");
+  git(dotfiles, "worktree", "add", "-q", join(dotfiles, "tree"));
+  expect(at("notes/deep")).toBe(join(dotfiles, "notes/deep"));
+  expect(at("app/src")).toBe(join(dotfiles, "app"));
+  expect(at("tree")).toBe(join(dotfiles, "tree"));
+  expect(at(".")).toBeNull();
+  expect(at("Library/scratch")).toBeNull();
+  expect(at("tmp/x", [join(dotfiles, "tmp")])).toBeNull();
+});
+
 test("a folder that only starts like ~/Library or a temporary one is a project", async () => {
   await mkdir(join(home, "Library2"));
   expect(folder(join(home, "Library2"))).toBe(join(home, "Library2"));
