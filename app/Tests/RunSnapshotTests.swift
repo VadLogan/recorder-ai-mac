@@ -170,4 +170,28 @@ final class RunSnapshotTests: XCTestCase {
         runs.stop(job.itemID)
         try await shot(try page(job, marks), "claude-stopped")
     }
+
+    /// Task 11: a long plan, the mode in amber once it asks less, and a refused one.
+    func testModes() async throws {
+        let job = try made.job(), runs = fake.runs, project = fake.path(1)
+        let marks = try XCTUnwrap(MarksModel(dir: job.folder, size: CGSize(width: 1280, height: 800)))
+        let steps = (1...14).map { "\($0). Change step \($0) of the form in `src/login/LoginForm.tsx`, and run its test." }.joined(separator: "\\n")
+        let plan = "# Login flow fixes\\n\\nThe button says “Submit” and the spinner never stops after a wrong password.\\n\\n\(steps)"
+        fake.store.setMode(.plan, of: project)
+        try fake.replay([
+            "<", #"{"type":"system","subtype":"init","permissionMode":"plan"}"#, AgentStreamTests.said("I’ll read the form first, then write a plan."),
+            #"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"\#(plan)"}}}"#, "<",
+            #"{"type":"system","subtype":"status","permissionMode":"acceptEdits"}"#, AgentStreamTests.said("I start with the button."), "<",
+            #"{"type":"control_response","response":{"subtype":"error","request_id":"mode-1","error":"Cannot set permission mode to auto: auto mode disabled by settings"}}"#,
+        ])
+        runs.start(job.itemID, in: project, command: HandOffCard.command(job, .left([2, 3])))
+        let run = try XCTUnwrap(runs.run(of: job.itemID))
+        try await waitUntil("a plan") { run.stream?.requests.isEmpty == false }
+        try await shot(try page(job, marks), "mode-plan")
+        run.stream?.allow("r1", .goOn(.acceptEdits))
+        try await waitUntil("approved") { run.record.mode == .acceptEdits }
+        runs.choose(.auto, for: job.itemID)
+        try await waitUntil("refused") { run.refusal != nil }
+        try await shot(try page(job, marks), "mode-refused")
+    }
 }

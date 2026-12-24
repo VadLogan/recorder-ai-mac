@@ -191,7 +191,7 @@ struct RunProblemCard: View {
             case .notInstalled:
                 Button("How to Install") { NSWorkspace.shared.open(AgentLauncher.installHelp) }
                 Button("Try Again") { runs.resume(run.item) }
-            case .folderGone, .openElsewhere: Button("Try Again") { runs.resume(run.item) }
+            case .folderGone, .openElsewhere, .refused: Button("Try Again") { runs.resume(run.item) }
             case .signedOut:
                 Button("Sign In in Terminal") { runs.resume(run.item, in: .terminal) }
                 Button("Try Again") { runs.resume(run.item) }
@@ -211,6 +211,8 @@ struct RunProblemCard: View {
         case .signedOut: ("You’re signed out of Claude Code", "Sign in once in Terminal, then try again here.")
         case let .usageLimit(resets):
             ("Usage limit reached", (resets.map { "Your plan’s limit resets \(when($0, now)). " } ?? "") + "Continue picks up where Claude stopped.")
+        case let .refused(mode):
+            ("Claude Code can’t use \(mode.title) here", "It went for a mode that may do more, so Recorder ended it. Pick another mode below, or try again.")
         case .crashed: ("Claude Code stopped unexpectedly", "What it changed is still in your project. Continue picks up where it stopped.")
         case let .failed(text): ("Claude stopped with an error", text.isEmpty ? "What it changed is still in your project." : text)
         case .unreadable: ("Recorder can’t follow this run", "Claude Code sent something Recorder doesn’t know, maybe after an update. The Terminal view shows its own screen.")
@@ -266,6 +268,13 @@ struct RunCard: View {
             .foregroundStyle(Palette.secondary)
             .help((record.project as NSString).abbreviatingWithTildeInPath)
             .accessibilityElement(children: .combine)
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.secondary)
+                Text(record.mode.title).font(.system(size: 13)).foregroundStyle(record.mode == .manual || record.mode == .plan ? Palette.secondary : record.mode.color)
+            }
+            .help(record.mode.detail)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Mode: \(record.mode.title)")
             HStack(spacing: 8) {
                 if record.state.isLive {
                     Button("Stop") { runs.stop(run.item) }.buttonStyle(DarkButton(destructive: true, fill: true, padding: 8)).frame(width: 90)

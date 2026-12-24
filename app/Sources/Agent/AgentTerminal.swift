@@ -26,19 +26,21 @@ final class AgentTerminal {
     @ObservationIgnored private var startedAt = Date.distantPast
     @ObservationIgnored private(set) var wasListed = false
     @ObservationIgnored private var wasBusy = false
+    /// How long the session's file was at the start: the mode is read from what comes after. Nil once that is settled.
+    @ObservationIgnored var logStart: Int?
 
     init(defaults: UserDefaults = .standard) {
         view = RunTerminalView(defaults: defaults)
         view.onEnd = { [weak self] in self?.processEnded() }
     }
 
-    static func arguments(resuming: Bool, session: String, message: String?) -> [String] {
+    static func arguments(resuming: Bool, session: String, mode: RunMode, message: String?) -> [String] {
         // `auto`: Claude Code draws in the colours of the terminal it is in, for this run only; the user's setting stays.
-        [resuming ? "--resume" : "--session-id", session, "--permission-mode", "manual", "--settings", #"{"theme":"auto"}"#]
+        [resuming ? "--resume" : "--session-id", session, "--permission-mode", mode.rawValue, "--settings", #"{"theme":"auto"}"#]
             + (message.map { [$0] } ?? [])
     }
 
-    func start(_ claude: ClaudeCode, resuming: Bool, session: String, message: String?, in project: String) {
+    func start(_ claude: ClaudeCode, resuming: Bool, session: String, mode: RunMode, message: String?, in project: String) {
         guard !isRunning else { return }
         isRunning = true
         isStopping = false
@@ -46,7 +48,7 @@ final class AgentTerminal {
         wasListed = false
         wasBusy = false
         startedAt = .now
-        view.startProcess(executable: claude.path, args: Self.arguments(resuming: resuming, session: session, message: message),
+        view.startProcess(executable: claude.path, args: Self.arguments(resuming: resuming, session: session, mode: mode, message: message),
                           environment: claude.environment(terminal: true).map { "\($0.key)=\($0.value)" }, currentDirectory: project)
     }
 

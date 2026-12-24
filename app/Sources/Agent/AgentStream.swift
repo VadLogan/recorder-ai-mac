@@ -48,6 +48,8 @@ final class AgentStream {
             case command(String, why: String, notes: [String])
             case tool(name: String, input: String)
             case question([Question])
+            /// Plan mode's finished plan.
+            case plan(String)
         }
         let id: String
         let kind: Kind
@@ -57,13 +59,17 @@ final class AgentStream {
         fileprivate let always: [[String: Any]]
     }
 
-    enum Answer { case once, wholeRun, always }
+    enum Answer { case once, wholeRun, always, goOn(RunMode) }
 
     enum Event: Equatable {
         case state(RunState)
         /// Claude Code took the session up, so it can be resumed.
         case began
         case problem(RunProblem)
+        /// The mode the session is in now; `picked` when that is what the user asked for.
+        case mode(RunMode, picked: Bool)
+        /// Claude Code didn't take the mode, and why.
+        case refused(RunMode, String)
     }
 
     private(set) var entries: [Entry] = []
@@ -79,26 +85,35 @@ final class AgentStream {
     @ObservationIgnored private var denied = false
     @ObservationIgnored private var limit: (reached: Bool, resets: Date?) = (false, nil)
     @ObservationIgnored private var error = ""
+    /// The mode the process was started in, until it says which one it is in.
+    @ObservationIgnored private var asked: RunMode?
+    /// Changes of the mode Claude Code hasn't answered yet, by request.
+    @ObservationIgnored private var changes: [String: RunMode] = [:]
+    @ObservationIgnored private var changeCount = 0
 
     /// What `deny` tells Claude; a session read again knows the step by it.
     static let denial = "The user said no to this in Recorder. Don’t try it again in the same way; find another way or ask."
 
+    static let keepPlanning = "The user wants to keep planning and hasn’t approved this plan. Stay in plan mode."
+
     // MARK: The process
 
-    static func arguments(resuming: Bool, session: String) -> [String] {
-        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "manual",
+    static func arguments(resuming: Bool, session: String, mode: RunMode) -> [String] {
+        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", mode.rawValue,
          "--permission-prompt-tool", "stdio", resuming ? "--resume" : "--session-id", session]
     }
 
     /// Starts Claude Code; `message` is sent right away. False when it can't start.
-    func start(_ claude: ClaudeCode, resuming: Bool, session: String, message: String?, in project: String) -> Bool {
+    func start(_ claude: ClaudeCode, resuming: Bool, session: String, mode: RunMode, message: String?, in project: String) -> Bool {
         guard !isRunning else { return false }
         self.project = project
         denied = false
         error = ""
         limit = (false, nil)
+        asked = mode
+        changes = [:]
         let process = ClaudeProcess()
-        do { try process.run(claude, Self.arguments(resuming: resuming, session: session), in: project) } catch { return false }
+        do { try process.run(claude, Self.arguments(resuming: resuming, session: session, mode: mode), in: project) } catch { return false }
         self.process = process
         isRunning = true
         Task { [weak self] in
@@ -161,6 +176,7 @@ final class AgentStream {
             reply["updatedPermissions"] = [["type": "addRules", "rules": [["toolName": "Edit", "ruleContent": "./**"]], "behavior": "allow",
                                             "destination": "session"]]
         case .always: reply["updatedPermissions"] = request.always
+        case let .goOn(mode): reply["updatedPermissions"] = [["type": "setMode", "mode": mode.name, "destination": "session"]]
         }
         respond(request, reply)
     }
@@ -169,6 +185,21 @@ final class AgentStream {
         guard let request = requests.first(where: { $0.id == id }) else { return }
         denied = true
         respond(request, ["behavior": "deny", "message": Self.denial])
+    }
+
+    /// The plan stays a plan; `words` are what the user typed about it.
+    func keepPlanning(_ id: String, _ words: String = "") {
+        guard let request = requests.first(where: { $0.id == id }) else { return }
+        if !words.isEmpty { add(.user(words)) }
+        respond(request, ["behavior": "deny", "message": Self.keepPlanning + (words.isEmpty ? " Ask what they would like to change." : " They say: " + words)])
+    }
+
+    /// Asks Claude Code to go on in another mode; `onEvent` hears whether it does.
+    func change(to mode: RunMode) {
+        changeCount += 1
+        let id = "mode-\(changeCount)"
+        changes[id] = mode
+        process?.write(["type": "control_request", "request_id": id, "request": ["subtype": "set_permission_mode", "mode": mode.name]])
     }
 
     /// The next answer to the first request's questions; the last one sends them all.
@@ -256,8 +287,32 @@ final class AgentStream {
             requests.removeAll { $0.id == json["request_id"] as? String }
             answers = []
         case "result": result(json)
-        default: break // system messages, and kinds added later
+        case "system": if let name = json["permissionMode"] as? String { reported(name, atStart: json["subtype"] as? String == "init") }
+        case "control_response":
+            let response = json["response"] as? [String: Any]
+            guard let mode = (response?["request_id"] as? String).flatMap({ changes.removeValue(forKey: $0) }) else { break }
+            if response?["subtype"] as? String == "success" {
+                asked = nil
+                onEvent(.mode(mode, picked: true))
+            } else {
+                // "Cannot set permission mode to auto: auto mode disabled by settings"
+                let why = response?["error"] as? String ?? ""
+                onEvent(.refused(mode, why.range(of: ": ").map { String(why[$0.upperBound...]) } ?? why))
+            }
+        default: break // kinds added later
         }
+    }
+
+    /// The mode Claude Code is in. One it was started in and can't use, it replaces with another without a word.
+    private func reported(_ name: String, atStart: Bool) {
+        guard let mode = RunMode(reported: name) else { return unreadable("the mode \(name)") }
+        let wanted = asked
+        asked = nil
+        guard atStart, let wanted, wanted != mode else { return onEvent(.mode(mode, picked: false)) }
+        // Manual asks about all that these two wouldn't; anything else could do more than the user chose.
+        guard mode == .manual, wanted == .acceptEdits || wanted == .auto else { return onEvent(.problem(.refused(wanted))) }
+        onEvent(.mode(mode, picked: false))
+        onEvent(.refused(wanted, ""))
     }
 
     private func unreadable(_ why: String) {
@@ -344,6 +399,7 @@ final class AgentStream {
                     input["run_in_background"] as? Bool == true ? "It keeps running in the background." : nil,
                 ].compactMap(\.self))
             }
+        case "ExitPlanMode": return (input["plan"] as? String).map { .plan($0) }
         case "Edit", "MultiEdit", "Write":
             guard let path = input["file_path"] as? String else { return nil }
             return .edit(path: relative(path, to: project), diff: preview(name, input), inProject: isInside(path, project),
@@ -366,6 +422,9 @@ final class AgentStream {
         var step: Step
         switch Self.toolName(tool) {
         case "ToolSearch": return // Claude Code looking up its own tools
+        // The plan's own file, among Claude Code's; the plan itself is asked about.
+        case "Write" where Self.isPlan(path, project), "Edit" where Self.isPlan(path, project), "MultiEdit" where Self.isPlan(path, project): return
+        case "ExitPlanMode": step = Step(icon: "list.bullet.clipboard", title: "You approved the plan", activity: "Claude has a plan…")
         case "Read", "Grep", "Glob", "LS": return look(id, tool, path, input)
         case "Edit", "MultiEdit", "Write", "NotebookEdit":
             step = Step(icon: "pencil", title: "Edited \(file)", activity: "Editing \(file)…", path: path.map { Self.relative($0, to: project) })
@@ -423,7 +482,12 @@ final class AgentStream {
         let text = block["content"] as? String ?? content.compactMap { $0["text"] as? String }.joined(separator: "\n")
         let more = extra as? [String: Any] ?? [:], failed = block["is_error"] as? Bool == true
         step.isRunning = places.values.contains(place)
-        if text.contains(Self.denial) || extra as? String == "User rejected tool use" {
+        if step.icon == "list.bullet.clipboard" {
+            if failed { step.title = "You kept planning" } else { step.output = more["plan"] as? String ?? "" }
+        } else if failed, text.contains("denied because Claude Code is running in don't ask mode") {
+            step.title = "Not allowed: " + (step.path ?? step.title.replacingOccurrences(of: "Ran ", with: ""))
+            step.icon = "xmark.circle"
+        } else if text.contains(Self.denial) || extra as? String == "User rejected tool use" {
             step.title = step.path != nil ? "You denied the edit to \((step.path! as NSString).lastPathComponent)"
                 : step.icon == "questionmark.circle" ? "You didn’t answer" : "You denied: " + step.title.replacingOccurrences(of: "Ran ", with: "")
             step.icon = "xmark.circle"
@@ -445,7 +509,7 @@ final class AgentStream {
         } else if step.reads == nil, step.icon != "checkmark", step.icon != "book" {
             step.output = text
         }
-        if failed, step.note.isEmpty, step.icon != "xmark.circle", step.path == nil { step.note = "failed" }
+        if failed, step.note.isEmpty, !["xmark.circle", "list.bullet.clipboard"].contains(step.icon), step.path == nil { step.note = "failed" }
         step.output = String(step.output.prefix(20_000))
         entries[place].kind = .step(step)
     }
@@ -488,6 +552,11 @@ final class AgentStream {
             guard errno == ENOENT, lstat(known, &info) != 0, let last = parts.popLast() else { return nil }
             rest.insert(last, at: 0)
         }
+    }
+
+    /// The plan's own file, which plan mode keeps with Claude Code's.
+    private static func isPlan(_ path: String?, _ project: String) -> Bool {
+        path?.contains("/.claude/plans/") == true && !isInside(path!, project)
     }
 
     private static func isInside(_ path: String, _ project: String) -> Bool {

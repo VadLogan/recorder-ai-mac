@@ -96,6 +96,11 @@ final class HandOffCardTests: XCTestCase {
         XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 2), "2 sessions are open in shop-web. To use one of them, copy the command.")
         XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 1), "1 session is open in shop-web. To use it, copy the command.")
         XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 0), "Claude Code runs here, in shop-web. It asks before it changes anything.")
+        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 0, mode: .plan),
+                       "Claude Code runs here, in shop-web. It changes nothing until you approve its plan.")
+        for mode in RunMode.allCases where mode != .manual {
+            XCTAssertFalse(HandOffCard.hint(project: "shop-web", sessions: 0, mode: mode).contains("asks before"), "only true in Manual")
+        }
         XCTAssertEqual(HandOffCard.hint(project: nil, sessions: 0), "Pick a project to start Claude Code, or paste the command into it yourself.")
     }
 

@@ -1,0 +1,6 @@
+<
+<
+{"type": "control_response", "response": {"subtype": "error", "request_id": "mode-1", "error": "Cannot set permission mode to auto: auto mode disabled by settings", "error_code": "auto_mode_settings"}}
+{"type": "system", "subtype": "init", "permissionMode": "default"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hi! What can I help you with today? I can work in the current repo (it's on `master` with an untracked `.claude/` folder), or take on something else you have in mind."}]}, "parent_tool_use_id": null}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Hi! What can I help you with today? I can work in the current repo (it's on `master` with an untracked `.claude/` folder), or take on something else you have in mind."}

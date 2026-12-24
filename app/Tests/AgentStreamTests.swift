@@ -279,7 +279,7 @@ final class AgentStreamTests: XCTestCase {
             stream.consume(ClaudeProcess.parse(Data(#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make","description":"Builds it"\#(flags)}}}"#.utf8)))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: RunRequestCard(request: try XCTUnwrap(stream.requests.first), stream: stream, project: "shop"))
+            window.contentView = NSHostingView(rootView: RunRequestCard(request: try XCTUnwrap(stream.requests.first), stream: stream, project: "shop", mode: .manual))
             try await settle(0.5)
             return window
         }

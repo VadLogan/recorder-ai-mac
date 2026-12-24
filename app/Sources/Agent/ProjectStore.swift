@@ -46,6 +46,8 @@ final class ProjectStore {
         var readsSeen = 0
         /// Projects the user lets Claude Code work in, for the Claude view; `claude -p` doesn't ask (021). Absent in older files.
         var trusted: [String]?
+        /// The mode picked last for a project; Manual without one (021). Absent in older files.
+        var modes: [String: RunMode]?
     }
 
     let agent: AgentMonitor
@@ -121,6 +123,7 @@ final class ProjectStore {
             $0.links = $0.links.filter { $0.value.path != path }
             $0.removed[path] = time
             $0.trusted?.removeAll { $0 == path }
+            $0.modes?[path] = nil
         }
     }
 
@@ -129,6 +132,13 @@ final class ProjectStore {
     func trust(_ path: String) {
         guard !isTrusted(path) else { return }
         change { $0.trusted = ($0.trusted ?? []) + [path] }
+    }
+
+    /// The permission mode the project's next run starts in.
+    func mode(of path: String) -> RunMode { contents.modes?[path] ?? .manual }
+    func setMode(_ mode: RunMode, of path: String) {
+        guard mode != self.mode(of: path) else { return }
+        change { $0.modes = ($0.modes ?? [:]).merging([path: mode]) { $1 } }
     }
 
     /// A deleted item's link goes; Undo puts it back.

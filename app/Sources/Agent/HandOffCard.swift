@@ -59,10 +59,10 @@ struct HandOffCard: View {
     }
 
     /// Under the command: what Start does, or how to use a session that is open.
-    static func hint(project: String?, sessions n: Int) -> String {
+    static func hint(project: String?, sessions n: Int, mode: RunMode = .manual) -> String {
         guard let project else { return "Pick a project to start Claude Code, or paste the command into it yourself." }
         switch n {
-        case 0: return "Claude Code runs here, in \(project). It asks before it changes anything."
+        case 0: return "Claude Code runs here, in \(project). \(mode.hint)"
         case 1: return "1 session is open in \(project). To use it, copy the command."
         default: return "\(n) sessions are open in \(project). To use one of them, copy the command."
         }
@@ -97,6 +97,12 @@ struct HandOffCard: View {
                 Button(action: choose) { Label("Choose Folder…", systemImage: "folder") }.buttonStyle(PrimaryButton())
             } else {
                 popup(project)
+                if let project {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mode").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.secondary)
+                        ModeMenu(mode: projects.mode(of: project.path)) { projects.setMode($0, of: project.path) }
+                    }
+                }
                 if let question = runs.questions[job.itemID] {
                     RunQuestionCard(question: question, runs: runs)
                 } else {
@@ -111,7 +117,8 @@ struct HandOffCard: View {
             } else if isLive {
                 small("Claude is working on this \(job.isMeeting ? "meeting" : "recording") now.", Palette.tertiary)
             } else if !projects.available.isEmpty, !isPaused {
-                small(Self.hint(project: project?.name, sessions: project.map { projects.sessions(in: $0.path) } ?? 0), Palette.tertiary)
+                small(Self.hint(project: project?.name, sessions: project.map { projects.sessions(in: $0.path) } ?? 0,
+                                mode: project.map { projects.mode(of: $0.path) } ?? .manual), Palette.tertiary)
             }
         }
         .padding(16)
@@ -205,16 +212,18 @@ struct PrimaryButton: ButtonStyle {
     }
 }
 
-/// Design 021: a popup button's face: a folder, the choice and a chevron.
+/// Design 021: a popup button's face: an icon, the choice and a chevron.
 struct PopupLabel: View {
     let title: String
     let size: CGFloat
     let height: CGFloat
+    var icon: String? = "folder"
+    var color = Palette.cream
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "folder").font(.system(size: size, weight: .medium)).foregroundStyle(Palette.secondary)
-            Text(title).font(.system(size: size, weight: .medium)).foregroundStyle(Palette.cream).lineLimit(1).truncationMode(.tail)
+            if let icon { Image(systemName: icon).font(.system(size: size, weight: .medium)).foregroundStyle(Palette.secondary) }
+            Text(title).font(.system(size: size, weight: .medium)).foregroundStyle(color).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
             Image(systemName: "chevron.down").font(.system(size: size - 3, weight: .bold)).foregroundStyle(Palette.secondary)
         }

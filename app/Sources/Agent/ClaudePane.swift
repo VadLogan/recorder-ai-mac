@@ -38,7 +38,8 @@ struct ClaudePane: View {
     /// What stands below the log: a request, why it stopped, or what Claude does now.
     @ViewBuilder private var ending: some View {
         if let stream = run.stream, let request = stream.requests.first {
-            RunRequestCard(request: request, stream: stream, project: runs.projectName(run.record.project)).id("\(request.id) \(stream.answers.count)")
+            RunRequestCard(request: request, stream: stream, project: runs.projectName(run.record.project), mode: run.record.mode)
+                .id("\(request.id) \(stream.answers.count)")
         } else if let problem = run.problem {
             RunProblemCard(problem: problem, run: run, runs: runs).disabled(isPaused)
         } else if run.state == .stopped, !run.record.moved {
@@ -194,6 +195,7 @@ struct RunRequestCard: View {
     let request: AgentStream.Request
     let stream: AgentStream
     let project: String
+    let mode: RunMode
     /// Picked so far, for a question that takes several.
     @State private var picked: [String] = []
 
@@ -206,7 +208,8 @@ struct RunRequestCard: View {
                 if everywhere { note("It replaces every match in the file.") }
                 if !inProject { note("This file is outside \(project).") }
                 buttons {
-                    if inProject { Button("Allow All Edits in This Run") { stream.allow(request.id, .wholeRun) }.buttonStyle(DarkButton()) }
+                    // The other modes don't ask about these edits, or go by more than a rule.
+                    if inProject, mode == .manual { Button("Allow All Edits in This Run") { stream.allow(request.id, .wholeRun) }.buttonStyle(DarkButton()) }
                 }
             }
         case let .command(command, why, notes):
@@ -221,6 +224,16 @@ struct RunRequestCard: View {
             RequestCard(title: "Allow Claude to use \(name)?") {
                 MonoBox(text: input)
                 buttons { always }
+            }
+        case let .plan(plan):
+            RequestCard(title: "Claude has a plan") {
+                MonoBox(text: plan, limit: 360)
+                note("Approve it and choose how Claude goes on, or say below what to change.")
+                HStack(spacing: 8) {
+                    Button("Approve in Manual") { stream.allow(request.id, .goOn(.manual)) }.buttonStyle(PrimaryButton(height: 34, fill: false))
+                    Button("Approve in Accept Edits") { stream.allow(request.id, .goOn(.acceptEdits)) }.buttonStyle(DarkButton())
+                    Button("Keep Planning") { stream.keepPlanning(request.id) }.buttonStyle(DarkButton(clear: true))
+                }
             }
         case let .question(questions):
             let question = questions[min(stream.answers.count, questions.count - 1)]
@@ -291,6 +304,21 @@ private struct MessageField: View {
     let runs: AgentRuns
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let refusal = run.refusal {
+                Label(refusal, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Palette.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onAppear { AccessibilityNotification.Announcement(refusal).post() }
+                    .id(refusal)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                ModeMenu(mode: run.record.mode, height: 42) { runs.choose($0, for: run.item) }.fixedSize()
+                field
+            }
+        }
+    }
+
+    private var field: some View {
         HStack(spacing: 8) {
             TextField(run.state == .done ? "Ask for a change…" : "Message Claude…", text: $run.draft, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)

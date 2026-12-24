@@ -41,6 +41,7 @@ final class ProjectSnapshotTests: XCTestCase {
         let marks = try XCTUnwrap(MarksModel(dir: job.folder, size: CGSize(width: 1280, height: 800)))
         marks.select(2)
         store.link(meeting.itemID, to: store.projects[1].path)
+        store.setMode(.acceptEdits, of: store.projects[1].path)
         let cards = HStack(alignment: .top, spacing: 28) {
             HandOffCard(job: job, projects: store, runs: made.runs(store), marks: marks).frame(width: 320)
             HandOffCard(job: job, projects: store, runs: made.runs(store), folder: .unsure("/w/Downloads")).frame(width: 320)

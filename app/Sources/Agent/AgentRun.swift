@@ -36,6 +36,8 @@ struct RunRecord: Codable, Equatable {
     /// `/recorder:last <id> 2 3`.
     var command: String
     var view: RunView
+    /// The mode the session is in, or goes on in.
+    var mode = RunMode.manual
     var state = RunState.working
     /// When Claude last began to work, and the seconds it worked before that.
     var startedAt: Date
@@ -71,6 +73,8 @@ enum RunProblem: Equatable {
     /// The Claude view's own: Claude Code ended by itself, or sent what Recorder can't read.
     case crashed, unreadable, signedOut
     case usageLimit(Date?)
+    /// Claude Code went for a mode that isn't the chosen one and may do more.
+    case refused(RunMode)
     case failed(String)
 }
 
@@ -80,6 +84,8 @@ struct RunLaunch: Equatable {
     let project: String
     let view: RunView
     let command: String
+    /// Nil for the project's.
+    var mode: RunMode?
     /// The session to go on with; nil starts one.
     var session: String?
     /// Sent right away: the command, or `Continue.` for the user's click on that button.
@@ -108,6 +114,8 @@ final class AgentRun {
     /// The message being typed in the Claude view.
     var draft = ""
     fileprivate(set) var problem: RunProblem?
+    /// Said beside the mode: Claude Code didn't take the one that was picked.
+    fileprivate(set) var refusal: String?
     /// Nil without git.
     fileprivate(set) var files: [ChangedFile]?
     fileprivate(set) var terminal: AgentTerminal?
@@ -203,7 +211,8 @@ final class AgentRuns {
         guard let record = runs[item]?.record else { return }
         let view = view ?? record.view
         guard record.began else {
-            return launch(RunLaunch(item: item, project: record.project, view: view, command: record.command, message: record.command))
+            return launch(RunLaunch(item: item, project: record.project, view: view, command: record.command, mode: record.mode,
+                                    message: record.command))
         }
         launch(RunLaunch(item: item, project: record.project, view: view, command: record.command, session: record.session,
                          message: message ?? (record.state == .stopped ? "Continue." : nil), isTyped: message != nil))
@@ -213,8 +222,22 @@ final class AgentRuns {
     func send(_ item: String, _ text: String) {
         guard let run = runs[item] else { return }
         if let stream = run.stream, stream.isRunning, run.state != .stopped {
-            if case .question? = stream.requests.first?.kind { stream.answer(text) } else { stream.send(text) }
+            switch stream.requests.first?.kind {
+            case .question: stream.answer(text)
+            case .plan: stream.keepPlanning(stream.requests[0].id, text)
+            default: stream.send(text)
+            }
         } else { resume(item, message: text) }
+    }
+
+    /// The mode menu beside the message field. A running session goes on without a restart; it says itself when it is there.
+    func choose(_ mode: RunMode, for item: String) {
+        guard let run = runs[item] else { return }
+        run.refusal = nil
+        run.terminal?.logStart = nil
+        if run.state != .stopped, let stream = run.stream, stream.isRunning { return stream.change(to: mode) }
+        projects.setMode(mode, of: run.record.project)
+        change(run) { $0.mode = mode }
     }
 
     /// Shows the session in the other view. Only one can run it, so its process ends first; while Claude works, this asks.
@@ -354,13 +377,15 @@ final class AgentRuns {
         } else {
             if let old = runs[launch.item] { end(old) }
             run = AgentRun(item: launch.item, record: RunRecord(session: UUID().uuidString.lowercased(), project: launch.project,
-                                                                command: launch.command, view: launch.view, startedAt: .now))
+                                                                command: launch.command, view: launch.view,
+                                                                mode: launch.mode ?? projects.mode(of: launch.project), startedAt: .now))
             runs[launch.item] = run
         }
         run.isOpen = true
         // Signing in is not a choice of view.
         if run.problem != .signedOut { view = launch.view }
         run.problem = nil
+        run.refusal = nil
         run.attempt += 1
         // What happens in a terminal, ours or the Terminal app's, is only in the session's file.
         let isLogOld = launch.view == .terminal || run.record.moved
@@ -380,6 +405,7 @@ final class AgentRuns {
             run.problem = problem
         }
         await run.ended() // this session's last process
+        await followMode(run, isOver: true)
         guard run.attempt == attempt else { return }
         if isLogOld {
             run.stream = nil
@@ -404,6 +430,11 @@ final class AgentRuns {
                 switch event {
                 case .began: change(run) { $0.began = true }
                 case let .state(state): set(run, state)
+                case let .mode(mode, picked):
+                    if picked { projects.setMode(mode, of: run.record.project) }
+                    change(run) { $0.mode = mode }
+                case let .refused(mode, why):
+                    run.refusal = "Claude Code refused \(mode.title)" + (why.isEmpty ? "" : ": \(why)") + ". The run stays in \(run.record.mode.title)."
                 case let .problem(problem):
                     // One that ended after it was done is only started again by the next message.
                     if problem == .crashed, !run.state.isLive { return }
@@ -412,18 +443,24 @@ final class AgentRuns {
                 }
             }
             if launch.isTyped, let message = launch.message { stream.show(message) }
-            if !stream.start(claude, resuming: launch.session != nil, session: run.record.session, message: launch.message, in: launch.project) {
+            if !stream.start(claude, resuming: launch.session != nil, session: run.record.session, mode: run.record.mode,
+                             message: launch.message, in: launch.project) {
                 fail(.notInstalled)
             }
             return
         case .terminal:
+            let session = run.record.session, find = sessionFile
+            let size = await Task.detached { find(session).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0 }.value
+            guard run.attempt == attempt else { return }
             let terminal = run.terminal ?? AgentTerminal(defaults: defaults)
             run.terminal = terminal
             terminal.onExit = { [weak self, weak run] in
                 guard let self, let run else { return }
                 if run.state.isLive { set(run, .stopped) }
+                Task { await self.followMode(run, isOver: true) }
             }
-            terminal.start(claude, resuming: launch.session != nil, session: run.record.session, message: launch.message, in: launch.project)
+            terminal.logStart = size
+            terminal.start(claude, resuming: launch.session != nil, session: session, mode: run.record.mode, message: launch.message, in: launch.project)
         }
         poll(claude)
     }
@@ -431,7 +468,13 @@ final class AgentRuns {
     /// Ends the run's own process, if it has one; a live run is stopped.
     private func end(_ run: AgentRun) {
         run.attempt += 1
-        run.terminal?.stop()
+        if let terminal = run.terminal, terminal.isRunning {
+            terminal.stop()
+            Task {
+                await terminal.ended()
+                await followMode(run, isOver: true)
+            }
+        }
         run.stream?.stop()
         run.wasStoppedHere = true
         if run.state.isLive { set(run, .stopped) }
@@ -484,6 +527,17 @@ final class AgentRuns {
         return ClaudeSession.parse(out)
     }
 
+    /// The mode a terminal is in, which only the session's file tells. `isOver`: its last word, looked at once, so that it
+    /// can't undo what the user picks later.
+    private func followMode(_ run: AgentRun, isOver: Bool = false) async {
+        guard let terminal = run.terminal, let start = terminal.logStart else { return }
+        let session = run.record.session, find = sessionFile
+        let mode = await Task.detached { find(session).flatMap { RunMode.last(in: $0, after: start) } }.value
+        guard terminal.logStart == start else { return }
+        if isOver { terminal.logStart = nil }
+        if let mode { change(run) { $0.mode = mode } }
+    }
+
     /// Asks Claude Code what its sessions are doing, while one of them runs in a terminal here.
     private func poll(_ claude: ClaudeCode) {
         guard polling == nil else { return }
@@ -500,6 +554,7 @@ final class AgentRuns {
                     }
                     for run in open where run.terminal?.wasListed == true { change(run) { $0.began = true } }
                 }
+                for run in open { await followMode(run) }
                 // One that is done only has to be asked often after the user typed something.
                 let isQuiet = !open.contains { $0.state.isLive || $0.terminal?.wasUsedLately == true }
                 try? await Task.sleep(for: .seconds(isQuiet ? pollEvery * 4 : pollEvery))
