@@ -44,17 +44,18 @@ enum AgentLauncher {
     /// One shell word, whatever is in it.
     static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
-    /// The `.command` file that carries a session on in Terminal.
-    static func script(project: String, session: String) -> String {
-        "#!/bin/zsh -li\ncd \(quote(project)) && exec claude --resume \(quote(session))\n"
+    /// The `.command` file that carries a session on in Terminal, in its mode: without one it would take the user's default,
+    /// which may ask less.
+    static func script(project: String, session: String, mode: RunMode) -> String {
+        "#!/bin/zsh -li\ncd \(quote(project)) && exec claude --resume \(quote(session)) --permission-mode \(mode.rawValue)\n"
     }
 
     /// Writes that file, for this user only.
-    static func writeScript(project: String, session: String,
+    static func writeScript(project: String, session: String, mode: RunMode,
                             to dir: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let url = dir.appendingPathComponent("Recorder-\(session).command")
         try? FileManager.default.removeItem(at: url)
-        guard FileManager.default.createFile(atPath: url.path, contents: Data(script(project: project, session: session).utf8),
+        guard FileManager.default.createFile(atPath: url.path, contents: Data(script(project: project, session: session, mode: mode).utf8),
                                              attributes: [.posixPermissions: 0o700]) else { throw CocoaError(.fileWriteUnknown) }
         return url
     }

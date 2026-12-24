@@ -301,7 +301,8 @@ final class AgentRuns {
         change(run) { $0.moved = true }
         Task {
             await run.ended()
-            do { openScript(try AgentLauncher.writeScript(project: run.record.project, session: run.record.session)) } catch {
+            await followMode(run, isOver: true)
+            do { openScript(try AgentLauncher.writeScript(project: run.record.project, session: run.record.session, mode: run.record.mode)) } catch {
                 log.error("The Terminal script can't be written: \(error, privacy: .public)")
                 change(run) { $0.moved = false }
             }

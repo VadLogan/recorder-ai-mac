@@ -283,7 +283,7 @@ final class AgentRunTests: XCTestCase {
         XCTAssertFalse(run.terminal!.isRunning, "only one can run a session")
         XCTAssertEqual(run.record.status, "Moved to Terminal")
         let script = try String(contentsOf: fake.opened[0], encoding: .utf8)
-        XCTAssertEqual(script, "#!/bin/zsh -li\ncd '\(fake.path().replacingOccurrences(of: "'", with: #"'\''"#))' && exec claude --resume '\(run.record.session)'\n")
+        XCTAssertEqual(script, "#!/bin/zsh -li\ncd '\(fake.path().replacingOccurrences(of: "'", with: #"'\''"#))' && exec claude --resume '\(run.record.session)' --permission-mode manual\n")
         let mode = try FileManager.default.attributesOfItem(atPath: fake.opened[0].path)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o700)
         try? FileManager.default.removeItem(at: fake.opened[0])
@@ -300,12 +300,12 @@ final class AgentRunTests: XCTestCase {
 
     /// The script really runs, in a folder with a space and a `'`.
     func testTheScriptRunsInItsFolder() async throws {
-        let script = try AgentLauncher.writeScript(project: fake.path(), session: "s'1", to: base)
+        let script = try AgentLauncher.writeScript(project: fake.path(), session: "s'1", mode: .plan, to: base)
         let text = try String(contentsOf: script, encoding: .utf8).replacingOccurrences(of: "#!/bin/zsh -li", with: "#!/bin/zsh -f")
         try text.write(to: script, atomically: false, encoding: .utf8)
         _ = await Command.run(script.path, [], env: ["PATH": fake.dir.path + ":/usr/bin:/bin"])
         XCTAssertEqual(fake.calls.first?[0], real(fake.path()))
-        XCTAssertEqual(fake.calls.first.map { Array($0[2...]) }, ["--resume", "s'1"])
+        XCTAssertEqual(fake.calls.first.map { Array($0[2...]) }, ["--resume", "s'1", "--permission-mode", "plan"], "B-065: it stays in its mode")
     }
 
     func testFindingClaudeReadsOnlyItsOwnLines() {
