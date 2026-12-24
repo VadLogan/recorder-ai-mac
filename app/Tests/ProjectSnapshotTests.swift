@@ -85,4 +85,19 @@ final class ProjectSnapshotTests: XCTestCase {
             try shot(view, NSSize(width: 280, height: 700), "filter-\(i + 1)")
         }
     }
+
+    /// 07: the Agent page with projects, one of them gone, and without.
+    func testAgentPage() throws {
+        let empty = try made.store()
+        let library = Library(root: made.base.appendingPathComponent("recordings"))
+        let nav = MainNav(defaults: UserDefaults(suiteName: made.base.appendingPathComponent("preferences").path)!)
+        try shot(AgentPage(agent: empty.agent, library: library, nav: nav, projects: empty, items: []), NSSize(width: 720, height: 560), "agent-empty")
+        let store = try made.store([("shop-web", 2), ("shop-api", 1)])
+        store.add(made.base.appendingPathComponent("old-prototype").path)
+        let items = (1...7).map {
+            SidebarItem(id: "\($0)", kind: .recording, title: "", createdAt: .now, durationSec: 1, state: .ready, sizeBytes: 1, marks: nil, url: made.base)
+        }
+        for i in items { store.link(i.id, to: store.projects.first { $0.name == (Int(i.id)! < 6 ? "shop-web" : "shop-api") }?.path) }
+        try shot(AgentPage(agent: store.agent, library: library, nav: nav, projects: store, items: items), NSSize(width: 720, height: 640), "agent")
+    }
 }

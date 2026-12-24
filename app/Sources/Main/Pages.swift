@@ -63,6 +63,9 @@ struct AgentPage: View {
     let agent: AgentMonitor
     let library: Library
     let nav: MainNav
+    let projects: ProjectStore
+    /// The sidebar's items, for each project's count.
+    let items: [SidebarItem]
     @AppStorage(Prefs.notifyAgentConnect) private var notifyConnect = true
     @AppStorage(Prefs.notifyAgentRead) private var notifyRead = true
 
@@ -77,7 +80,7 @@ struct AgentPage: View {
                 AgentDotView(state: state, size: 12)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(state.title).font(.system(size: 15, weight: .semibold))
-                    Text(Self.detail(state: state, lastTitle: lastTitle, at: last?.at))
+                    Text(Self.detail(agent.snapshot.processes, lastTitle: lastTitle, at: last?.at))
                         .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
                 }
                 Spacer()
@@ -90,6 +93,7 @@ struct AgentPage: View {
             .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
             .accessibilityElement(children: .combine)
+            ProjectsCard(projects: projects, nav: nav, items: items)
             PageCard(title: "Notifications") {
                 Toggle("Notify when an agent connects", isOn: $notifyConnect)
                 Toggle("Notify when an agent reads a recording", isOn: $notifyRead)
@@ -105,13 +109,18 @@ struct AgentPage: View {
         }
     }
 
-    /// "Claude Code · last read “Weekly sync” at 10:52", or what it would do when nothing was read.
-    static func detail(state: AgentState, lastTitle: String?, at: Date?) -> String {
-        guard let lastTitle, let at else {
-            return state == .none ? "Start Claude Code with the Recorder plugin to connect." : "Claude Code · nothing read yet"
+    /// "3 sessions in 2 projects · last read “Weekly sync” at 10:52", or what to do when there is neither.
+    static func detail(_ sessions: [AgentProcess], lastTitle: String?, at: Date?) -> String {
+        var read: String?
+        if let lastTitle, let at { read = "last read “\(lastTitle)” at \(at.formatted(date: .omitted, time: .shortened))" }
+        if sessions.isEmpty {
+            return read.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Start Claude Code with the Recorder plugin to connect."
         }
-        return "Claude Code · last read “\(lastTitle)” at \(at.formatted(date: .omitted, time: .shortened))"
+        let n = Set(sessions.compactMap(\.project)).count
+        return Self.sessions(sessions.count) + (n == 0 ? "" : " in \(n) \(n == 1 ? "project" : "projects")") + " · " + (read ?? "nothing read yet")
     }
+
+    static func sessions(_ n: Int) -> String { "\(n) \(n == 1 ? "session" : "sessions")" }
 }
 
 /// Settings: Appearance, privacy (047), recording length, transcription, storage.

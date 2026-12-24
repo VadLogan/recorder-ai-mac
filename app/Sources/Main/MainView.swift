@@ -67,7 +67,7 @@ struct MainView: View {
         case .list:
             empty
         case .permissions: PermissionsPage(permissions: permissions)
-        case .agent: AgentPage(agent: agent, library: library, nav: nav)
+        case .agent: AgentPage(agent: agent, library: library, nav: nav, projects: capture.projects, items: items)
         case .settings: SettingsPage(library: library, installer: installer)
         case .about: AboutPage()
         }

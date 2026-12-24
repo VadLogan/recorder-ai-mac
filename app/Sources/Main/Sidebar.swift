@@ -485,7 +485,7 @@ enum SidebarPage: CaseIterable {
 
     struct Note { let text: String; let color: Color }
 
-    /// "2 of 3 allowed" in amber (grey "3 of 3" when all are), the agent's state, "⌘," for Settings.
+    /// "2 of 3 allowed" in amber (grey "3 of 3" when all are), the agent's sessions or state, "⌘," for Settings.
     @MainActor func note(permissions: Permissions, agent: AgentMonitor) -> Note? {
         switch self {
         case .permissions:
@@ -495,7 +495,7 @@ enum SidebarPage: CaseIterable {
         case .agent:
             switch agent.state {
             case .none: return Note(text: "Not connected", color: Palette.tertiary)
-            case .connected: return Note(text: "Connected", color: Palette.green)
+            case .connected: return Note(text: AgentPage.sessions(agent.snapshot.processes.count), color: Palette.green)
             case .reading: return Note(text: "Reading", color: Palette.blueText)
             }
         case .settings: return Note(text: "⌘,", color: Palette.tertiary)
