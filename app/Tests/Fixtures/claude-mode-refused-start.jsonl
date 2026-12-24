@@ -1,4 +1,0 @@
-<
-{"type": "system", "subtype": "init", "permissionMode": "default"}
-{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hi! What can I help you with today? I can work in this repo (`m refstart's`, currently on `master`, with an untracked `.claude/` folder) or with anything else you have in mind."}]}, "parent_tool_use_id": null}
-{"type": "result", "subtype": "success", "is_error": false, "result": "Hi! What can I help you with today? I can work in this repo (`m refstart's`, currently on `master`, with an untracked `.claude/` folder) or with anything else you have in mind."}

@@ -14,7 +14,7 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
     exactVersion: 0.15.5
-  # 021: the Terminal view (MIT), 1.99.6 without its build plugin. See its README.
+  # 021: the terminal (MIT), 1.99.6 without its build plugin. See its README.
   SwiftTerm:
     path: Vendor/SwiftTerm
 settings:

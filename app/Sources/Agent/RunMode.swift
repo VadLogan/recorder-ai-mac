@@ -13,9 +13,6 @@ enum RunMode: String, Codable, CaseIterable, Sendable {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .manual
     }
 
-    /// Its name to a running session, which knows `manual` only as `default`.
-    var name: String { self == .manual ? "default" : rawValue }
-
     var title: String {
         switch self {
         case .manual: "Manual"
@@ -58,7 +55,7 @@ enum RunMode: String, Codable, CaseIterable, Sendable {
         // ponytail: the last 256 KB are enough, as every turn ends with the note; read it all if a mode is ever missed.
         let name = data[max(start, data.count - 262_144)...].split(separator: 10).reversed().lazy
             .filter { $0.range(of: Data(#""permission-mode""#.utf8)) != nil }
-            .compactMap { ClaudeProcess.parse($0).json }
+            .compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             .first { $0["type"] as? String == "permission-mode" }?["permissionMode"] as? String
         return name.flatMap(RunMode.init(reported:))
     }
@@ -69,11 +66,9 @@ extension KeyedDecodingContainer {
     func decode(_ type: RunMode.Type, forKey key: Key) throws -> RunMode { try decodeIfPresent(type, forKey: key) ?? .manual }
 }
 
-/// The mode's popup, on the hand-off card and beside the message field.
+/// The mode's popup on the hand-off card. During a run, Claude Code's own ⇧Tab changes it.
 struct ModeMenu: View {
     let mode: RunMode
-    var size: CGFloat = 13
-    var height: CGFloat = 36
     let pick: (RunMode) -> Void
 
     var body: some View {
@@ -85,7 +80,7 @@ struct ModeMenu: View {
                 }
             }
         } label: {
-            PopupLabel(title: mode.title, size: size, height: height, icon: nil, color: mode.color)
+            PopupLabel(title: mode.title, size: 13, height: 36, icon: nil, color: mode.color)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .accessibilityLabel("Mode: \(mode.title)")

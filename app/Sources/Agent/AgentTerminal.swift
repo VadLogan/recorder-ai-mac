@@ -10,6 +10,15 @@ struct ClaudeSession: Decodable, Equatable, Sendable {
     var status: String?
 
     static func parse(_ data: Data) -> [ClaudeSession]? { try? JSONDecoder().decode([ClaudeSession].self, from: data) }
+
+    /// Claude Code's own file of a session. Recorder keeps no copy of what was said.
+    static func file(of session: String) -> URL? {
+        let folder = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+        // The project's folder in there has a name of Claude Code's making, so look for the session in each.
+        let projects = try? FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent("projects"), includingPropertiesForKeys: nil)
+        return projects?.map { $0.appendingPathComponent(session + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 }
 
 /// Spec 021: the interactive `claude` in a terminal of ours. Everything on its screen is Claude Code's own; Recorder types

@@ -22,18 +22,6 @@ final class FakeClaude {
         dir=$(dirname "$0")
         if [ "$1" = agents ]; then cat "$dir/agents.json"; exit; fi
         { echo "cwd=$(pwd -P)"; echo "path=$PATH"; for a in "$@"; do echo "arg=$a"; done; } >> "$dir/calls"
-        if [ "$1" = -p ]; then
-          # The replay: "<" waits for a line from Recorder, "exit" ends the program, anything else is said.
-          while IFS= read -r line <&3; do
-            case "$line" in
-              "<") IFS= read -r got || exit 0; printf '%s\\n' "$got" >> "$dir/sent" ;;
-              exit) exit 1 ;;
-              *) printf '%s\\n' "$line" ;;
-            esac
-          done 3< "$dir/replay"
-          while IFS= read -r got; do printf '%s\\n' "$got" >> "$dir/sent"; done
-          exit
-        fi
         [ -e "$dir/exit" ] && exit 0
         echo "Hello from Claude Code"
         exec cat > "$dir/typed"
@@ -59,27 +47,6 @@ final class FakeClaude {
     }
 
     static func defaults(_ base: URL) -> UserDefaults { UserDefaults(suiteName: base.appendingPathComponent("preferences").path)! }
-
-    /// What `claude -p` says from its next start on; "/work/it's a shop" in it becomes the first project.
-    func replay(_ lines: [String]) throws {
-        let text = lines.joined(separator: "\n").replacingOccurrences(of: "/work/it's a shop", with: path())
-        try (text + "\n").write(to: dir.appendingPathComponent("replay"), atomically: true, encoding: .utf8)
-    }
-
-    /// A recording of the real `claude -p`, without what is private in it.
-    static func recorded(_ name: String) throws -> [String] {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/claude-\(name).jsonl")
-        return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
-    }
-
-    /// What Recorder wrote to it.
-    var sent: [[String: Any]] {
-        file("sent").split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-    }
-
-    /// The replies to its requests.
-    var replies: [[String: Any]] { sent.compactMap { ($0["response"] as? [String: Any])?["response"] as? [String: Any] } }
-    var messages: [String] { sent.compactMap { ($0["message"] as? [String: Any])?["content"] as? String } }
 
     func set(_ runs: AgentRuns) {
         let claude = ClaudeCode(path: dir.appendingPathComponent("claude").path, searchPath: "/usr/bin:/bin:/opt/test path")
@@ -127,7 +94,6 @@ final class AgentRunTests: XCTestCase {
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         fake = try FakeClaude(base, projects: ["it's a shop", "other"])
-        FakeClaude.defaults(base).set("terminal", forKey: AgentRuns.viewKey)
     }
 
     override func tearDown() async throws {
@@ -370,7 +336,7 @@ final class AgentRunTests: XCTestCase {
 
     func testElapsedTimeCountsOnlyWork() {
         let t = Date(timeIntervalSince1970: 1000)
-        var record = RunRecord(session: "s", project: "/w", command: "/recorder:last A", view: .terminal, startedAt: t)
+        var record = RunRecord(session: "s", project: "/w", command: "/recorder:last A", startedAt: t)
         XCTAssertEqual(record.elapsed(t + 84), 84)
         record.worked = 84
         record.state = .done
@@ -383,17 +349,26 @@ final class AgentRunTests: XCTestCase {
         XCTAssertEqual(AppDelegate.question(["A", "B"]), "Claude is still working on 2 items")
     }
 
-    func testTrustIsKeptWithTheProjects() throws {
-        let path = fake.path()
-        XCTAssertFalse(fake.store.isTrusted(path))
-        fake.store.trust(path)
-        func reopened() -> ProjectStore {
-            ProjectStore(file: base.appendingPathComponent("projects.json"), agent: AgentMonitor(dir: base.appendingPathComponent("agent")))
-        }
-        XCTAssertTrue(reopened().isTrusted(path))
-        XCTAssertEqual(reopened().projects.count, 2)
-        fake.store.remove(path)
-        XCTAssertFalse(reopened().isTrusted(path), "removed and added again, it is asked again")
+    /// From when there was a Claude view too: its runs and projects still load.
+    func testFilesFromTheClaudeViewStillLoad() throws {
+        try """
+        {"A":{"session":"s","project":"/w","command":"/recorder:last A","view":"claude","mode":"plan","state":"working","startedAt":"2026-12-20T10:00:00Z",
+              "worked":3,"moved":false,"began":true}}
+        """.write(to: base.appendingPathComponent("runs.json"), atomically: true, encoding: .utf8)
+        let run = try XCTUnwrap(FakeClaude.runs(base, fake.store).run(of: "A"))
+        XCTAssertEqual(run.state, .stopped)
+        XCTAssertEqual(run.record.mode, .plan)
+
+        let file = base.appendingPathComponent("projects.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        json["trusted"] = [fake.path()]
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        XCTAssertEqual(ProjectStore(file: file, agent: AgentMonitor(dir: base.appendingPathComponent("agent"))).projects.count, 2)
+    }
+
+    /// A file's name or text can't look like something else.
+    func testHiddenCharactersAreWrittenOut() {
+        XCTAssertEqual(DiffBox.visible("a\u{202E}b\u{200B}\tc"), "a\\u{202E}b\\u{200B}\tc")
     }
 
     // MARK: Changed files

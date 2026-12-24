@@ -126,11 +126,8 @@ final class MainWindowSnapshotTests: XCTestCase {
         let saved = UserDefaults.standard.string(forKey: Prefs.appearance)
         defer { UserDefaults.standard.set(saved, forKey: Prefs.appearance) }
         let item = "01JEB5R2X0Q8M4N7T9V3W6Y1R2", runs = capture.runs
-        let file = root.appendingPathComponent("session.jsonl")
-        try RunSwitchTests.kept.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
-        runs.sessionFile = { _ in file }
         func record(_ state: RunState) -> RunRecord {
-            RunRecord(session: "s", project: "/w/shop-web", command: "/recorder:last \(item) 1 2", view: .claude, state: state,
+            RunRecord(session: "s", project: "/w/shop-web", command: "/recorder:last \(item) 1 2", state: state,
                       startedAt: Date().addingTimeInterval(-134), endedAt: state.isLive ? nil : Date(), began: true)
         }
         runs.restore(record(.done), of: "01JEB5R2X0Q8M4N7T9V3W6Y1R3")
@@ -142,7 +139,7 @@ final class MainWindowSnapshotTests: XCTestCase {
             capture.showMain(.item(item))
             try shot(window, "021-window-recording-\(suffix)")
             capture.showRun(item)
-            try shot(window, "021-window-claude-\(suffix)")
+            try shot(window, "021-window-run-\(suffix)")
         }
     }
 

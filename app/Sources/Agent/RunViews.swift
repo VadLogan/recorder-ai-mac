@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Design 021/02–05: an item while its run is open: the title and the switch, Claude's work, and the run's cards on the right.
+/// Design 021/02T–05T: an item while its run is open: the title and the switch, the terminal, and the run's cards on the right.
 struct RunPage: View {
     let run: AgentRun
     let runs: AgentRuns
@@ -15,13 +15,11 @@ struct RunPage: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(title).font(.system(size: 20, weight: .bold)).lineLimit(1).truncationMode(.tail)
                     .accessibilityAddTraits(.isHeader)
-                RunSwitch(run: run, runs: runs)
+                RunSwitch(run: run)
                 if let question = runs.questions[run.item] {
                     RunQuestionCard(question: question, runs: runs)
                 }
-                if run.record.view == .claude {
-                    ClaudePane(run: run, runs: runs, marks: marks, isPaused: isPaused)
-                } else if let problem = run.problem {
+                if let problem = run.problem {
                     RunProblemCard(problem: problem, run: run, runs: runs).disabled(isPaused)
                     Spacer(minLength: 0)
                 } else {
@@ -41,7 +39,6 @@ struct RunPage: View {
         }
         .padding(24)
         .background(Palette.window)
-        .task(id: run.record.view) { if run.record.view == .claude { await runs.transcript(of: run) } }
         .task(id: run.state) {
             await runs.refreshFiles(run)
             while run.state.isLive, !Task.isCancelled {
@@ -52,17 +49,14 @@ struct RunPage: View {
     }
 }
 
-/// Recording / Claude / Terminal, with the run's state on the view it runs in.
+/// Recording / Terminal, with the run's state on the terminal.
 struct RunSwitch: View {
     let run: AgentRun
-    let runs: AgentRuns
 
     var body: some View {
         HStack(spacing: 0) {
             tab("Recording", isOn: !run.isOpen) { run.isOpen = false }
-            ForEach([RunView.claude, .terminal], id: \.self) { view in
-                tab(view.title, isOn: run.isOpen && run.record.view == view, state: run.record.view == view ? run.state : nil) { runs.show(run.item, in: view) }
-            }
+            tab("Terminal", isOn: run.isOpen, state: run.state) { run.isOpen = true }
         }
         .padding(2)
         .background(Palette.control, in: RoundedRectangle(cornerRadius: 8))
@@ -136,18 +130,9 @@ struct RunQuestionCard: View {
 
     private var parts: (item: String, title: String, text: String, yes: String) {
         switch question {
-        case let .trust(launch):
-            let path = (launch.project as NSString).abbreviatingWithTildeInPath
-            return (launch.item, "Let Claude Code work in \(runs.projectName(launch.project))?",
-                    "It can read this folder, and the project’s own Claude settings and tools will run. Only continue if you trust what’s in \(path).",
-                    "Trust and Start")
         case let .busy(launch, other):
             return (launch.item, "Claude is already working in \(runs.projectName(launch.project))",
                     "It is on “\(other)”. Two at once can change the same files.", "Start Anyway")
-        case let .switching(item, view):
-            return (item, "Switch to \(view.title) while Claude works?",
-                    "Claude stops for a moment and goes on in the other view, in the same session. A step it was in the middle of may be repeated, and an open request is asked again.",
-                    "Switch")
         }
     }
 }
@@ -191,38 +176,17 @@ struct RunProblemCard: View {
             case .notInstalled:
                 Button("How to Install") { NSWorkspace.shared.open(AgentLauncher.installHelp) }
                 Button("Try Again") { runs.resume(run.item) }
-            case .folderGone, .openElsewhere, .refused: Button("Try Again") { runs.resume(run.item) }
-            case .signedOut:
-                Button("Sign In in Terminal") { runs.resume(run.item, in: .terminal) }
-                Button("Try Again") { runs.resume(run.item) }
-            case .usageLimit: Button("Continue") { runs.resume(run.item) }
-            case .crashed, .failed, .unreadable:
-                Button("Continue") { runs.resume(run.item) }
-                Button("Open in Terminal") { runs.resume(run.item, in: .terminal) }
+            case .folderGone, .openElsewhere: Button("Try Again") { runs.resume(run.item) }
             }
         }
     }
 
-    static func texts(_ problem: RunProblem, project: String, now: Date = .now) -> (title: String, text: String) {
+    static func texts(_ problem: RunProblem, project: String) -> (title: String, text: String) {
         switch problem {
         case .notInstalled: ("Claude Code isn’t installed", "Recorder runs the Claude Code on this Mac and couldn’t find it.")
         case .folderGone: ("Folder not found", "\((project as NSString).abbreviatingWithTildeInPath) was moved or deleted.")
         case .openElsewhere: ("This session is open in Terminal", "Only one Claude Code can run it at a time. Close it there, then try again here.")
-        case .signedOut: ("You’re signed out of Claude Code", "Sign in once in Terminal, then try again here.")
-        case let .usageLimit(resets):
-            ("Usage limit reached", (resets.map { "Your plan’s limit resets \(when($0, now)). " } ?? "") + "Continue picks up where Claude stopped.")
-        case let .refused(mode):
-            ("Claude Code can’t use \(mode.title) here", "It went for a mode that may do more, so Recorder ended it. Pick another mode below, or try again.")
-        case .crashed: ("Claude Code stopped unexpectedly", "What it changed is still in your project. Continue picks up where it stopped.")
-        case let .failed(text): ("Claude stopped with an error", text.isEmpty ? "What it changed is still in your project." : text)
-        case .unreadable: ("Recorder can’t follow this run", "Claude Code sent something Recorder doesn’t know, maybe after an update. The Terminal view shows its own screen.")
         }
-    }
-
-    /// "at 17:00", with the day when that isn't today.
-    private static func when(_ date: Date, _ now: Date) -> String {
-        let time = "at " + date.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDate(date, inSameDayAs: now) ? time : "on " + date.formatted(.dateTime.weekday(.wide)) + " " + time
     }
 }
 
@@ -443,26 +407,22 @@ struct LineCounts: View {
 struct DiffBox: View {
     let path: String
     let lines: [DiffLine]
-    /// More than this many are cut: the project has the file itself. Nil in a request, which has to show everything.
-    var limit: Int? = 400
+    /// More than this many are cut: the project has the file itself.
+    private let limit = 400
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(AgentStream.visible(path)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary).lineLimit(limit == nil ? nil : 1).truncationMode(.head)
+            Text(Self.visible(path)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.head)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
                 .help(path)
             if !lines.isEmpty {
-                if limit == nil {
+                ViewThatFits(in: .vertical) {
                     rows
-                } else {
-                    ViewThatFits(in: .vertical) {
-                        rows
-                        ScrollView(.vertical) { rows }
-                    }
-                    .frame(maxHeight: 320)
+                    ScrollView(.vertical) { rows }
                 }
+                .frame(maxHeight: 320)
             }
         }
         .background(Palette.field)
@@ -473,15 +433,15 @@ struct DiffBox: View {
     private var rows: some View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.prefix(limit ?? lines.count).enumerated()), id: \.offset) { _, line in
-                    Text(verbatim: (line.kind == .added ? "+ " : line.kind == .removed ? "− " : "  ") + AgentStream.visible(line.text))
+                ForEach(Array(lines.prefix(limit).enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: (line.kind == .added ? "+ " : line.kind == .removed ? "− " : "  ") + Self.visible(line.text))
                         .font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.text).lineLimit(1).fixedSize()
                         .padding(.horizontal, 12).frame(height: 20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(line.kind == .added ? Palette.added : line.kind == .removed ? Palette.removed : .clear)
                         .accessibilityLabel((line.kind == .added ? "Added: " : line.kind == .removed ? "Removed: " : "") + line.text)
                 }
-                if let limit, lines.count > limit {
+                if lines.count > limit {
                     Text("\(lines.count - limit) more lines").font(.system(size: 12)).foregroundStyle(Palette.tertiary).padding(.horizontal, 12).padding(.top, 4)
                 }
             }
@@ -490,9 +450,22 @@ struct DiffBox: View {
             .fixedSize(horizontal: true, vertical: false)
         }
     }
+
+    /// Characters that don't show, or turn the text around them, written out.
+    nonisolated static func visible(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        for c in text.unicodeScalars {
+            switch c.properties.generalCategory {
+            case .control where c != "\n" && c != "\t", .format, .lineSeparator, .paragraphSeparator, .privateUse:
+                out.append(contentsOf: "\\u{\(String(c.value, radix: 16, uppercase: true))}".unicodeScalars)
+            default: out.append(c)
+            }
+        }
+        return String(out)
+    }
 }
 
-// MARK: Terminal view
+// MARK: Terminal
 
 /// Design 02T–05T: the terminal, and below it Insert, or Continue once it ended.
 struct TerminalPane: View {
@@ -505,7 +478,10 @@ struct TerminalPane: View {
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                if let terminal = run.terminal { TerminalHost(view: terminal.view) } else { Color.clear }
+                if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
+                    // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
+                    Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Palette.tertiary)
+                } else { Color.clear }
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

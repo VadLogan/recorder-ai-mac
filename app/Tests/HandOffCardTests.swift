@@ -169,14 +169,10 @@ final class HandOffCardTests: XCTestCase {
         let window = try await show(HandOffCard(job: job, projects: store, runs: runs, marks: marks))
         try await press(window, "Start Claude Code")
         XCTAssertEqual(store.link(of: job.itemID), ProjectLink(path: path, manual: true), "Start is a manual link")
-        XCTAssertTrue(shows(window, "Let Claude Code work in shop-web?"), "asked right there")
-        XCTAssertNil(runs.run(of: job.itemID), "nothing starts before the answer")
-        try await press(window, "Trust and Start")
-        XCTAssertEqual(store.link(of: job.itemID), ProjectLink(path: path, manual: true))
         let record = try XCTUnwrap(runs.run(of: job.itemID)?.record)
         XCTAssertEqual(record.command, "/recorder:last \(job.itemID) 2 3")
         XCTAssertEqual(record.project, path)
         XCTAssertEqual(record.marks, [2, 3])
-        XCTAssertEqual(runs.run(of: job.itemID)?.problem, .notInstalled)
+        try await waitUntil("told") { runs.run(of: job.itemID)?.problem == .notInstalled }
     }
 }

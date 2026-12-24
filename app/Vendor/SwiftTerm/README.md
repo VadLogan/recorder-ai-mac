@@ -1,6 +1,6 @@
 # SwiftTerm, vendored
 
-The terminal emulator behind Recorder's Terminal view (021). MIT, see `LICENSE`.
+The terminal emulator behind Recorder's terminal (021). MIT, see `LICENSE`.
 
 - Upstream: https://github.com/migueldeicaza/SwiftTerm
 - Tag: `v1.99.6`, commit `2ac12e98beadedc67cd56e622285a38f369075b8`

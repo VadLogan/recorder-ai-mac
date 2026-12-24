@@ -101,7 +101,7 @@ enum RunChanges {
         return text.isEmpty ? nil : text
     }
 
-    /// The Terminal view starts before Claude Code asked whether the folder is trusted, so git runs no program the repo names
+    /// The terminal starts before Claude Code asked whether the folder is trusted, so git runs no program the repo names
     /// here (`fsmonitor`, and external diffs above).
     private static func git(_ project: String, _ args: [String]) async -> Data? {
         let result = await Command.run("/usr/bin/git", ["--no-optional-locks", "-C", project, "-c", "core.fsmonitor=false"] + args)

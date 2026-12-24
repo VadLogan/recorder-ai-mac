@@ -170,7 +170,7 @@ struct AfterRecordingView: View {
                     actions
                 }
             }
-            if let agentRun { RunSwitch(run: agentRun, runs: runs).padding(.vertical, 6) }
+            if let agentRun { RunSwitch(run: agentRun).padding(.vertical, 6) }
             Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
             if job.isReady { PackageChips(job: job) }
             if let error { Text(error).font(.caption).foregroundStyle(Palette.redText) }
