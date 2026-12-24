@@ -81,7 +81,7 @@ final class AgentStreamTests: XCTestCase {
         XCTAssertEqual(steps(run).map(\.title), ["Edited a.txt", "Edited b.txt", "Edited c.txt", "Ran touch \"\(fake.path())/t2.txt\""])
         XCTAssertEqual(steps(run)[0].diff.count, 2)
         XCTAssertEqual(steps(run)[2].added, 1)
-        guard case let .command(command, why) = second.kind else { return XCTFail("\(second.kind)") }
+        guard case let .command(command, why, _) = second.kind else { return XCTFail("\(second.kind)") }
         XCTAssertEqual(command, "touch \"\(fake.path())/t2.txt\"")
         XCTAssertEqual(why, "Create empty file t2.txt in the repo directory")
 
@@ -252,6 +252,33 @@ final class AgentStreamTests: XCTestCase {
         XCTAssertFalse(inProject)
         XCTAssertTrue(everywhere)
         XCTAssertEqual(AgentStream.visible("rm a\u{202E}b\u{200B}\n\tc\u{1B}é"), "rm a\\u{202E}b\\u{200B}\n\tc\\u{1B}é", "nothing hides in a command")
+    }
+
+    /// B-062: a command's card says how it runs, when that isn't the usual way.
+    func testACommandsCardSaysHowItRuns() async throws {
+        assistive(true)
+        defer { assistive(false) }
+        func card(_ flags: String) async throws -> NSWindow {
+            let stream = AgentStream()
+            stream.consume(ClaudeProcess.parse(Data(#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make","description":"Builds it"\#(flags)}}}"#.utf8)))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: RunRequestCard(request: try XCTUnwrap(stream.requests.first), stream: stream, project: "shop"))
+            try await settle(0.5)
+            return window
+        }
+        let sandbox = "It runs outside Claude Code’s sandbox.", background = "It keeps running in the background."
+        let both = try await card(#","dangerouslyDisableSandbox":true,"run_in_background":true"#)
+        defer { both.close() }
+        XCTAssertTrue(shows(both, sandbox))
+        XCTAssertTrue(shows(both, background))
+        for flags in ["", #","dangerouslyDisableSandbox":false,"run_in_background":false"#] {
+            let none = try await card(flags)
+            XCTAssertTrue(shows(none, "Builds it"))
+            XCTAssertFalse(shows(none, sandbox))
+            XCTAssertFalse(shows(none, background))
+            none.close()
+        }
     }
 
     func testStoppedText() {

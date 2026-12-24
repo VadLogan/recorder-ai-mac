@@ -44,7 +44,8 @@ final class AgentStream {
         enum Kind: Equatable {
             /// `inProject`: Allow All Edits covers it. `everywhere`: replaces every match.
             case edit(path: String, diff: [DiffLine], inProject: Bool, everywhere: Bool)
-            case command(String, why: String)
+            /// `notes`: how it runs, when that isn't the usual way.
+            case command(String, why: String, notes: [String])
             case tool(name: String, input: String)
             case question([Question])
         }
@@ -337,7 +338,12 @@ final class AgentStream {
             }
             return questions.isEmpty ? nil : .question(questions)
         case "Bash":
-            return (input["command"] as? String).map { .command($0, why: input["description"] as? String ?? why ?? "") }
+            return (input["command"] as? String).map {
+                .command($0, why: input["description"] as? String ?? why ?? "", notes: [
+                    input["dangerouslyDisableSandbox"] as? Bool == true ? "It runs outside Claude Code’s sandbox." : nil,
+                    input["run_in_background"] as? Bool == true ? "It keeps running in the background." : nil,
+                ].compactMap(\.self))
+            }
         case "Edit", "MultiEdit", "Write":
             guard let path = input["file_path"] as? String else { return nil }
             return .edit(path: relative(path, to: project), diff: preview(name, input), inProject: isInside(path, project),

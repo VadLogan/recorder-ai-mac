@@ -208,10 +208,12 @@ struct RunRequestCard: View {
                     if inProject { Button("Allow All Edits in This Run") { stream.allow(request.id, .wholeRun) }.buttonStyle(DarkButton()) }
                 }
             }
-        case let .command(command, why):
+        case let .command(command, why, notes):
             RequestCard(title: "Allow this command?") {
                 MonoBox(text: command)
                 if !why.isEmpty { note(why) }
+                // Recorder's words, so they stand apart from Claude's.
+                ForEach(notes, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Palette.yellow) }
                 buttons { always }
             }
         case let .tool(name, input):
