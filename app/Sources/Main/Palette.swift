@@ -36,6 +36,8 @@ enum Palette {
     static let confirmText = Color(dark: 0xD9CFC8, light: 0x5E5A53)
     static let redDisabled = Color(dark: 0x5A3A36, light: 0xF2B8AF)
     static let onRed = Color(dark: 0x1A0A07, light: 0x1A0A07)
+    /// 021: a folder that doesn't look like a project.
+    static let warning = Color(dark: 0x2A2312, light: 0xFBF3E0)
     static let boxBorder = Color(dark: 0x6E6A63, light: 0xA8A399)
     /// The video's control bar.
     static let controlBar = Color(nsColor: NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x0E0F11).withAlphaComponent(0.85) : NSColor.white.withAlphaComponent(0.9) })

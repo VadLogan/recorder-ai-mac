@@ -12,7 +12,7 @@ struct MainView: View {
     var body: some View {
         let items = SidebarModel.items(recordings: capture.secure.recordings, meetings: capture.secure.meetings,
                                        jobs: capture.jobs, securing: capture.secure.jobs)
-        let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) })
+        let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) }, shows: nav.shows)
         HStack(spacing: 0) {
             Group {
                 if nav.collapsed {
@@ -57,7 +57,7 @@ struct MainView: View {
         switch nav.destination {
         case .item:
             if let detail = nav.detail {
-                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent, secure: capture.secure,
+                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent, secure: capture.secure, projects: capture.projects,
                                    recordNext: { capture.start(kind: detail.job.isMeeting ? .meeting : .video) },
                                    delete: { trash(detail.id, items: items) })
                     .id(detail.token)
@@ -67,7 +67,7 @@ struct MainView: View {
         case .list:
             empty
         case .permissions: PermissionsPage(permissions: permissions)
-        case .agent: AgentPage(agent: agent, library: library, nav: nav)
+        case .agent: AgentPage(agent: agent, library: library, nav: nav, projects: capture.projects, items: items)
         case .settings: SettingsPage(library: library, installer: installer)
         case .about: AboutPage()
         }
@@ -81,7 +81,9 @@ struct MainView: View {
 
     /// The detail's Delete (it asked already): the same path as bulk delete, with Undo and the next item opening.
     private func trash(_ id: String, items: [SidebarItem]) {
-        let rows = SidebarModel.sections(items).flatMap(\.items)
+        // The next item opens from the rows the filter shows, unless the open one isn't among them.
+        let all = SidebarModel.sections(items).flatMap(\.items), shown = all.filter { nav.shows($0.id) }
+        let rows = shown.contains { $0.id == id } ? shown : all
         nav.trash(rows.filter { $0.id == id }, list: rows)
     }
 }

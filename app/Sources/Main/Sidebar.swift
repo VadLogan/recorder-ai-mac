@@ -14,8 +14,9 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             searchRow
-            if !nav.query.trimmingCharacters(in: .whitespaces).isEmpty && sections.isEmpty {
-                Text("Nothing matches “\(nav.query)”.")
+            if nav.showsFilter { filterMenu }
+            if let message = SidebarModel.message(sections, of: allItems, query: nav.query, filter: nav.filter, project: nav.filterTitle) {
+                Text(message)
                     .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -59,6 +60,27 @@ struct SidebarView: View {
             SidebarToggle(nav: nav, size: 32)
         }
         .padding(EdgeInsets(top: 12, leading: 12, bottom: 4, trailing: 12))
+    }
+
+    /// 021/08: which project's items to show, each choice with its number of items.
+    private var filterMenu: some View {
+        let title = nav.filterTitle
+        func choice(_ name: String, _ filter: ProjectFilter) -> some View {
+            Toggle(name, isOn: Binding(get: { nav.filter == filter }, set: { _ in nav.projectFilter = filter }))
+                .badge(Text("\(allItems.filter { filter.shows(nav.projects?.project(of: $0.id)?.path) }.count)"))
+        }
+        return Menu {
+            choice("All projects", .all)
+            Divider()
+            ForEach(nav.projects?.projects ?? []) { choice($0.name, .project($0.path)) }
+            Divider()
+            choice("No project", .none)
+        } label: {
+            PopupLabel(title: title, size: 12.5, height: 30)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .accessibilityLabel("Show project: \(title)")
+        .padding(EdgeInsets(top: 2, leading: 12, bottom: 4, trailing: 12))
     }
 
     // MARK: List
@@ -166,7 +188,7 @@ struct SidebarView: View {
             }
             listFocused = true
         } label: {
-            SidebarRow(item: item, read: read)
+            SidebarRow(item: item, read: read, project: nav.showsFilter && nav.filter == .all ? nav.projects?.project(of: item.id)?.name ?? "No project" : nil)
                 .padding(.horizontal, 10).padding(.vertical, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(selected ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -235,9 +257,7 @@ struct SidebarView: View {
 
     /// 007 / B-022: count and total size, below the list (never over it).
     private var footer: some View {
-        let finished = allItems.filter { !$0.isProcessing }
-        let size = finished.reduce(Int64(0)) { $0 + $1.sizeBytes }
-        return Text("\(finished.count) \(finished.count == 1 ? "item" : "items") · \(size.formatted(.byteCount(style: .file)))")
+        Text(SidebarModel.footer(allItems, filter: nav.filter, shows: nav.shows))
             .font(.system(size: 11.5)).foregroundStyle(Palette.tertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -369,6 +389,8 @@ struct PickBox: View {
 struct SidebarRow: View {
     let item: SidebarItem
     let read: Bool
+    /// 021: with items of every project listed, a ready row's project in place of its size.
+    var project: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -381,8 +403,12 @@ struct SidebarRow: View {
                 HStack(spacing: 6) {
                     Text(item.createdAt.formatted(date: .omitted, time: .shortened))
                     meta
-                    if read { Text("Read").foregroundStyle(Palette.green) }
+                    if read { Text("Read").foregroundStyle(Palette.green).fixedSize() }
+                    if let project, item.state == .ready, item.secure == nil {
+                        Text("· \(project)").foregroundStyle(Palette.secondary).truncationMode(.tail).layoutPriority(-1)
+                    }
                 }
+                .lineLimit(1)
                 .font(.system(size: 11.5)).foregroundStyle(Palette.tertiary)
             }
         }
@@ -401,7 +427,9 @@ struct SidebarRow: View {
             HStack(spacing: 0) {
                 Text(formatDuration(item.durationSec)).monospacedDigit()
                     .foregroundStyle(LengthLevel(seconds: item.durationSec).sidebarColor)
-                Text(" · " + (item.marks?.text ?? item.sizeBytes.formatted(.byteCount(style: .file))))
+                if let detail = item.marks?.text ?? (project == nil ? item.sizeBytes.formatted(.byteCount(style: .file)) : nil) {
+                    Text(" · " + detail)
+                }
             }
         }
     }
@@ -453,7 +481,7 @@ enum SidebarPage: CaseIterable {
 
     struct Note { let text: String; let color: Color }
 
-    /// "2 of 3 allowed" in amber (grey "3 of 3" when all are), the agent's state, "⌘," for Settings.
+    /// "2 of 3 allowed" in amber (grey "3 of 3" when all are), the agent's sessions or state, "⌘," for Settings.
     @MainActor func note(permissions: Permissions, agent: AgentMonitor) -> Note? {
         switch self {
         case .permissions:
@@ -463,7 +491,7 @@ enum SidebarPage: CaseIterable {
         case .agent:
             switch agent.state {
             case .none: return Note(text: "Not connected", color: Palette.tertiary)
-            case .connected: return Note(text: "Connected", color: Palette.green)
+            case .connected: return Note(text: AgentPage.sessions(agent.snapshot.processes.count), color: Palette.green)
             case .reading: return Note(text: "Reading", color: Palette.blueText)
             }
         case .settings: return Note(text: "⌘,", color: Palette.tertiary)

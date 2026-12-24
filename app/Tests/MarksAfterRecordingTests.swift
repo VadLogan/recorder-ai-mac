@@ -59,8 +59,7 @@ final class MarksAfterRecordingTests: XCTestCase {
         XCTAssertEqual(try recording().promptForLeft, "/recorder:last \(id) 1 2 3")
         try recording().set([1, 2, 3], done: true)
         XCTAssertNil(try recording().promptForLeft)
-        // The window's per-mark prompt for the latest recording.
-        XCTAssertEqual(Recording.prompt(nil, marks: [2]), "/recorder:last 2")
+        XCTAssertEqual(Recording.prompt(id, marks: [2]), "/recorder:last \(id) 2")
     }
 
     func testTickingByHandWritesUserAndKeepsClaudesEntries() throws {

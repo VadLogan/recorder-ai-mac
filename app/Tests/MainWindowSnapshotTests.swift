@@ -125,7 +125,7 @@ final class MainWindowSnapshotTests: XCTestCase {
         let model = try XCTUnwrap(MarksModel(dir: dir, size: CGSize(width: 1280, height: 800)))
         for open in [true, false] {
             for dark in [true, false] {
-                let host = NSHostingView(rootView: MarksCard(model: model, id: "01JEB5R2X0Q8M4N7T9V3W6Y1R9", open: open)
+                let host = NSHostingView(rootView: MarksCard(model: model, open: open)
                     .frame(width: 320).padding(16).background(Palette.window))
                 host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 host.frame.size = host.fittingSize

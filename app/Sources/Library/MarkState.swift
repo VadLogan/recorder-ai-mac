@@ -12,9 +12,8 @@ extension Recording {
     var promptForLeft: String? { left.isEmpty ? nil : Self.prompt(id, marks: left) }
     var promptForAll: String { Self.prompt(id, marks: []) }
 
-    /// `id` nil is the latest recording: `/recorder:last 2`.
-    static func prompt(_ id: String?, marks: [Int]) -> String {
-        (["/recorder:last"] + [id].compactMap { $0 } + marks.map(String.init)).joined(separator: " ")
+    static func prompt(_ id: String, marks: [Int]) -> String {
+        (["/recorder:last", id] + marks.map(String.init)).joined(separator: " ")
     }
 
     func status(of n: Int) -> String { progress.status(of: n) }
