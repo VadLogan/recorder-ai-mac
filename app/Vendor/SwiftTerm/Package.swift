@@ -11,7 +11,9 @@ let package = Package(
             name: "SwiftTerm",
             path: "Sources",
             exclude: ["SwiftTerm/Mac/README.md", "SwiftTerm/Apple/Metal/Shaders.metal", "SwiftTerm/Documentation.docc"],
-            sources: ["SwiftTerm", "Generated"]
+            sources: ["SwiftTerm", "Generated"],
+            // Upstream's warnings aren't ours to fix, and `xcodebuild -quiet` heads each one with "error:".
+            swiftSettings: [.unsafeFlags(["-suppress-warnings"])]
         )
     ],
     swiftLanguageModes: [.v6]

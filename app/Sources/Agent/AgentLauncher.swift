@@ -78,7 +78,7 @@ enum Command {
             DispatchQueue.global(qos: .userInitiated).async {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("recorder-\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: file) }
-                nonisolated(unsafe) let process = Process()
+                let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = args
                 if let dir { process.currentDirectoryURL = URL(fileURLWithPath: dir, isDirectory: true) }
