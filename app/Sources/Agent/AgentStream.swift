@@ -70,8 +70,6 @@ final class AgentStream {
     /// The answers so far to the questions of the first request.
     private(set) var answers: [String] = []
     private(set) var isRunning = false
-    /// The message being typed; it outlives the page.
-    var draft = ""
     @ObservationIgnored var onEvent: (Event) -> Void = { _ in }
 
     @ObservationIgnored private var project = ""

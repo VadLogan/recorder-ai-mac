@@ -105,6 +105,8 @@ final class AgentRun {
     fileprivate(set) var record: RunRecord
     /// The page shows the run rather than the recording.
     var isOpen = false
+    /// The message being typed in the Claude view.
+    var draft = ""
     fileprivate(set) var problem: RunProblem?
     /// Nil without git.
     fileprivate(set) var files: [ChangedFile]?
@@ -248,8 +250,8 @@ final class AgentRuns {
                 return stream
             }
         }
-        let stream = await run.reading!.value
-        if run.reading != nil {
+        let reading = run.reading!, stream = await reading.value
+        if run.reading == reading {
             run.stream = stream
             run.reading = nil
         }
@@ -360,22 +362,29 @@ final class AgentRuns {
         if run.problem != .signedOut { view = launch.view }
         run.problem = nil
         run.attempt += 1
+        // What happens in a terminal, ours or the Terminal app's, is only in the session's file.
+        let isLogOld = launch.view == .terminal || run.record.moved
         let attempt = run.attempt
         change(run) {
             $0.view = launch.view
             $0.moved = false
         }
         if launch.message != nil { set(run, .working) }
-        Task { await open(run, launch, attempt) }
+        Task { await open(run, launch, attempt, isLogOld: isLogOld) }
     }
 
-    private func open(_ run: AgentRun, _ launch: RunLaunch, _ attempt: Int) async {
+    private func open(_ run: AgentRun, _ launch: RunLaunch, _ attempt: Int, isLogOld: Bool) async {
         func fail(_ problem: RunProblem) {
             guard run.attempt == attempt else { return }
             end(run)
             run.problem = problem
         }
         await run.ended() // this session's last process
+        guard run.attempt == attempt else { return }
+        if isLogOld {
+            run.stream = nil
+            run.reading = nil
+        }
         guard FileManager.default.fileExists(atPath: launch.project) else { return fail(.folderGone) }
         guard let claude = await find() else { return fail(.notInstalled) }
         if let session = launch.session {
@@ -408,8 +417,6 @@ final class AgentRuns {
             }
             return
         case .terminal:
-            // What happens in the terminal is only in the session's file.
-            run.stream = nil
             let terminal = run.terminal ?? AgentTerminal(defaults: defaults)
             run.terminal = terminal
             terminal.onExit = { [weak self, weak run] in

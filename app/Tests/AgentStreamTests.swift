@@ -418,6 +418,25 @@ final class RunSwitchTests: XCTestCase {
         XCTAssertEqual(run.state, .working)
     }
 
+    /// What happened in the Terminal app is in the log once the run goes on here, and a message being typed survives the views.
+    func testContinueHereReadsTheLogAgainAndKeepsTheDraft() async throws {
+        try fake.replay(["<", AgentStreamTests.said("Hi"), AgentStreamTests.done])
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        let run = try XCTUnwrap(runs.run(of: "A"))
+        try await waitUntil("done") { run.state == .done }
+        run.draft = "Also the"
+        runs.openScript = { _ in }
+        runs.openInTerminalApp("A")
+        try session(Self.kept)
+        runs.resume("A")
+        try await waitUntil("here again") { self.fake.calls.count == 2 && run.stream?.isRunning == true }
+        XCTAssertEqual(shown(run).prefix(3), ["Hello", "Edited a.txt", "You: And the title"])
+        try await waitUntil("done") { run.state == .done }
+        runs.show("A", in: .terminal)
+        try await waitUntil("in the terminal") { self.fake.calls.count == 3 }
+        XCTAssertEqual(run.draft, "Also the")
+    }
+
     func testStartUsesTheViewUsedLast() async throws {
         try fake.replay(["<", AgentStreamTests.said("Hi"), AgentStreamTests.done])
         runs.start("A", in: fake.path(), command: "/recorder:last A")

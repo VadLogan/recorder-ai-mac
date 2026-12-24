@@ -119,6 +119,33 @@ final class MainWindowSnapshotTests: XCTestCase {
         }
     }
 
+    /// 021: a run in the title bar, the sidebar and the item, with nothing started.
+    func testRunInTheWindow() throws {
+        let (capture, window, _) = try makeWindow()
+        defer { window.close() }
+        let saved = UserDefaults.standard.string(forKey: Prefs.appearance)
+        defer { UserDefaults.standard.set(saved, forKey: Prefs.appearance) }
+        let item = "01JEB5R2X0Q8M4N7T9V3W6Y1R2", runs = capture.runs
+        let file = root.appendingPathComponent("session.jsonl")
+        try RunSwitchTests.kept.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+        runs.sessionFile = { _ in file }
+        func record(_ state: RunState) -> RunRecord {
+            RunRecord(session: "s", project: "/w/shop-web", command: "/recorder:last \(item) 1 2", view: .claude, state: state,
+                      startedAt: Date().addingTimeInterval(-134), endedAt: state.isLive ? nil : Date(), began: true)
+        }
+        runs.restore(record(.done), of: "01JEB5R2X0Q8M4N7T9V3W6Y1R3")
+        runs.restore(record(.stopped), of: "01JEMX7Q2B4C6D8E9F0G1H2JM2")
+        for suffix in ["dark", "light"] {
+            UserDefaults.standard.set(suffix, forKey: Prefs.appearance)
+            window.applyAppearance()
+            runs.restore(record(.working), of: item)
+            capture.showMain(.item(item))
+            try shot(window, "021-window-recording-\(suffix)")
+            capture.showRun(item)
+            try shot(window, "021-window-claude-\(suffix)")
+        }
+    }
+
     /// 046 (02): the Marks card expanded and collapsed, dark and light.
     func testMarksCard() throws {
         let dir = try add("sample-recording", "card", ["id": "01JEB5R2X0Q8M4N7T9V3W6Y1R9", "title": "Login flow fixes"])

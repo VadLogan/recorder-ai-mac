@@ -284,18 +284,12 @@ struct RunRequestCard: View {
 
 /// "Message Claude…": goes to a session that works, and takes up one that is done or stopped.
 private struct MessageField: View {
-    let run: AgentRun
+    @Bindable var run: AgentRun
     let runs: AgentRuns
-    /// Before there is a stream to keep it, after a relaunch.
-    @State private var early = ""
-
-    private var draft: Binding<String> {
-        Binding { run.stream?.draft ?? early } set: { text in if let stream = run.stream { stream.draft = text } else { early = text } }
-    }
 
     var body: some View {
         HStack(spacing: 8) {
-            TextField(run.state == .done ? "Ask for a change…" : "Message Claude…", text: draft, axis: .vertical)
+            TextField(run.state == .done ? "Ask for a change…" : "Message Claude…", text: $run.draft, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
                 .onSubmit(send)
                 .accessibilityLabel("Message Claude")
@@ -306,14 +300,14 @@ private struct MessageField: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.controlBorder))
     }
 
-    private var trimmed: String { draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmed: String { run.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var canSend: Bool { !trimmed.isEmpty && runs.canSend(run.item) }
 
     private func send() {
         let text = trimmed
         guard canSend else { return }
-        draft.wrappedValue = ""
+        run.draft = ""
         runs.send(run.item, text)
     }
 }
