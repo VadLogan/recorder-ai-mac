@@ -120,6 +120,14 @@ final class MainNav {
         if case let .project(path) = projectFilter, projects?.project(at: path) == nil { return .all }
         return projectFilter
     }
+    /// The filter by name, as its control shows it.
+    var filterTitle: String {
+        switch filter {
+        case .all: "All projects"
+        case .none: "No project"
+        case let .project(path): projects?.project(at: path)?.name ?? ""
+        }
+    }
     /// The filter's control shows from two projects on, and whenever something is filtered.
     var showsFilter: Bool { (projects?.projects.count ?? 0) > 1 || filter != .all }
     /// Whether the filter shows an item.

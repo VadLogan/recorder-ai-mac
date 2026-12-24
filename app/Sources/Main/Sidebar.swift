@@ -15,8 +15,8 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             searchRow
             if nav.showsFilter { filterMenu }
-            if !nav.query.trimmingCharacters(in: .whitespaces).isEmpty && sections.isEmpty {
-                Text("Nothing matches “\(nav.query)”.")
+            if let message = SidebarModel.message(sections, of: allItems, query: nav.query, filter: nav.filter, project: nav.filterTitle) {
+                Text(message)
                     .font(.system(size: 13)).foregroundStyle(Palette.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -64,11 +64,7 @@ struct SidebarView: View {
 
     /// 021/08: which project's items to show, each choice with its number of items.
     private var filterMenu: some View {
-        let title = switch nav.filter {
-        case .all: "All projects"
-        case .none: "No project"
-        case let .project(path): nav.projects?.project(at: path)?.name ?? ""
-        }
+        let title = nav.filterTitle
         func choice(_ name: String, _ filter: ProjectFilter) -> some View {
             Toggle(name, isOn: Binding(get: { nav.filter == filter }, set: { _ in nav.projectFilter = filter }))
                 .badge(Text("\(allItems.filter { filter.shows(nav.projects?.project(of: $0.id)?.path) }.count)"))

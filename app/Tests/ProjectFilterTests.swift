@@ -50,6 +50,25 @@ final class ProjectFilterTests: XCTestCase {
         XCTAssertEqual(ids(), [["c", "d"], []], "no link counts as no project")
     }
 
+    /// B-059: the list is never blank without a word.
+    func testAFilterThatNoItemMatchesSaysSo() {
+        func message(_ items: [SidebarItem], _ query: String = "") -> String? {
+            SidebarModel.message(SidebarModel.sections(items, query: query, shows: nav.shows), of: items, query: query,
+                                 filter: nav.filter, project: nav.filterTitle)
+        }
+        XCTAssertNil(message(items))
+        XCTAssertEqual(message(items, "zzz"), "Nothing matches “zzz”.")
+        nav.projectFilter = .project(web)
+        XCTAssertNil(message(items))
+        let others = items.filter { $0.id == "b" }
+        XCTAssertEqual(message(others), "Nothing in “shop-web” yet.")
+        XCTAssertEqual(message(others, "title"), "Nothing matches “title”.", "a search keeps its own message")
+        nav.projectFilter = .none
+        XCTAssertNil(message(items))
+        XCTAssertEqual(message(others), "Every item has a project.")
+        XCTAssertNil(message([]), "an empty library has its own message")
+    }
+
     func testSelectAllCoversOnlyWhatShowsAndANewFilterDropsThePicks() {
         nav.projectFilter = .project(web)
         nav.toggleSelecting()

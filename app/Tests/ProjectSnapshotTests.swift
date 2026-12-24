@@ -51,9 +51,9 @@ final class ProjectSnapshotTests: XCTestCase {
         try shot(cards.padding(28), nil, "card")
     }
 
-    /// 08: all projects, and one project shown.
+    /// 08: all projects, one project shown, and one without items (B-059).
     func testSidebar() throws {
-        let store = try made.store([("shop-web", 2), ("shop-api", 1), ("docs-site", 0), ("docs-with-a-long-name", 1)])
+        let store = try made.store([("shop-web", 2), ("shop-api", 1), ("docs-site", 1), ("docs-with-a-long-name", 1)])
         let library = Library(root: made.base.appendingPathComponent("recordings"))
         let nav = MainNav(defaults: UserDefaults(suiteName: made.base.appendingPathComponent("preferences").path)!)
         nav.projects = store
@@ -75,7 +75,7 @@ final class ProjectSnapshotTests: XCTestCase {
         }
         for r in rows { if let name = r.4 { store.link(r.0, to: path(name)) } }
         nav.destination = .item("2")
-        let views = [ProjectFilter.all, .project(path("shop-web")!)].map { filter in
+        let views = [ProjectFilter.all, .project(path("shop-web")!), .project(path("docs-site")!)].map { filter in
             nav.projectFilter = filter
             return (filter, SidebarView(nav: nav, library: library, agent: store.agent, permissions: Permissions(),
                                         sections: SidebarModel.sections(items, shows: nav.shows), allItems: items))

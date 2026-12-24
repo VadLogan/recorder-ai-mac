@@ -116,6 +116,18 @@ enum SidebarModel {
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
 
+    /// What to say when nothing is listed: for a search, else for a project filter (B-059). An empty library has its own line.
+    static func message(_ sections: [SidebarSection], of items: [SidebarItem], query: String, filter: ProjectFilter, project: String) -> String? {
+        guard sections.allSatisfy(\.items.isEmpty) else { return nil }
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty { return "Nothing matches “\(query)”." }
+        if items.isEmpty { return nil }
+        return switch filter {
+        case .all: nil
+        case .none: "Every item has a project."
+        case .project: "Nothing in “\(project)” yet."
+        }
+    }
+
     /// "17 items · 1.2 GB", or with a project filter "5 of 17 items · 214 MB". Unfinished items don't count yet.
     static func footer(_ items: [SidebarItem], filter: ProjectFilter = .all, shows: (String) -> Bool = { _ in true }) -> String {
         let finished = items.filter { !$0.isProcessing }, shown = finished.filter { shows($0.id) }
