@@ -1,0 +1,4 @@
+<
+{"type": "system", "subtype": "init", "permissionMode": "default"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Not logged in · Please run /login"}]}, "parent_tool_use_id": null, "error": "authentication_failed"}
+{"type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login"}

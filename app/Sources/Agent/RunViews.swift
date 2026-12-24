@@ -19,8 +19,10 @@ struct RunPage: View {
                 if let question = runs.questions[run.item] {
                     RunQuestionCard(question: question, runs: runs)
                     Spacer(minLength: 0)
+                } else if run.record.view == .claude {
+                    ClaudePane(run: run, runs: runs, marks: marks, isPaused: isPaused)
                 } else if let problem = run.problem {
-                    RunProblemCard(problem: problem, project: run.record.project) { runs.resume(run.item) }
+                    RunProblemCard(problem: problem, run: run, runs: runs).disabled(isPaused)
                     Spacer(minLength: 0)
                 } else {
                     TerminalPane(run: run, runs: runs, player: player, marks: marks, isPaused: isPaused)
@@ -54,12 +56,10 @@ struct RunSwitch: View {
     let run: AgentRun
     let runs: AgentRuns
 
-    static let views: [RunView] = [.terminal]
-
     var body: some View {
         HStack(spacing: 0) {
             tab("Recording", isOn: !run.isOpen) { run.isOpen = false }
-            ForEach(Self.views, id: \.self) { view in
+            ForEach([run.record.view], id: \.self) { view in
                 tab(view.title, isOn: run.isOpen && run.record.view == view, state: run.record.view == view ? run.state : nil) { run.isOpen = true }
             }
         }
@@ -176,23 +176,46 @@ struct AlertCard<Buttons: View>: View {
 
 struct RunProblemCard: View {
     let problem: RunProblem
-    let project: String
-    let tryAgain: () -> Void
+    let run: AgentRun
+    let runs: AgentRuns
 
     var body: some View {
-        let (title, text) = Self.texts(problem, project: project)
+        let (title, text) = Self.texts(problem, project: run.record.project)
         AlertCard(title: title, text: text) {
-            if problem == .notInstalled { Button("How to Install") { NSWorkspace.shared.open(AgentLauncher.installHelp) } }
-            Button("Try Again", action: tryAgain)
+            switch problem {
+            case .notInstalled:
+                Button("How to Install") { NSWorkspace.shared.open(AgentLauncher.installHelp) }
+                Button("Try Again") { runs.resume(run.item) }
+            case .folderGone, .openElsewhere: Button("Try Again") { runs.resume(run.item) }
+            case .signedOut:
+                Button("Sign In in Terminal") { runs.resume(run.item, in: .terminal) }
+                Button("Try Again") { runs.resume(run.item) }
+            case .usageLimit: Button("Continue") { runs.resume(run.item) }
+            case .crashed, .failed, .unreadable:
+                Button("Continue") { runs.resume(run.item) }
+                Button("Open in Terminal") { runs.resume(run.item, in: .terminal) }
+            }
         }
     }
 
-    static func texts(_ problem: RunProblem, project: String) -> (title: String, text: String) {
+    static func texts(_ problem: RunProblem, project: String, now: Date = .now) -> (title: String, text: String) {
         switch problem {
         case .notInstalled: ("Claude Code isn’t installed", "Recorder runs the Claude Code on this Mac and couldn’t find it.")
         case .folderGone: ("Folder not found", "\((project as NSString).abbreviatingWithTildeInPath) was moved or deleted.")
         case .openElsewhere: ("This session is open in Terminal", "Only one Claude Code can run it at a time. Close it there, then try again here.")
+        case .signedOut: ("You’re signed out of Claude Code", "Sign in once in Terminal, then try again here.")
+        case let .usageLimit(resets):
+            ("Usage limit reached", (resets.map { "Your plan’s limit resets \(when($0, now)). " } ?? "") + "Continue picks up where Claude stopped.")
+        case .crashed: ("Claude Code stopped unexpectedly", "What it changed is still in your project. Continue picks up where it stopped.")
+        case let .failed(text): ("Claude stopped with an error", text.isEmpty ? "What it changed is still in your project." : text)
+        case .unreadable: ("Recorder can’t follow this run", "Claude Code sent something Recorder doesn’t know, maybe after an update. The Terminal view shows its own screen.")
         }
+    }
+
+    /// "at 17:00", with the day when that isn't today.
+    private static func when(_ date: Date, _ now: Date) -> String {
+        let time = "at " + date.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDate(date, inSameDayAs: now) ? time : "on " + date.formatted(.dateTime.weekday(.wide)) + " " + time
     }
 }
 
@@ -406,22 +429,26 @@ struct LineCounts: View {
 struct DiffBox: View {
     let path: String
     let lines: [DiffLine]
-    /// More than this many are cut: the project has the file itself.
-    static let limit = 400
+    /// More than this many are cut: the project has the file itself. Nil in a request, which has to show everything.
+    var limit: Int? = 400
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(path).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.head)
+            Text(AgentStream.visible(path)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.secondary).lineLimit(limit == nil ? nil : 1).truncationMode(.head)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
                 .help(path)
             if !lines.isEmpty {
-                ViewThatFits(in: .vertical) {
+                if limit == nil {
                     rows
-                    ScrollView(.vertical) { rows }
+                } else {
+                    ViewThatFits(in: .vertical) {
+                        rows
+                        ScrollView(.vertical) { rows }
+                    }
+                    .frame(maxHeight: 320)
                 }
-                .frame(maxHeight: 320)
             }
         }
         .background(Palette.field)
@@ -432,16 +459,16 @@ struct DiffBox: View {
     private var rows: some View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.prefix(Self.limit).enumerated()), id: \.offset) { _, line in
-                    Text(verbatim: (line.kind == .added ? "+ " : line.kind == .removed ? "− " : "  ") + line.text)
+                ForEach(Array(lines.prefix(limit ?? lines.count).enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: (line.kind == .added ? "+ " : line.kind == .removed ? "− " : "  ") + AgentStream.visible(line.text))
                         .font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.text).lineLimit(1).fixedSize()
                         .padding(.horizontal, 12).frame(height: 20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(line.kind == .added ? Palette.added : line.kind == .removed ? Palette.removed : .clear)
                         .accessibilityLabel((line.kind == .added ? "Added: " : line.kind == .removed ? "Removed: " : "") + line.text)
                 }
-                if lines.count > Self.limit {
-                    Text("\(lines.count - Self.limit) more lines").font(.system(size: 12)).foregroundStyle(Palette.tertiary).padding(.horizontal, 12).padding(.top, 4)
+                if let limit, lines.count > limit {
+                    Text("\(lines.count - limit) more lines").font(.system(size: 12)).foregroundStyle(Palette.tertiary).padding(.horizontal, 12).padding(.top, 4)
                 }
             }
             .padding(.vertical, 6)

@@ -22,7 +22,18 @@ final class FakeClaude {
         dir=$(dirname "$0")
         if [ "$1" = agents ]; then cat "$dir/agents.json"; exit; fi
         { echo "cwd=$(pwd -P)"; echo "path=$PATH"; for a in "$@"; do echo "arg=$a"; done; } >> "$dir/calls"
-        [ "$1" = -p ] && exec /bin/sh "$dir/stream.sh"
+        if [ "$1" = -p ]; then
+          # The replay: "<" waits for a line from Recorder, "exit" ends the program, anything else is said.
+          while IFS= read -r line <&3; do
+            case "$line" in
+              "<") IFS= read -r got || exit 0; printf '%s\\n' "$got" >> "$dir/sent" ;;
+              exit) exit 1 ;;
+              *) printf '%s\\n' "$line" ;;
+            esac
+          done 3< "$dir/replay"
+          while IFS= read -r got; do printf '%s\\n' "$got" >> "$dir/sent"; done
+          exit
+        fi
         [ -e "$dir/exit" ] && exit 0
         echo "Hello from Claude Code"
         exec cat > "$dir/typed"
@@ -42,9 +53,31 @@ final class FakeClaude {
     }
 
     static func runs(_ base: URL, _ store: ProjectStore) -> AgentRuns {
-        AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store,
-                  defaults: UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!)
+        AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store, defaults: defaults(base))
     }
+
+    static func defaults(_ base: URL) -> UserDefaults { UserDefaults(suiteName: base.appendingPathComponent("preferences").path)! }
+
+    /// What `claude -p` says from its next start on; "/work/it's a shop" in it becomes the first project.
+    func replay(_ lines: [String]) throws {
+        let text = lines.joined(separator: "\n").replacingOccurrences(of: "/work/it's a shop", with: path())
+        try (text + "\n").write(to: dir.appendingPathComponent("replay"), atomically: true, encoding: .utf8)
+    }
+
+    /// A recording of the real `claude -p`, without what is private in it.
+    static func recorded(_ name: String) throws -> [String] {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/claude-\(name).jsonl")
+        return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+
+    /// What Recorder wrote to it.
+    var sent: [[String: Any]] {
+        file("sent").split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    }
+
+    /// The replies to its requests.
+    var replies: [[String: Any]] { sent.compactMap { ($0["response"] as? [String: Any])?["response"] as? [String: Any] } }
+    var messages: [String] { sent.compactMap { ($0["message"] as? [String: Any])?["content"] as? String } }
 
     func set(_ runs: AgentRuns) {
         let claude = ClaudeCode(path: dir.appendingPathComponent("claude").path, searchPath: "/usr/bin:/bin:/opt/test path")
@@ -92,6 +125,7 @@ final class AgentRunTests: XCTestCase {
     override func setUp() async throws {
         base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         fake = try FakeClaude(base, projects: ["it's a shop", "other"])
+        FakeClaude.defaults(base).set("terminal", forKey: AgentRuns.viewKey)
     }
 
     override func tearDown() async throws {

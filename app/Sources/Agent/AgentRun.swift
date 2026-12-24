@@ -68,6 +68,10 @@ struct RunRecord: Codable, Equatable {
 /// Why a run couldn't start or go on, other than the user's Stop.
 enum RunProblem: Equatable {
     case notInstalled, folderGone, openElsewhere
+    /// The Claude view's own: Claude Code ended by itself, or sent what Recorder can't read.
+    case crashed, unreadable, signedOut
+    case usageLimit(Date?)
+    case failed(String)
 }
 
 /// What `claude` has to be started for.
@@ -80,6 +84,8 @@ struct RunLaunch: Equatable {
     var session: String?
     /// Sent right away: the command, or `Continue.` for the user's click on that button.
     var message: String?
+    /// `message` is the user's own, so the log shows it.
+    var isTyped = false
 }
 
 /// Asked before anything starts.
@@ -101,6 +107,9 @@ final class AgentRun {
     /// Nil without git.
     fileprivate(set) var files: [ChangedFile]?
     fileprivate(set) var terminal: AgentTerminal?
+    fileprivate(set) var stream: AgentStream?
+    /// Stopped since the app started, so by the user's Stop.
+    fileprivate(set) var wasStoppedHere = false
     /// Counts starts and stops, so that a start still under way when the user pressed Stop goes nowhere.
     @ObservationIgnored fileprivate var attempt = 0
 
@@ -110,6 +119,12 @@ final class AgentRun {
     }
 
     var state: RunState { record.state }
+    var isRunning: Bool { terminal?.isRunning == true || stream?.isRunning == true }
+
+    fileprivate func ended() async {
+        await terminal?.ended()
+        await stream?.ended()
+    }
 }
 
 /// Spec 021: every item's run, one each. Starts, stops and continues the user's own Claude Code, and keeps session ids, states
@@ -176,11 +191,28 @@ final class AgentRuns {
     }
 
     /// Continue: the same session, told to go on when it was stopped. One that never began starts over.
-    func resume(_ item: String) {
+    func resume(_ item: String, in view: RunView? = nil, message: String? = nil) {
         guard let record = runs[item]?.record else { return }
-        guard record.began else { return again(item) }
-        let message = record.state == .stopped ? "Continue." : nil
-        launch(RunLaunch(item: item, project: record.project, view: record.view, command: record.command, session: record.session, message: message))
+        let view = view ?? record.view
+        guard record.began else {
+            return launch(RunLaunch(item: item, project: record.project, view: view, command: record.command, message: record.command))
+        }
+        launch(RunLaunch(item: item, project: record.project, view: view, command: record.command, session: record.session,
+                         message: message ?? (record.state == .stopped ? "Continue." : nil), isTyped: message != nil))
+    }
+
+    /// The message field: an answer to Claude's question, or a message, to a session that is taken up again when it has ended.
+    func send(_ item: String, _ text: String) {
+        guard let run = runs[item] else { return }
+        if let stream = run.stream, stream.isRunning, run.state != .stopped {
+            if case .question? = stream.requests.first?.kind { stream.answer(text) } else { stream.send(text) }
+        } else { resume(item, message: text) }
+    }
+
+    /// Whether a message would get to the session now: not while it starts, nor before there is one.
+    func canSend(_ item: String) -> Bool {
+        guard let run = runs[item], questions[item] == nil else { return false }
+        return run.state.isLive ? run.stream?.isRunning == true : run.record.began
     }
 
     func stop(_ item: String) {
@@ -196,7 +228,7 @@ final class AgentRuns {
         run.problem = nil
         change(run) { $0.moved = true }
         Task {
-            await run.terminal?.ended()
+            await run.ended()
             do { openScript(try AgentLauncher.writeScript(project: run.record.project, session: run.record.session)) } catch {
                 log.error("The Terminal script can't be written: \(error, privacy: .public)")
                 change(run) { $0.moved = false }
@@ -231,16 +263,20 @@ final class AgentRuns {
     /// Quit: ends every process Recorder started, and waits for them.
     func stopAll() async {
         for run in runs.values { end(run) }
-        for run in runs.values { await run.terminal?.ended() }
+        for run in runs.values { await run.ended() }
     }
 
     /// Whether there is anything to end at quit.
-    var hasProcess: Bool { runs.values.contains { $0.state.isLive || $0.terminal?.isRunning == true } }
+    var hasProcess: Bool { runs.values.contains { $0.state.isLive || $0.isRunning } }
 
     // MARK: Running it
 
     /// The view a run opens in.
-    private var view: RunView { .terminal }
+    private var view: RunView {
+        get { defaults.string(forKey: Self.viewKey).flatMap(RunView.init) ?? .claude }
+        set { defaults.set(newValue.rawValue, forKey: Self.viewKey) }
+    }
+    static let viewKey = "agentRun.view"
 
     /// Asks what has to be asked, then starts. Nothing runs before the answers.
     private func launch(_ launch: RunLaunch, together: Bool = false) {
@@ -284,7 +320,7 @@ final class AgentRuns {
             end(run)
             run.problem = problem
         }
-        await run.terminal?.ended() // this session's last process
+        await run.ended() // this session's last process
         guard FileManager.default.fileExists(atPath: launch.project) else { return fail(.folderGone) }
         guard let claude = await find() else { return fail(.notInstalled) }
         if let session = launch.session {
@@ -296,7 +332,27 @@ final class AgentRuns {
         }
         guard run.attempt == attempt else { return }
         switch launch.view {
-        case .terminal, .claude: // the Claude view is task 9
+        case .claude:
+            let stream = run.stream ?? AgentStream()
+            run.stream = stream
+            stream.onEvent = { [weak self, weak run] event in
+                guard let self, let run else { return }
+                switch event {
+                case .began: change(run) { $0.began = true }
+                case let .state(state): set(run, state)
+                case let .problem(problem):
+                    // One that ended after it was done is only started again by the next message.
+                    if problem == .crashed, !run.state.isLive { return }
+                    end(run)
+                    run.problem = problem
+                }
+            }
+            if launch.isTyped, let message = launch.message { stream.show(message) }
+            if !stream.start(claude, resuming: launch.session != nil, session: run.record.session, message: launch.message, in: launch.project) {
+                fail(.notInstalled)
+            }
+            return
+        case .terminal:
             let terminal = run.terminal ?? AgentTerminal(defaults: defaults)
             run.terminal = terminal
             terminal.onExit = { [weak self, weak run] in
@@ -312,6 +368,8 @@ final class AgentRuns {
     private func end(_ run: AgentRun) {
         run.attempt += 1
         run.terminal?.stop()
+        run.stream?.stop()
+        run.wasStoppedHere = true
         if run.state.isLive { set(run, .stopped) }
     }
 
