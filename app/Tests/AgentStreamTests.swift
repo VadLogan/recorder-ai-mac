@@ -254,6 +254,22 @@ final class AgentStreamTests: XCTestCase {
         XCTAssertEqual(AgentStream.visible("rm a\u{202E}b\u{200B}\n\tc\u{1B}é"), "rm a\\u{202E}b\\u{200B}\n\tc\\u{1B}é", "nothing hides in a command")
     }
 
+    /// B-063: a new file has no real path yet, but the folder it goes to has.
+    func testANewFileUnderALinkIsOutsideTheProject() throws {
+        let project = base.appendingPathComponent("it's a shop").path, outside = base.appendingPathComponent("outside").path, files = FileManager.default
+        try files.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try files.createDirectory(atPath: project + "/src", withIntermediateDirectories: true)
+        try files.createSymbolicLink(atPath: project + "/link", withDestinationPath: outside)
+        try files.createSymbolicLink(atPath: project + "/gone.txt", withDestinationPath: outside + "/not-there.txt")
+        try files.createSymbolicLink(atPath: project + "/near", withDestinationPath: "src")
+        func inProject(_ path: String) -> Bool? {
+            guard case let .edit(_, _, inside, _)? = AgentStream.kind("Write", ["file_path": project + path, "content": "x"], nil, project: project) else { return nil }
+            return inside
+        }
+        for path in ["/link/new.txt", "/link/a/b/new.txt", "/gone.txt", "/link/../new.txt", "/a/../../outside/new.txt"] { XCTAssertEqual(inProject(path), false, path) }
+        for path in ["/new.txt", "/src/new.txt", "/a/b/new.txt", "/near/new.txt"] { XCTAssertEqual(inProject(path), true, path) }
+    }
+
     /// B-062: a command's card says how it runs, when that isn't the usual way.
     func testACommandsCardSaysHowItRuns() async throws {
         assistive(true)

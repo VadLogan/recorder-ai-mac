@@ -473,9 +473,26 @@ final class AgentStream {
         return found.isEmpty ? nil : found.joined(separator: ", ")
     }
 
+    /// Where `path` leads, links followed: what of it exists, then the rest. Nil when that can't be told: a link to nothing,
+    /// or a way back up, which leads elsewhere when it follows a link.
+    private static func real(_ path: String) -> String? {
+        var parts = path.split(separator: "/"), rest: [Substring] = []
+        guard path.hasPrefix("/"), !parts.contains("..") else { return nil }
+        while true {
+            let known = "/" + parts.joined(separator: "/")
+            if let found = realpath(known, nil) {
+                defer { free(found) }
+                return ([String(cString: found)] + rest.map(String.init)).joined(separator: "/")
+            }
+            var info = stat()
+            guard errno == ENOENT, lstat(known, &info) != 0, let last = parts.popLast() else { return nil }
+            rest.insert(last, at: 0)
+        }
+    }
+
     private static func isInside(_ path: String, _ project: String) -> Bool {
-        func real(_ p: String) -> String { URL(fileURLWithPath: p).standardizedFileURL.resolvingSymlinksInPath().path }
-        return real(path).hasPrefix(real(project) + "/")
+        guard let path = real(path), let project = real(project) else { return false }
+        return path.hasPrefix(project + "/")
     }
 
     static func relative(_ path: String, to project: String) -> String {
