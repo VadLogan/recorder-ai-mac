@@ -168,6 +168,8 @@ final class MainNav {
     @ObservationIgnored var changed: () -> Void = {}
     /// 021: a deleted item's link goes, and comes back with Undo. Set by the controller.
     var projects: ProjectStore?
+    /// 021: a deleted item's run goes with it. Set by the controller.
+    @ObservationIgnored var runs: AgentRuns?
 
     @ObservationIgnored private let defaults: UserDefaults
     /// 046's set of collapsed sections, read once to pick the open section.
@@ -224,6 +226,8 @@ struct TrashedItem: Equatable {
     let trashed: URL
     /// 021: its project, if it had one.
     var link: ProjectLink?
+    /// 021: its Claude Code run, if it had one.
+    var run: RunRecord?
 }
 
 extension MainNav {
@@ -308,7 +312,7 @@ extension MainNav {
         // It may have been picked before its Make Secure began.
         for item in items where item.canDelete {
             if let to = try? trashItem(item.url) {
-                done.append(TrashedItem(id: item.id, from: item.url, trashed: to, link: projects?.dropLink(of: item.id)))
+                done.append(TrashedItem(id: item.id, from: item.url, trashed: to, link: projects?.dropLink(of: item.id), run: runs?.drop(item.id)))
             }
         }
         lastTrashed = done
@@ -325,6 +329,7 @@ extension MainNav {
         for item in lastTrashed {
             guard (try? restoreItem(item.trashed, item.from)) != nil else { continue }
             if let link = item.link { projects?.restore(link, of: item.id) }
+            if let run = item.run { runs?.restore(run, of: item.id) }
         }
         lastTrashed = []
         changed()

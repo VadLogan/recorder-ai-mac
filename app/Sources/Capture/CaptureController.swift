@@ -29,6 +29,9 @@ final class CaptureController {
     let secure: SecureQueue
     /// Which project each item is about (021).
     let projects: ProjectStore
+    /// Claude Code's work on the items (021).
+    let runs: AgentRuns
+    @ObservationIgnored let notifier = AgentNotifier()
 
     init(library: Library, installer: ModelInstaller, agent: AgentMonitor, permissions: Permissions = Permissions()) {
         self.library = library
@@ -38,6 +41,16 @@ final class CaptureController {
         secure = SecureQueue(library: library)
         projects = ProjectStore(file: library.projectsFile, agent: agent)
         nav.projects = projects
+        runs = AgentRuns(file: library.runsFile, projects: projects)
+        nav.runs = runs
+        runs.title = { [weak self] id in
+            self?.library.recordings.first { $0.id == id }?.manifest.title ?? self?.library.meetings.first { $0.id == id }?.manifest.title ?? "Untitled"
+        }
+        runs.onAttention = { [weak self] run in
+            guard let self, !(NSApp.isActive && main?.isKeyWindow == true) else { return }
+            notifier.run(run.state, item: run.item, title: runs.title(run.item), project: runs.projectName(run.record.project))
+        }
+        notifier.onOpen = { [weak self] item in self?.showRun(item) }
         secure.onReplaced = { [weak self] in self?.replaced($0) }
         HotKey.register { [weak self] in self?.toggle() }
         nav.resolve = { [weak self] id in
@@ -76,6 +89,12 @@ final class CaptureController {
     /// Opens the main window at `destination` (nil keeps what it shows) and brings it forward.
     func showMain(_ destination: Destination? = nil) {
         mainWindow().show(destination)
+    }
+
+    /// A notification was clicked.
+    func showRun(_ item: String) {
+        runs.run(of: item)?.isOpen = true
+        showMain(.item(item))
     }
 
     /// Global hot key: start from idle, stop while recording; nothing while the bar is open.
@@ -209,7 +228,7 @@ final class CaptureController {
 
     func mainWindow() -> MainWindow {
         if let main { return main }
-        let window = MainWindow(nav: nav, agent: agent, content: MainView(
+        let window = MainWindow(nav: nav, agent: agent, runs: runs, content: MainView(
             nav: nav, capture: self, library: library, agent: agent, permissions: permissions, installer: installer))
         main = window
         return window

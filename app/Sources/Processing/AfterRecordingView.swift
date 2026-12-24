@@ -11,13 +11,14 @@ struct AfterRecordingView: View {
     let agent: AgentMonitor
     let secure: SecureQueue
     let projects: ProjectStore
+    let runs: AgentRuns
     let recordNext: () -> Void
     /// Moves the item to the Trash (046: through the main window, which selects the next item and offers Undo).
     let delete: () -> Void
     @State private var isFullScreen: Bool
 
     init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, secure: SecureQueue,
-         projects: ProjectStore, startsFullScreen: Bool = false,
+         projects: ProjectStore, runs: AgentRuns, startsFullScreen: Bool = false,
          recordNext: @escaping () -> Void, delete: @escaping () -> Void) {
         self.job = job
         self.player = player
@@ -25,6 +26,7 @@ struct AfterRecordingView: View {
         self.agent = agent
         self.secure = secure
         self.projects = projects
+        self.runs = runs
         self.recordNext = recordNext
         self.delete = delete
         _isFullScreen = State(initialValue: startsFullScreen)
@@ -48,6 +50,9 @@ struct AfterRecordingView: View {
     private var run: SecureJob? { secure.job(job.folder.lastPathComponent) }
     /// From Make Secure until Finish or Cancel nothing else changes the package, and it can't be handed over.
     private var isLocked: Bool { run?.isLocked == true }
+    /// 021: Claude's work on the item, and whether it goes on now.
+    private var agentRun: AgentRun? { runs.run(of: job.itemID) }
+    private var isInUse: Bool { runs.isLive(job.itemID) }
     private var isReviewing: Bool { run?.state == .review }
     @State private var drawing = false
     /// Made when a review begins.
@@ -61,7 +66,9 @@ struct AfterRecordingView: View {
 
     var body: some View {
         Group {
-            if isFullScreen {
+            if let agentRun, agentRun.isOpen {
+                RunPage(run: agentRun, runs: runs, title: title, player: player, marks: marks, isPaused: isLocked)
+            } else if isFullScreen {
                 FullScreenVideo(job: job, player: player).environment(\.colorScheme, .dark)
             } else {
                 ScrollView {
@@ -89,6 +96,7 @@ struct AfterRecordingView: View {
         .onChange(of: job.isFinishing) { _, finishing in
             if !finishing { player.replace(with: job.media) }
         }
+        .onChange(of: agentRun?.isOpen) { _, open in if open == true { player.pause() } }
         .onChange(of: job.isReady, initial: true) { _, ready in
             guard ready, let url = job.url else { return }
             title = job.manifest?.title ?? job.meeting?.title ?? ""
@@ -162,6 +170,7 @@ struct AfterRecordingView: View {
                     actions
                 }
             }
+            if let agentRun { RunSwitch(run: agentRun, runs: runs).padding(.vertical, 6) }
             Text(Self.summary(job, marks: marks?.marks.count ?? 0)).font(.system(size: 13)).foregroundStyle(Palette.secondary)
             if job.isReady { PackageChips(job: job) }
             if let error { Text(error).font(.caption).foregroundStyle(Palette.redText) }
@@ -203,7 +212,7 @@ struct AfterRecordingView: View {
                 .buttonStyle(DarkButton())
             Button("Delete") { confirmDelete = true }
                 .buttonStyle(DarkButton(destructive: true))
-                .disabled(!job.isFinished || isLocked)
+                .disabled(!job.isFinished || isLocked || isInUse)
         }
         .fixedSize()
     }
@@ -332,9 +341,10 @@ struct AfterRecordingView: View {
             if job.isReady {
                 SecureCard(job: job, player: player, queue: secure, texts: reviewTexts,
                            isSmall: videoSize.map { SecureCheck.isSmall($0, job.manifest?.capture.rect ?? job.meeting?.capture.rect) } ?? false,
+                           isInUse: isInUse,
                            viewport: viewport, drawing: $drawing)
             }
-            HandOffCard(job: job, projects: projects, marks: marks, isPaused: isLocked)
+            HandOffCard(job: job, projects: projects, runs: runs, marks: marks, isPaused: isLocked)
             if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
                 SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
                     do { try job.renameSpeaker(id, to: name); library.refresh() } catch { self.error = error.localizedDescription }
@@ -879,17 +889,20 @@ private struct IndeterminateBar: View {
 /// 36 pt secondary button from the canvas; Delete is the outlined red variant.
 struct DarkButton: ButtonStyle {
     var destructive = false
+    /// No fill: Cancel, Deny.
+    var clear = false
     /// Full width.
     var fill = false
     var padding: CGFloat = 14
+    var height: CGFloat = 34
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(destructive ? Palette.redText : Palette.cream)
-            .padding(.horizontal, padding).frame(maxWidth: fill ? .infinity : nil).frame(height: 34)
-            .background(destructive ? Color.clear : Palette.control, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, padding).frame(maxWidth: fill ? .infinity : nil).frame(height: height)
+            .background(destructive || clear ? Color.clear : Palette.control, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
             .contentShape(Rectangle())

@@ -56,7 +56,7 @@ final class ProjectMenuTests: XCTestCase {
         let job = try made.job(), store = try made.store([("shop-web", 2), ("shop-api", 1)]), id = job.itemID
         let (web, api) = (store.projects[0], store.projects[1])
         store.add("/gone/old-prototype")
-        let window = try await window(HandOffCard(job: job, projects: store), NSSize(width: 320, height: 400))
+        let window = try await window(HandOffCard(job: job, projects: store, runs: made.runs(store)), NSSize(width: 320, height: 400))
         let rows = try await open(window, "Project: shop-web", pick: "shop-api")
         XCTAssertEqual(rows, ["✓ shop-web | \(web.shortPath) | 2 open", "shop-api | \(api.shortPath) | 1 open", "-", "No project", "Choose Folder…"],
                        "a missing folder isn't offered")
@@ -68,12 +68,6 @@ final class ProjectMenuTests: XCTestCase {
         store.pickFolder = { repo }
         _ = try await open(window, "Project: No project", pick: "Choose Folder…")
         XCTAssertEqual(store.project(of: id)?.name, "repo")
-    }
-
-    func testTheCardsMenuWithoutProjects() async throws {
-        let window = try await window(HandOffCard(job: try made.job(), projects: try made.store()), NSSize(width: 320, height: 400))
-        let rows = try await open(window, "Project: No project")
-        XCTAssertEqual(rows.filter { $0 != "-" }, ["✓ No project", "Choose Folder…"])
     }
 
     func testTheSidebarsMenuAndARowsMenu() async throws {

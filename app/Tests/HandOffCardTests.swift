@@ -45,6 +45,14 @@ final class HandOffCardTests: XCTestCase {
                             agent: AgentMonitor(dir: base.appendingPathComponent("agent"), isAlive: { _ in true }))
     }
 
+    /// Runs of a `claude` that is never there.
+    func runs(_ store: ProjectStore) -> AgentRuns {
+        let runs = AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store,
+                             defaults: UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!)
+        runs.find = { nil }
+        return runs
+    }
+
     func show(_ card: HandOffCard) async throws -> NSWindow {
         assistive(true)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
@@ -84,16 +92,16 @@ final class HandOffCardTests: XCTestCase {
     }
 
     func testTheLineUnderTheCommand() {
-        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 2), "2 sessions are open in shop-web. Paste the command into one of them.")
-        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 1), "1 session is open in shop-web. Paste the command into it.")
-        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 0), "Paste it into Claude Code in shop-web.")
-        XCTAssertEqual(HandOffCard.hint(project: nil, sessions: 0), "Paste it into Claude Code in your project.")
+        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 2), "2 sessions are open in shop-web. To use one of them, copy the command.")
+        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 1), "1 session is open in shop-web. To use it, copy the command.")
+        XCTAssertEqual(HandOffCard.hint(project: "shop-web", sessions: 0), "Claude Code runs here, in shop-web. It asks before it changes anything.")
+        XCTAssertEqual(HandOffCard.hint(project: nil, sessions: 0), "Pick a project to start Claude Code, or paste the command into it yourself.")
     }
 
     func testThePageShowsTheLastUsedProjectAndTheScopeSetsTheCommand() async throws {
         let job = try job(), store = try store([("shop-web", 2), ("shop-api", 1)]), id = job.itemID
         let marks = try XCTUnwrap(MarksModel(dir: job.folder, size: CGSize(width: 1280, height: 800)))
-        let window = try await show(HandOffCard(job: job, projects: store, marks: marks))
+        let window = try await show(HandOffCard(job: job, projects: store, runs: runs(store), marks: marks))
         XCTAssertTrue(shows(window, "Project: shop-web"))
         XCTAssertTrue(shows(window, "2 sessions are open in shop-web."))
         XCTAssertNil(store.link(of: id), "showing it links nothing")
@@ -109,21 +117,22 @@ final class HandOffCardTests: XCTestCase {
         store.link(id, to: nil)
         try await settle()
         XCTAssertTrue(shows(window, "Project: No project"))
-        XCTAssertTrue(shows(window, "Paste it into Claude Code in your project."))
         XCTAssertTrue(try element(window, "Copy /recorder:last").enabled, "No project can be copied too")
-        XCTAssertFalse(elements(window).contains { $0.label.contains("Start") }, "phase 1 starts nothing")
+        XCTAssertFalse(try element(window, "Start Claude Code").enabled, "but not started")
     }
 
     func testCopyWaitsUntilTheItemIsReadyAndNotBeingSecured() async throws {
         let dir = base.appendingPathComponent(".01JEB5R2X0Q8M4N7T9V3W6Y1ZK.partial")
         try FileManager.default.copyItem(at: fixtures.appendingPathComponent("sample-recording"), to: dir)
         let store = try store()
-        var window = try await show(HandOffCard(job: ProcessingJob(partial: dir), projects: store))
+        var window = try await show(HandOffCard(job: ProcessingJob(partial: dir), projects: store, runs: runs(store)))
         XCTAssertFalse(try element(window, "Copy /recorder:last 01JEB5R2X0Q8M4N7T9V3W6Y1ZK").enabled)
         XCTAssertTrue(shows(window, "Available when the package is ready."))
-        XCTAssertTrue(shows(window, "Project: No project"), "no projects yet")
+        XCTAssertTrue(shows(window, "Pick the folder this recording is about"), "no projects yet")
+        XCTAssertFalse(elements(window).contains { $0.label == "Start Claude Code" }, "Choose Folder… takes its place")
         window.close()
-        window = try await show(HandOffCard(job: try job(), projects: store, isPaused: true))
+        window = try await show(HandOffCard(job: try job(), projects: store, runs: runs(store), isPaused: true))
+        XCTAssertFalse(elements(window).contains { $0.label == "Start Claude Code" && $0.enabled })
         XCTAssertFalse(try element(window, "Copy /recorder:last").enabled)
         XCTAssertTrue(shows(window, "Paused: Claude can’t open this recording until you finish or cancel."))
     }
@@ -132,19 +141,32 @@ final class HandOffCardTests: XCTestCase {
         let job = try job(), store = try store([("shop-web", 1)])
         let downloads = base.appendingPathComponent("Downloads").path, repo = base.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
-        var window = try await show(HandOffCard(job: job, projects: store, folder: .unsure(downloads)))
+        var window = try await show(HandOffCard(job: job, projects: store, runs: runs(store), folder: .unsure(downloads)))
         XCTAssertTrue(shows(window, "“Downloads” doesn’t look like a project"))
-        try await press(window, "Use Anyway")
+        try await press(window, "Start Anyway")
         XCTAssertEqual(store.link(of: job.itemID), ProjectLink(path: downloads, manual: true))
         XCTAssertFalse(shows(window, "doesn’t look like a project"))
         window.close()
 
-        window = try await show(HandOffCard(job: job, projects: store, folder: .refused("/System")))
+        window = try await show(HandOffCard(job: job, projects: store, runs: runs(store), folder: .refused("/System")))
         XCTAssertTrue(shows(window, "“System” can’t be used"))
-        XCTAssertFalse(elements(window).contains { $0.label == "Use Anyway" }, "no way past")
+        XCTAssertFalse(elements(window).contains { $0.label == "Start Anyway" }, "no way past")
         store.pickFolder = { repo }
         try await press(window, "Choose Another…")
         XCTAssertEqual(store.project(of: job.itemID)?.name, "repo")
         XCTAssertFalse(shows(window, "can’t be used"))
+    }
+
+    func testStartLinksTheItemAndRunsTheScopesCommand() async throws {
+        let job = try job(), store = try store([("shop-web", 1)]), runs = runs(store), path = store.projects[0].path
+        let marks = try XCTUnwrap(MarksModel(dir: job.folder, size: CGSize(width: 1280, height: 800)))
+        let window = try await show(HandOffCard(job: job, projects: store, runs: runs, marks: marks))
+        try await press(window, "Start Claude Code")
+        XCTAssertEqual(store.link(of: job.itemID), ProjectLink(path: path, manual: true))
+        let record = try XCTUnwrap(runs.run(of: job.itemID)?.record)
+        XCTAssertEqual(record.command, "/recorder:last \(job.itemID) 2 3")
+        XCTAssertEqual(record.project, path)
+        XCTAssertEqual(record.marks, [2, 3])
+        XCTAssertEqual(runs.run(of: job.itemID)?.problem, .notInstalled)
     }
 }

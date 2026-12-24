@@ -282,10 +282,11 @@ struct PromptRow: View {
                 Task { try? await Task.sleep(for: .seconds(2)); copied = false }
             } label: {
                 Text(copied ? "Copied" : "Copy").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.titleBar)
+                    .foregroundStyle(Palette.cream)
                     .padding(.horizontal, 12).frame(height: 30)
-                    .background(Palette.cream, in: RoundedRectangle(cornerRadius: 8))
-                    .opacity(enabled ? 1 : 0.35)
+                    .background(Palette.control, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                    .opacity(enabled ? 1 : 0.45)
             }
             .buttonStyle(.plain)
             .disabled(!enabled)

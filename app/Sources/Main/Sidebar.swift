@@ -222,13 +222,13 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .disabled(!item.canDelete)
         .accessibilityLabel(item.title)
-        .accessibilityValue(!item.canDelete ? "Processing, can’t delete yet" : picked ? "Selected" : "Not selected")
+        .accessibilityValue(item.lock != nil ? item.lock! : picked ? "Selected" : "Not selected")
         .accessibilityAddTraits(.isToggle)
     }
 
     static func pickMeta(_ item: SidebarItem) -> String {
         switch item.state {
-        case _ where !item.canDelete: "Processing, can’t delete yet"
+        case _ where item.lock != nil: item.lock!
         case .processing: "" // never deletable
         case .failed: "Failed"
         case .ready: formatDuration(item.durationSec) + " · " + (item.marks?.text ?? item.sizeBytes.formatted(.byteCount(style: .file)))
@@ -403,7 +403,7 @@ struct SidebarRow: View {
                 HStack(spacing: 6) {
                     Text(item.createdAt.formatted(date: .omitted, time: .shortened))
                     meta
-                    if read { Text("Read").foregroundStyle(Palette.green).fixedSize() }
+                    if read, item.run == nil { Text("Read").foregroundStyle(Palette.green).fixedSize() }
                     if let project, item.state == .ready, item.secure == nil {
                         Text("· \(project)").foregroundStyle(Palette.secondary).truncationMode(.tail).layoutPriority(-1)
                     }
@@ -423,6 +423,8 @@ struct SidebarRow: View {
             Text(step).foregroundStyle(Palette.yellow)
         case .failed:
             Text("Failed").foregroundStyle(Palette.redText)
+        case .ready where item.run != nil:
+            Text(item.run!.title).foregroundStyle(item.run!.color).fixedSize()
         case .ready:
             HStack(spacing: 0) {
                 Text(formatDuration(item.durationSec)).monospacedDigit()
@@ -443,7 +445,7 @@ struct SidebarItemIcon: View {
 
     var body: some View {
         Group {
-            if !item.canDelete { // processing or being secured
+            if item.isBusy {
                 Circle().strokeBorder(Palette.yellow, lineWidth: 2).frame(width: 10, height: 10)
             } else if item.state == .failed {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Palette.redText)

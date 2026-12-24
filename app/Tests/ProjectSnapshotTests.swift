@@ -42,11 +42,11 @@ final class ProjectSnapshotTests: XCTestCase {
         marks.select(2)
         store.link(meeting.itemID, to: store.projects[1].path)
         let cards = HStack(alignment: .top, spacing: 28) {
-            HandOffCard(job: job, projects: store, marks: marks).frame(width: 320)
-            HandOffCard(job: job, projects: store, folder: .unsure("/w/Downloads")).frame(width: 320)
-            HandOffCard(job: job, projects: store, folder: .refused("/System")).frame(width: 320)
-            HandOffCard(job: meeting, projects: store).frame(width: 320)
-            HandOffCard(job: job, projects: store, marks: marks, isPaused: true).frame(width: 320)
+            HandOffCard(job: job, projects: store, runs: made.runs(store), marks: marks).frame(width: 320)
+            HandOffCard(job: job, projects: store, runs: made.runs(store), folder: .unsure("/w/Downloads")).frame(width: 320)
+            HandOffCard(job: job, projects: store, runs: made.runs(store), folder: .refused("/System")).frame(width: 320)
+            HandOffCard(job: meeting, projects: store, runs: made.runs(store)).frame(width: 320)
+            HandOffCard(job: job, projects: store, runs: made.runs(store), marks: marks, isPaused: true).frame(width: 320)
         }
         try shot(cards.padding(28), nil, "card")
     }

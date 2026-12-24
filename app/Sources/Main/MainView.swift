@@ -11,7 +11,7 @@ struct MainView: View {
 
     var body: some View {
         let items = SidebarModel.items(recordings: capture.secure.recordings, meetings: capture.secure.meetings,
-                                       jobs: capture.jobs, securing: capture.secure.jobs)
+                                       jobs: capture.jobs, securing: capture.secure.jobs, runs: capture.runs.states)
         let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) }, shows: nav.shows)
         HStack(spacing: 0) {
             Group {
@@ -57,7 +57,7 @@ struct MainView: View {
         switch nav.destination {
         case .item:
             if let detail = nav.detail {
-                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent, secure: capture.secure, projects: capture.projects,
+                AfterRecordingView(job: detail.job, player: detail.player, library: library, agent: agent, secure: capture.secure, projects: capture.projects, runs: capture.runs,
                                    recordNext: { capture.start(kind: detail.job.isMeeting ? .meeting : .video) },
                                    delete: { trash(detail.id, items: items) })
                     .id(detail.token)

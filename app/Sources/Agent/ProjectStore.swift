@@ -44,6 +44,8 @@ final class ProjectStore {
         var removed: [String: Date] = [:]
         /// How many lines of `reads.jsonl` were taken in, so an old read can't undo what the user did since.
         var readsSeen = 0
+        /// Projects the user lets Claude Code work in, for the Claude view; `claude -p` doesn't ask (021). Absent in older files.
+        var trusted: [String]?
     }
 
     let agent: AgentMonitor
@@ -118,7 +120,15 @@ final class ProjectStore {
             $0.projects.removeAll { $0.path == path }
             $0.links = $0.links.filter { $0.value.path != path }
             $0.removed[path] = time
+            $0.trusted?.removeAll { $0 == path }
         }
+    }
+
+    /// Trust and Start was pressed for the project.
+    func isTrusted(_ path: String) -> Bool { contents.trusted?.contains(path) == true }
+    func trust(_ path: String) {
+        guard !isTrusted(path) else { return }
+        change { $0.trusted = ($0.trusted ?? []) + [path] }
     }
 
     /// A deleted item's link goes; Undo puts it back.

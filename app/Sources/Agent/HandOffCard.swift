@@ -43,6 +43,7 @@ enum HandOffScope: Hashable {
 struct HandOffCard: View {
     let job: ProcessingJob
     let projects: ProjectStore
+    let runs: AgentRuns
     var marks: MarksModel?
     /// 047: being secured, so Claude can't open it.
     var isPaused = false
@@ -57,13 +58,13 @@ struct HandOffCard: View {
         job.isMeeting ? MeetingEntry.prompt(job.itemID) : Recording.prompt(job.itemID, marks: scope?.marks ?? [])
     }
 
-    /// Under the command: where to paste it.
+    /// Under the command: what Start does, or how to use a session that is open.
     static func hint(project: String?, sessions n: Int) -> String {
-        guard let project else { return "Paste it into Claude Code in your project." }
+        guard let project else { return "Pick a project to start Claude Code, or paste the command into it yourself." }
         switch n {
-        case 0: return "Paste it into Claude Code in \(project)."
-        case 1: return "1 session is open in \(project). Paste the command into it."
-        default: return "\(n) sessions are open in \(project). Paste the command into one of them."
+        case 0: return "Claude Code runs here, in \(project). It asks before it changes anything."
+        case 1: return "1 session is open in \(project). To use it, copy the command."
+        default: return "\(n) sessions are open in \(project). To use one of them, copy the command."
         }
     }
 
@@ -85,15 +86,31 @@ struct HandOffCard: View {
                 .accessibilityAddTraits(.isHeader)
             if let note = Self.note(job, isPaused: isPaused) { small(note, Palette.secondary) }
             if !options.isEmpty { scopes(options, scope) }
+            let command = Self.command(job, scope), isLive = runs.isLive(job.itemID)
             if let folder {
-                FolderWarning(folder: folder, anyway: "Use Anyway", choose: choose, use: use)
+                FolderWarning(folder: folder, anyway: isReady ? "Start Anyway" : "Use Anyway", choose: choose) { path in
+                    use(path)
+                    if isReady { start(path, command) }
+                }
+            } else if projects.available.isEmpty {
+                small("Pick the folder this \(job.isMeeting ? "meeting" : "recording") is about and Claude Code starts there. Folders you use Claude Code in show up here by themselves.", Palette.secondary)
+                Button(action: choose) { Label("Choose Folder…", systemImage: "folder") }.buttonStyle(PrimaryButton())
             } else {
                 popup(project)
+                if let question = runs.questions[job.itemID] {
+                    RunQuestionCard(question: question, runs: runs)
+                } else {
+                    Button("Start Claude Code") { if let project { start(project.path, command) } }
+                        .buttonStyle(PrimaryButton())
+                        .disabled(!isReady || project == nil || isLive)
+                }
             }
-            PromptRow(prompt: Self.command(job, scope), id: job.itemID, enabled: isReady)
+            PromptRow(prompt: command, id: job.itemID, enabled: isReady)
             if case .unsure = folder {
                 small("Your home folder and system folders can’t be used at all.", Palette.tertiary)
-            } else {
+            } else if isLive {
+                small("Claude is working on this \(job.isMeeting ? "meeting" : "recording") now.", Palette.tertiary)
+            } else if !projects.available.isEmpty, !isPaused {
                 small(Self.hint(project: project?.name, sessions: project.map { projects.sessions(in: $0.path) } ?? 0), Palette.tertiary)
             }
         }
@@ -152,6 +169,12 @@ struct HandOffCard: View {
         }
     }
 
+    /// Start is a manual link too.
+    private func start(_ path: String, _ command: String) {
+        projects.link(job.itemID, to: path)
+        runs.start(job.itemID, in: path, command: command)
+    }
+
     private func choose() {
         folder = nil
         guard let url = projects.pickFolder() else { return }
@@ -163,6 +186,22 @@ struct HandOffCard: View {
         projects.add(path)
         projects.link(job.itemID, to: path)
         folder = nil
+    }
+}
+
+/// Design 021: a card's one main action.
+struct PrimaryButton: ButtonStyle {
+    var height: CGFloat = 38
+    var fill = true
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.titleBar)
+            .padding(.horizontal, 16).frame(maxWidth: fill ? .infinity : nil).frame(height: height)
+            .background(Palette.cream, in: RoundedRectangle(cornerRadius: 8))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+            .contentShape(Rectangle())
     }
 }
 
