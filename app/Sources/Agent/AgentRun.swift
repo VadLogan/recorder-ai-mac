@@ -94,6 +94,8 @@ enum RunQuestion: Equatable {
     case trust(RunLaunch)
     /// Another item's run works in the project.
     case busy(RunLaunch, other: String)
+    /// The other view was picked while Claude works.
+    case switching(String, to: RunView)
 }
 
 /// One item's run.
@@ -112,6 +114,8 @@ final class AgentRun {
     fileprivate(set) var wasStoppedHere = false
     /// Counts starts and stops, so that a start still under way when the user pressed Stop goes nowhere.
     @ObservationIgnored fileprivate var attempt = 0
+    /// The log being read from the session's file.
+    @ObservationIgnored fileprivate var reading: Task<AgentStream, Never>?
 
     fileprivate init(item: String, record: RunRecord) {
         self.item = item
@@ -140,6 +144,8 @@ final class AgentRuns {
     /// Tests pass a `claude` of their own; they never start the real one.
     @ObservationIgnored var find: @Sendable () async -> ClaudeCode? = { await AgentLauncher.find() }
     @ObservationIgnored var openScript: @MainActor (URL) -> Void = AgentLauncher.openInTerminal
+    /// Where a session's own file is; tests never look into `~/.claude`.
+    @ObservationIgnored var sessionFile: @Sendable (String) -> URL? = AgentStream.file
     /// An item's title, for the questions and notifications. Set by the controller.
     @ObservationIgnored var title: (String) -> String = { _ in "" }
     /// A run needs the user or is done.
@@ -209,6 +215,47 @@ final class AgentRuns {
         } else { resume(item, message: text) }
     }
 
+    /// Shows the session in the other view. Only one can run it, so its process ends first; while Claude works, this asks.
+    func show(_ item: String, in view: RunView) {
+        guard let run = runs[item] else { return }
+        run.isOpen = true
+        guard view != run.record.view else { return }
+        if run.state.isLive {
+            questions[item] = .switching(item, to: view)
+        } else if view == .terminal, run.record.began, !run.record.moved {
+            // Nothing to go on with: only the session's screen.
+            launch(RunLaunch(item: item, project: run.record.project, view: view, command: run.record.command, session: run.record.session))
+        } else {
+            questions[item] = nil
+            end(run)
+            run.problem = nil
+            self.view = view
+            change(run) { $0.view = view }
+        }
+    }
+
+    /// The Claude view's log, read from the session's file when it isn't there yet.
+    @discardableResult
+    func transcript(of run: AgentRun) async -> AgentStream {
+        if let stream = run.stream, run.reading == nil { return stream }
+        if run.reading == nil {
+            let record = run.record, find = sessionFile, stream = AgentStream()
+            run.reading = Task {
+                if record.began {
+                    let lines = await Task.detached { find(record.session).map(AgentStream.read) ?? [] }.value
+                    stream.replay(lines, command: record.command, project: record.project)
+                }
+                return stream
+            }
+        }
+        let stream = await run.reading!.value
+        if run.reading != nil {
+            run.stream = stream
+            run.reading = nil
+        }
+        return run.stream ?? stream
+    }
+
     /// Whether a message would get to the session now: not while it starts, nor before there is one.
     func canSend(_ item: String) -> Bool {
         guard let run = runs[item], questions[item] == nil else { return false }
@@ -244,6 +291,10 @@ final class AgentRuns {
             projects.trust(launch.project)
             self.launch(launch)
         case let .busy(launch, _): self.launch(launch, together: true)
+        case let .switching(item, view):
+            guard let run = runs[item] else { return }
+            end(run)
+            resume(item, in: view)
         }
     }
 
@@ -296,6 +347,8 @@ final class AgentRuns {
         let run: AgentRun
         if launch.session != nil, let old = runs[launch.item] {
             run = old
+            // A terminal may still be open on a session that is done or stopped.
+            end(run)
         } else {
             if let old = runs[launch.item] { end(old) }
             run = AgentRun(item: launch.item, record: RunRecord(session: UUID().uuidString.lowercased(), project: launch.project,
@@ -303,6 +356,8 @@ final class AgentRuns {
             runs[launch.item] = run
         }
         run.isOpen = true
+        // Signing in is not a choice of view.
+        if run.problem != .signedOut { view = launch.view }
         run.problem = nil
         run.attempt += 1
         let attempt = run.attempt
@@ -333,8 +388,8 @@ final class AgentRuns {
         guard run.attempt == attempt else { return }
         switch launch.view {
         case .claude:
-            let stream = run.stream ?? AgentStream()
-            run.stream = stream
+            let stream = await transcript(of: run)
+            guard run.attempt == attempt else { return }
             stream.onEvent = { [weak self, weak run] event in
                 guard let self, let run else { return }
                 switch event {
@@ -353,6 +408,8 @@ final class AgentRuns {
             }
             return
         case .terminal:
+            // What happens in the terminal is only in the session's file.
+            run.stream = nil
             let terminal = run.terminal ?? AgentTerminal(defaults: defaults)
             run.terminal = terminal
             terminal.onExit = { [weak self, weak run] in
@@ -430,6 +487,8 @@ final class AgentRuns {
                 if let sessions = await sessions(claude) {
                     for run in open {
                         guard let state = run.terminal?.state(in: sessions, session: run.record.session) else { continue }
+                        // One opened only to look at stays as it was.
+                        if state == .done, !run.state.isLive { continue }
                         set(run, state)
                     }
                     for run in open where run.terminal?.wasListed == true { change(run) { $0.began = true } }

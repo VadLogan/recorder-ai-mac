@@ -50,6 +50,7 @@ final class HandOffCardTests: XCTestCase {
         let runs = AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store,
                              defaults: UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!)
         runs.find = { nil }
+        runs.sessionFile = { _ in nil }
         return runs
     }
 

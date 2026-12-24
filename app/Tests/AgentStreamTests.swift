@@ -290,3 +290,155 @@ final class AgentStreamTests: XCTestCase {
         XCTAssertTrue(shows(window, "You answered"))
     }
 }
+
+/// Task 10: one session, two views.
+@MainActor
+final class RunSwitchTests: XCTestCase {
+    var base: URL!
+    var fake: FakeClaude!
+    var runs: AgentRuns { fake.runs }
+
+    override func setUp() async throws {
+        base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        fake = try FakeClaude(base)
+        fake.store.trust(fake.path())
+    }
+
+    override func tearDown() async throws {
+        await fake.runs.stopAll()
+        try? FileManager.default.removeItem(at: base)
+    }
+
+    /// The session's file, as Claude Code writes it.
+    func session(_ lines: [String]) throws {
+        let file = base.appendingPathComponent("session.jsonl")
+        try lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+        runs.sessionFile = { _ in file }
+    }
+
+    static let kept = [
+        #"{"type":"summary","summary":"x"}"#,
+        #"{"type":"user","message":{"role":"user","content":"<command-message>recorder:last</command-message>"}}"#,
+        #"{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"the skill"}]}}"#,
+        #"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}"#,
+        #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/w/a.txt"}}]}}"#,
+        #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"toolUseResult":{"structuredPatch":[{"lines":["-a","+b"]}]}}"#,
+        #"{"type":"user","message":{"role":"user","content":"Continue."}}"#,
+        #"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
+        #"{"type":"user","message":{"role":"user","content":"And the title"}}"#,
+        #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"npm test"}}]}}"#,
+        #"{"type":"assistant","error":"rate_limit","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Limit"}]}}"#,
+    ]
+
+    func shown(_ run: AgentRun) -> [String] {
+        (run.stream?.entries ?? []).compactMap { entry in
+            switch entry.kind {
+            case let .claude(t): t
+            case let .user(t): "You: " + t
+            case let .step(s): s.isRunning ? nil : s.title
+            }
+        }
+    }
+
+    func testSwitchingWhileClaudeWorksAsksAndResumesTheSameSession() async throws {
+        try fake.replay(FakeClaude.recorded("edits"))
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        let run = try XCTUnwrap(runs.run(of: "A")), session = run.record.session
+        try await waitUntil("a request") { run.state == .needsInput }
+        runs.show("A", in: .terminal)
+        XCTAssertEqual(runs.questions["A"], .switching("A", to: .terminal))
+        XCTAssertTrue(run.stream!.isRunning, "nothing ends before the answer")
+        runs.answer("A", yes: false)
+        XCTAssertEqual(run.record.view, .claude)
+        XCTAssertEqual(run.state, .needsInput)
+
+        runs.show("A", in: .terminal)
+        runs.answer("A", yes: true)
+        try await waitUntil("in the terminal") { self.fake.calls.count == 2 }
+        XCTAssertTrue(fake.replies.isEmpty, "the request isn't answered by switching")
+        XCTAssertEqual(Array(fake.calls[1][2...5]), ["--resume", session, "--permission-mode", "manual"])
+        XCTAssertEqual(fake.calls[1].last, "Continue.")
+        XCTAssertEqual(run.record.view, .terminal)
+        XCTAssertEqual(run.state, .working)
+
+        // And back, with what the terminal did.
+        try fake.say([(session, "busy")])
+        try await waitUntil("listed") { run.terminal?.wasListed == true }
+        try self.session(Self.kept)
+        try fake.replay(["<", AgentStreamTests.said("Going on"), AgentStreamTests.done])
+        runs.show("A", in: .claude)
+        try fake.say([])
+        runs.answer("A", yes: true)
+        try await waitUntil("done") { run.state == .done }
+        XCTAssertEqual(fake.calls.count, 3)
+        XCTAssertEqual(Array(fake.calls[2].suffix(2)), ["--resume", session])
+        XCTAssertFalse(run.terminal!.isRunning, "one process at a time")
+        XCTAssertEqual(shown(run), ["Hello", "Edited a.txt", "You: And the title", "Going on"])
+    }
+
+    func testADoneRunSwitchesWithoutAskingOrGoingOn() async throws {
+        try fake.replay(["<", AgentStreamTests.said("Hi"), AgentStreamTests.done])
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        let run = try XCTUnwrap(runs.run(of: "A"))
+        try await waitUntil("done") { run.state == .done }
+        runs.show("A", in: .terminal)
+        XCTAssertNil(runs.questions["A"])
+        try await waitUntil("in the terminal") { self.fake.calls.count == 2 }
+        XCTAssertEqual(fake.calls[1].last, #"{"theme":"auto"}"#, "no message")
+        XCTAssertEqual(run.state, .done)
+        try fake.say([(run.record.session, "idle")])
+        try await waitUntil("listed") { run.terminal?.wasListed == true }
+
+        try session(Self.kept)
+        runs.show("A", in: .claude)
+        await runs.transcript(of: run)
+        XCTAssertEqual(shown(run), ["Hello", "Edited a.txt", "You: And the title"])
+        XCTAssertEqual(fake.calls.count, 2, "looking starts nothing")
+        try await waitUntil("the terminal ended") { run.terminal?.isRunning == false }
+        try fake.say([])
+        try fake.replay(["<", AgentStreamTests.done])
+        runs.send("A", "More")
+        try await waitUntil("sent") { self.fake.messages.last == "More" }
+        XCTAssertEqual(shown(run).last, "You: More")
+    }
+
+    func testAStoppedRunOpenedInTheTerminalStaysStoppedAndCanContinue() async throws {
+        try fake.replay(FakeClaude.recorded("edits"))
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        let run = try XCTUnwrap(runs.run(of: "A"))
+        try await waitUntil("a request") { run.state == .needsInput }
+        runs.stop("A")
+        runs.show("A", in: .terminal)
+        try await waitUntil("in the terminal") { self.fake.calls.count == 2 }
+        XCTAssertEqual(run.state, .stopped)
+        try fake.say([])
+        runs.resume("A")
+        try await waitUntil("continued") { self.fake.calls.count == 3 }
+        XCTAssertEqual(fake.calls[2].last, "Continue.")
+        XCTAssertEqual(run.state, .working)
+    }
+
+    func testStartUsesTheViewUsedLast() async throws {
+        try fake.replay(["<", AgentStreamTests.said("Hi"), AgentStreamTests.done])
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        XCTAssertEqual(runs.run(of: "A")?.record.view, .claude, "the first time")
+        try await waitUntil("done") { self.runs.run(of: "A")?.state == .done }
+        runs.show("A", in: .terminal)
+        runs.start("B", in: fake.path(), command: "/recorder:last B")
+        XCTAssertEqual(runs.run(of: "B")?.record.view, .terminal)
+    }
+
+    /// After a relaunch the log comes from the session's file, and nothing starts.
+    func testTheLogAfterARelaunch() async throws {
+        try fake.replay(FakeClaude.recorded("edits"))
+        runs.start("A", in: fake.path(), command: "/recorder:last A")
+        try await waitUntil("a request") { self.runs.run(of: "A")?.state == .needsInput }
+        let again = FakeClaude.runs(base, fake.store), run = try XCTUnwrap(again.run(of: "A"))
+        try session(Self.kept)
+        again.sessionFile = runs.sessionFile
+        await again.transcript(of: run)
+        XCTAssertEqual(shown(run), ["Hello", "Edited a.txt", "You: And the title"])
+        XCTAssertEqual(run.state, .stopped)
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+}

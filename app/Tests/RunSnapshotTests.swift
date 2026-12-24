@@ -158,6 +158,9 @@ final class RunSnapshotTests: XCTestCase {
         run.stream?.answer("Keep it")
         try await request("r3")
         try await shot(try page(job, marks), "claude-command")
+        runs.show(job.itemID, in: .terminal)
+        try await shot(try page(job, marks), "claude-switch", NSSize(width: 1000, height: 700))
+        runs.answer(job.itemID, yes: false)
         run.stream?.allow("r3")
         try await waitUntil("done") { run.state == .done }
         try await shot(try page(job, marks), "claude-done")

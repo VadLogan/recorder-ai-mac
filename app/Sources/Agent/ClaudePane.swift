@@ -10,7 +10,7 @@ struct ClaudePane: View {
     @State private var follows = true
     @State private var position = ScrollPosition(edge: .bottom)
 
-    private struct Place: Equatable { let height: CGFloat, end: CGFloat }
+    private struct Place: Equatable { let height: CGFloat, room: CGFloat, end: CGFloat }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -22,8 +22,11 @@ struct ClaudePane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollPosition($position)
-            .onScrollGeometryChange(for: Place.self) { Place(height: $0.contentSize.height, end: $0.visibleRect.maxY) } action: { old, new in
-                if old.height == new.height { follows = new.end >= new.height - 24 } else if follows { position.scrollTo(edge: .bottom) }
+            .onScrollGeometryChange(for: Place.self) {
+                Place(height: $0.contentSize.height, room: $0.containerSize.height, end: $0.visibleRect.maxY)
+            } action: { old, new in
+                // Only the user moves it while the text and the room for it stay the same.
+                if old.height == new.height, old.room == new.room { follows = new.end >= new.height - 24 } else if follows { position.scrollTo(edge: .bottom) }
             }
             .frame(maxHeight: .infinity)
             .accessibilityElement(children: .contain)

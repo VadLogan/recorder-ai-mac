@@ -53,7 +53,9 @@ final class FakeClaude {
     }
 
     static func runs(_ base: URL, _ store: ProjectStore) -> AgentRuns {
-        AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store, defaults: defaults(base))
+        let runs = AgentRuns(file: base.appendingPathComponent("runs.json"), projects: store, defaults: defaults(base))
+        runs.sessionFile = { _ in nil } // never the user's own sessions
+        return runs
     }
 
     static func defaults(_ base: URL) -> UserDefaults { UserDefaults(suiteName: base.appendingPathComponent("preferences").path)! }

@@ -116,6 +116,7 @@ final class AgentStream {
     func stop() {
         requests = []
         answers = []
+        places = [:]
         process?.stop()
     }
 
@@ -128,6 +129,7 @@ final class AgentStream {
         guard self.process === process else { return }
         self.process = nil
         isRunning = false
+        places = [:]
         requests = []
         answers = []
         if !process.isStopping { onEvent(.problem(.crashed)) }
@@ -189,9 +191,7 @@ final class AgentStream {
 
     /// The line with the spinner.
     var activity: String {
-        for entry in entries.reversed() {
-            if case let .step(step) = entry.kind, step.isRunning { return step.activity }
-        }
+        if let place = places.values.max(), case let .step(step) = entries[place].kind { return step.activity }
         return denied ? "Claude is looking for another way…" : "Claude is thinking…"
     }
 
@@ -202,6 +202,43 @@ final class AgentStream {
             if let path = step.path, case let name = (path as NSString).lastPathComponent, !names.contains(name) { names.append(name) }
         }
         return names
+    }
+
+    // MARK: Read again
+
+    /// Claude Code's own file of a session. Recorder keeps no copy of what was said.
+    nonisolated static func file(of session: String) -> URL? {
+        let folder = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+        // The project's folder in there has a name of Claude Code's making, so look for the session in each.
+        let projects = try? FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent("projects"), includingPropertiesForKeys: nil)
+        return projects?.map { $0.appendingPathComponent(session + ".jsonl") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    nonisolated static func read(_ file: URL) -> [ClaudeProcess.Line] {
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return [] }
+        return data.split(separator: 10).map(ClaudeProcess.parse)
+    }
+
+    /// The log of a session that ran elsewhere: in the Terminal view, or before the app was started again. `command` began it.
+    func replay(_ lines: [ClaudeProcess.Line], command: String, project: String) {
+        self.project = project
+        for json in lines.compactMap(\.json) where !Self.isAside(json) && json["isMeta"] as? Bool != true && json["isCompactSummary"] as? Bool != true {
+            switch json["type"] as? String {
+            case "assistant":
+                // "<synthetic>" is Claude Code filling in for Claude after an interruption or an error.
+                if (json["message"] as? [String: Any])?["model"] as? String != "<synthetic>", json["error"] == nil { Self.blocks(json).forEach(show) }
+            case "user":
+                results(json)
+                let content = (json["message"] as? [String: Any])?["content"]
+                for text in (content as? String).map({ [$0] }) ?? Self.blocks(json).compactMap({ $0["text"] as? String }) {
+                    // Tags are what Claude Code puts in itself, a slash command among it.
+                    if !text.hasPrefix("<"), !text.hasPrefix("[Request interrupted"), text != command, text != "Continue." { add(.user(text)) }
+                }
+            default: break
+            }
+        }
+        places = [:]
     }
 
     // MARK: What Claude Code says
@@ -324,6 +361,7 @@ final class AgentStream {
         let marks = (input["marks"] as? [Int] ?? []).map(String.init)
         var step: Step
         switch Self.toolName(tool) {
+        case "ToolSearch": return // Claude Code looking up its own tools
         case "Read", "Grep", "Glob", "LS": return look(id, tool, path, input)
         case "Edit", "MultiEdit", "Write", "NotebookEdit":
             step = Step(icon: "pencil", title: "Edited \(file)", activity: "Editing \(file)…", path: path.map { Self.relative($0, to: project) })

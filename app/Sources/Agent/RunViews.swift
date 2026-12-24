@@ -18,8 +18,8 @@ struct RunPage: View {
                 RunSwitch(run: run, runs: runs)
                 if let question = runs.questions[run.item] {
                     RunQuestionCard(question: question, runs: runs)
-                    Spacer(minLength: 0)
-                } else if run.record.view == .claude {
+                }
+                if run.record.view == .claude {
                     ClaudePane(run: run, runs: runs, marks: marks, isPaused: isPaused)
                 } else if let problem = run.problem {
                     RunProblemCard(problem: problem, run: run, runs: runs).disabled(isPaused)
@@ -41,6 +41,7 @@ struct RunPage: View {
         }
         .padding(24)
         .background(Palette.window)
+        .task(id: run.record.view) { if run.record.view == .claude { await runs.transcript(of: run) } }
         .task(id: run.state) {
             await runs.refreshFiles(run)
             while run.state.isLive, !Task.isCancelled {
@@ -59,8 +60,8 @@ struct RunSwitch: View {
     var body: some View {
         HStack(spacing: 0) {
             tab("Recording", isOn: !run.isOpen) { run.isOpen = false }
-            ForEach([run.record.view], id: \.self) { view in
-                tab(view.title, isOn: run.isOpen && run.record.view == view, state: run.record.view == view ? run.state : nil) { run.isOpen = true }
+            ForEach([RunView.claude, .terminal], id: \.self) { view in
+                tab(view.title, isOn: run.isOpen && run.record.view == view, state: run.record.view == view ? run.state : nil) { runs.show(run.item, in: view) }
             }
         }
         .padding(2)
@@ -143,6 +144,10 @@ struct RunQuestionCard: View {
         case let .busy(launch, other):
             return (launch.item, "Claude is already working in \(runs.projectName(launch.project))",
                     "It is on “\(other)”. Two at once can change the same files.", "Start Anyway")
+        case let .switching(item, view):
+            return (item, "Switch to \(view.title) while Claude works?",
+                    "Claude stops for a moment and goes on in the other view, in the same session. A step it was in the middle of may be repeated, and an open request is asked again.",
+                    "Switch")
         }
     }
 }
