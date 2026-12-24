@@ -1,6 +1,8 @@
-# Recorder for Claude Code
+# Recorder AI
 
 A free, open-source macOS menu bar app that records part of your screen, your voice and your clicks, and hands the recording to Claude Code as a package (timestamped transcript, key frames, clicks). Everything runs locally: no account, no cloud.
+
+Recorder AI is an independent project, not affiliated with or endorsed by Anthropic.
 
 Status: POC, Phase A0 (scaffolding). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
