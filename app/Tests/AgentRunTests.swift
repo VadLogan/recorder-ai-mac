@@ -427,4 +427,49 @@ final class AgentRunTests: XCTestCase {
         try await settle(0.5)
         XCTAssertEqual(view.layer?.backgroundColor, NSColor(hex: 0x0B0C0E).cgColor)
     }
+
+    func testTerminalShortcutsOnlyWithTheFocusInIt() async throws {
+        let defaults = UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!
+        let view = RunTerminalView(defaults: defaults), field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        view.frame = NSRect(x: 0, y: 40, width: 800, height: 560)
+        content.addSubview(view)
+        content.addSubview(field)
+        let window = MainWindow(nav: MainNav(defaults: defaults), agent: fake.store.agent, runs: runs, content: Color.clear)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.makeFirstResponder(field)
+        window.orderBack(nil)
+        defer { window.close() }
+        func press(_ key: String, _ flags: NSEvent.ModifierFlags = .command) -> Bool {
+            window.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                                                               context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!)
+        }
+        XCTAssertNil(RunTerminalView.around(window.firstResponder))
+        _ = press("+")
+        XCTAssertEqual(view.font.pointSize, 12.5)
+
+        window.makeFirstResponder(view)
+        XCTAssertTrue(press("+", [.command, .shift]))
+        XCTAssertTrue(press("="))
+        XCTAssertEqual(view.font.pointSize, 14.5)
+        XCTAssertTrue(press("-"))
+        XCTAssertEqual(RunTerminalView(defaults: defaults).font.pointSize, 13.5, "remembered")
+
+        view.feed(text: "copy me")
+        view.selectAll(nil)
+        let before = NSPasteboard.general.pasteboardItems?.compactMap { item in item.string(forType: .string) } ?? []
+        defer {
+            NSPasteboard.general.clearContents()
+            for text in before { NSPasteboard.general.setString(text, forType: .string) }
+        }
+        XCTAssertTrue(press("c"))
+        XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.contains("copy me") == true)
+
+        let views = view.subviews.count
+        XCTAssertTrue(press("f"))
+        try await settle()
+        XCTAssertGreaterThan(view.subviews.count, views, "its find bar")
+        XCTAssertTrue(RunTerminalView.around(window.firstResponder) === view, "typing goes to the find bar")
+    }
 }
