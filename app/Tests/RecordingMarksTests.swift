@@ -214,6 +214,25 @@ final class RecordingMarksTests: XCTestCase {
         XCTAssertEqual(windows.map(\.id), [2310])
     }
 
+    /// B-064: in full screen Chrome keeps strips as wide as the page over its top, one of them 149 pt high. The page is the
+    /// window in front, whichever strip is over it. Another real window of the app, and another app's, still count.
+    func testStripsOverAFullScreenPageAreNotTheFrontWindow() {
+        func info(_ id: Int, _ frame: CGRect, pid: Int = 701) -> [String: Any] {
+            [kCGWindowNumber as String: id as NSNumber, kCGWindowOwnerPID as String: pid as NSNumber, kCGWindowLayer as String: 0 as NSNumber,
+             kCGWindowAlpha as String: 1.0 as NSNumber, kCGWindowBounds as String: frame.dictionaryRepresentation]
+        }
+        let page = info(3871, CGRect(x: 0, y: 114, width: 1728, height: 1003))
+        XCTAssertEqual(AppWindow.windows([
+            info(134, CGRect(x: 0, y: 0, width: 1728, height: 33)),
+            info(4534, CGRect(x: 0, y: 33, width: 1728, height: 149)),
+            info(3872, CGRect(x: 0, y: 33, width: 1728, height: 81)),
+            page,
+        ]).map(\.id), [3871])
+        XCTAssertEqual(AppWindow.windows([info(1, CGRect(x: 0, y: 33, width: 1728, height: 149), pid: 9), page]).map(\.id), [1, 3871], "another app's")
+        XCTAssertEqual(AppWindow.windows([info(1, CGRect(x: 0, y: 37, width: 1728, height: 700)), page]).map(\.id), [1, 3871], "a window of its own")
+        XCTAssertEqual(AppWindow.windows([info(1, CGRect(x: 600, y: 114, width: 500, height: 149)), page]).map(\.id), [1, 3871], "a dialog")
+    }
+
     /// B-049: a mark belongs to the window in front when it was made. It shows only while that window is in front, moves
     /// with it and is clipped to it; another window in front, or none, hides it.
     func testMarksShowOnlyOnTheirFrontWindow() {

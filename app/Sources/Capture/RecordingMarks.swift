@@ -34,6 +34,18 @@ struct AppWindow: Equatable, Sendable {
 
     /// Window-server window infos → app windows, front to back.
     static func windows(_ infos: [[String: Any]]) -> [AppWindow] {
+        let all = sized(infos)
+        return all.filter { w in !all.contains { w.isStrip(over: $0) } }
+    }
+
+    /// Part of `page`, not a window of its own (B-064): in full screen Chrome keeps its tabs and toolbar in strips over the page,
+    /// as wide as the page and up to 149 pt high. Taken as the front window, a strip hid every mark.
+    // ponytail: size heuristic, as `minSide`.
+    private func isStrip(over page: AppWindow) -> Bool {
+        pid == page.pid && frame.minX == page.frame.minX && frame.width == page.frame.width && frame.height * 3 < page.frame.height
+    }
+
+    private static func sized(_ infos: [[String: Any]]) -> [AppWindow] {
         infos.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = info[kCGWindowNumber as String] as? CGWindowID, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
