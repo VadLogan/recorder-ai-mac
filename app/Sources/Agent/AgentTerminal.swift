@@ -119,11 +119,13 @@ final class RunTerminalView: LocalProcessTerminalView {
     /// When the user last typed or pasted.
     var lastInput = Date.distantPast
     private let defaults: UserDefaults
+    private let guardian = TerminalGuard()
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         let size = defaults.object(forKey: Self.sizeKey) as? Double ?? 12.5
         super.init(frame: NSRect(x: 0, y: 0, width: 700, height: 560), font: .monospacedSystemFont(ofSize: size, weight: .regular), options: .default)
+        terminalDelegate = guardian
         applyColors(notify: false)
         setAccessibilityLabel("Terminal")
     }
@@ -211,6 +213,31 @@ final class RunTerminalView: LocalProcessTerminalView {
         }
         return nil
     }
+}
+
+/// Stands between a terminal and its view, whose own answer to a program that asks for the clipboard (OSC 52) is to type it
+/// in; anything printed can ask. That method can't be overridden, so everything else is passed on from here (B-061).
+/// Kitty's clipboard requests (OSC 5522) aren't passed on either: SwiftTerm turns them down by default.
+// ponytail: SwiftTerm has defaults for most of these, so a new one it adds is only missed by reading its protocol on an update.
+private final class TerminalGuard: TerminalViewDelegate {
+    private func view(_ source: TerminalView) -> LocalProcessTerminalView? { source as? LocalProcessTerminalView }
+
+    func clipboardRead(source: TerminalView) -> Data? { nil }
+
+    func clipboardCopy(source: TerminalView, content: Data) { view(source)?.clipboardCopy(source: source, content: content) }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { view(source)?.send(source: source, data: data) }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view(source)?.sizeChanged(source: source, newCols: newCols, newRows: newRows) }
+    func setTerminalTitle(source: TerminalView, title: String) { view(source)?.setTerminalTitle(source: source, title: title) }
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) { view(source)?.hostCurrentDirectoryUpdate(source: source, directory: directory) }
+    func scrolled(source: TerminalView, position: Double) { view(source)?.scrolled(source: source, position: position) }
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) { view(source)?.rangeChanged(source: source, startY: startY, endY: endY) }
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { view(source)?.requestOpenLink(source: source, request: request) }
+    func bell(source: TerminalView, style: BellStyle) { view(source)?.bell(source: source, style: style) }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { view(source)?.iTermContent(source: source, content: content) }
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) { view(source)?.programStatusChanged(source: source, records: records) }
+    func selectionFinished(source: TerminalView) { view(source)?.selectionFinished(source: source) }
+    func progressReport(source: TerminalView, report: Terminal.ProgressReport) { view(source)?.progressReport(source: source, report: report) }
+    func notification(source: TerminalView, title: String, body: String) { view(source)?.notification(source: source, title: title, body: body) }
 }
 
 /// Shows the run's terminal, which outlives the page. It never takes the focus by itself.

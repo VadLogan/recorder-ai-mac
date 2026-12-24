@@ -466,6 +466,8 @@ final class AgentRunTests: XCTestCase {
 
     func testTerminalShortcutsOnlyWithTheFocusInIt() async throws {
         let defaults = UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!
+        let restore = ownClipboard()
+        defer { restore() }
         let view = RunTerminalView(defaults: defaults), field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         view.frame = NSRect(x: 0, y: 40, width: 800, height: 560)
@@ -494,11 +496,6 @@ final class AgentRunTests: XCTestCase {
 
         view.feed(text: "copy me")
         view.selectAll(nil)
-        let before = NSPasteboard.general.pasteboardItems?.compactMap { item in item.string(forType: .string) } ?? []
-        defer {
-            NSPasteboard.general.clearContents()
-            for text in before { NSPasteboard.general.setString(text, forType: .string) }
-        }
         XCTAssertTrue(press("c"))
         XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.contains("copy me") == true)
 
@@ -507,5 +504,44 @@ final class AgentRunTests: XCTestCase {
         try await settle()
         XCTAssertGreaterThan(view.subviews.count, views, "its find bar")
         XCTAssertTrue(RunTerminalView.around(window.firstResponder) === view, "typing goes to the find bar")
+    }
+
+    /// B-061: what a program prints can ask for the clipboard (OSC 52, and Kitty's OSC 5522). Only the user's ⌘V gives it.
+    func testPrintedTextNeverGetsTheClipboard() async throws {
+        let restore = ownClipboard()
+        defer { restore() }
+        let secret = "secret-from-the-clipboard"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(secret, forType: .string)
+        let out = base.appendingPathComponent("typed"), view = RunTerminalView(defaults: FakeClaude.defaults(base))
+        func typed() -> String { (try? String(contentsOf: out, encoding: .utf8)) ?? "" }
+        // `ESC [ c` is a question the terminal does answer, so the test knows its answers get through.
+        let ask = #"stty raw -echo; printf '\033]52;c;?\033\\\033]52;;?\007\033]5522;type=read;dGV4dC9wbGFpbg==\033\\\033[?5522h\033[c'; exec cat > "$0""#
+        view.startProcess(executable: "/bin/zsh", args: ["-fc", ask, out.path])
+        defer { view.terminate() }
+        try await waitUntil("an answer") { typed().contains("\u{1b}[?") }
+        try await settle(0.6)
+        XCTAssertFalse(typed().contains("]52;"), typed())
+        XCTAssertFalse(typed().contains(Data(secret.utf8).base64EncodedString()))
+        XCTAssertFalse(typed().contains(secret))
+
+        let paste = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+                                     characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+        XCTAssertTrue(view.handleShortcut(paste, isFocused: true))
+        try await waitUntil("the user's paste") { typed().contains(secret) }
+    }
+}
+
+/// Puts a clipboard of the tests' own in place of the user's, which is neither read nor written, until the result is called.
+@MainActor
+func ownClipboard() -> () -> Void {
+    let method = class_getClassMethod(NSPasteboard.self, NSSelectorFromString("generalPasteboard"))!
+    let own = NSPasteboard.withUniqueName()
+    let block: @convention(block) (AnyObject) -> NSPasteboard = { _ in own }
+    let real = method_setImplementation(method, imp_implementationWithBlock(block))
+    precondition(NSPasteboard.general === own)
+    return {
+        method_setImplementation(method, real)
+        own.releaseGlobally()
     }
 }
