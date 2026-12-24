@@ -44,8 +44,7 @@ final class AgentTerminal {
     }
 
     static func arguments(resuming: Bool, session: String, mode: RunMode, message: String?) -> [String] {
-        // `auto`: Claude Code draws in the colours of the terminal it is in, for this run only; the user's setting stays.
-        [resuming ? "--resume" : "--session-id", session, "--permission-mode", mode.rawValue, "--settings", #"{"theme":"auto"}"#]
+        [resuming ? "--resume" : "--session-id", session, "--permission-mode", mode.rawValue, "--settings", StatusLine.settings]
             + (message.map { [$0] } ?? [])
     }
 
@@ -123,7 +122,7 @@ final class AgentTerminal {
     }
 }
 
-/// The terminal itself: the app's colours, Terminal's shortcuts and a text size that is remembered.
+/// The terminal itself: `Glass`'s colours, Terminal's shortcuts and a text size that is remembered.
 final class RunTerminalView: LocalProcessTerminalView {
     static let sizeKey = "agentRun.terminalTextSize"
     var onEnd: () -> Void = {}
@@ -137,7 +136,9 @@ final class RunTerminalView: LocalProcessTerminalView {
         let size = defaults.object(forKey: Self.sizeKey) as? Double ?? 12.5
         super.init(frame: NSRect(x: 0, y: 0, width: 700, height: 560), font: .monospacedSystemFont(ofSize: size, weight: .regular), options: .default)
         terminalDelegate = guardian
-        applyColors(notify: false)
+        appearance = NSAppearance(named: .darkAqua)
+        lineSpacing = 1.3
+        applyColors()
         setAccessibilityLabel("Terminal")
     }
 
@@ -160,29 +161,16 @@ final class RunTerminalView: LocalProcessTerminalView {
 
     // MARK: Colours
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors(notify: true)
-    }
-
-    /// The 16 colours programs pick by number: Terminal's light and dark sets, readable on our backgrounds.
-    private static let light: [UInt32] = [0x1D1F23, 0xB8321F, 0x1E7A41, 0x8A5A00, 0x2459B8, 0x8E3A8E, 0x146C7A, 0x6B675F,
-                                          0x5E5A53, 0xD0442F, 0x2A9152, 0xA36B00, 0x2F6FE4, 0xA64CA6, 0x1B8294, 0x1D1F23]
-    private static let dark: [UInt32] = [0x22252A, 0xFF8A7A, 0x3DDC74, 0xFFC83D, 0x8FB8FF, 0xE39BE3, 0x6FD3E3, 0xD9D4CA,
-                                         0x9C978E, 0xFFA396, 0x7BE8A1, 0xFFD975, 0xB4CFFF, 0xEDBBED, 0x9DE3EE, 0xFFFFFF]
-
-    private func applyColors(notify: Bool) {
-        let isDark = effectiveAppearance.isDark
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            nativeForegroundColor = NSColor(hex: isDark ? 0xE4DFD5 : 0x1D1F23)
-            nativeBackgroundColor = NSColor(hex: isDark ? 0x0B0C0E : 0xFFFFFF)
-            caretColor = NSColor(hex: isDark ? 0xF2EDE3 : 0x1D1F23)
-            selectedTextBackgroundColor = NSColor(hex: isDark ? 0x34373E : 0xD9D6CF)
-        }
-        installColors((isDark ? Self.dark : Self.light).map {
+    private func applyColors() {
+        nativeForegroundColor = NSColor(hex: Glass.text)
+        // The panel behind it shows through.
+        nativeBackgroundColor = NSColor(hex: Glass.tint).withAlphaComponent(0)
+        caretColor = NSColor(hex: Glass.text)
+        selectedTextBackgroundColor = NSColor(hex: 0x3B6478)
+        installColors(Glass.ansi.map {
             SwiftTerm.Color(red: UInt16($0 >> 16 & 0xFF) * 257, green: UInt16($0 >> 8 & 0xFF) * 257, blue: UInt16($0 & 0xFF) * 257)
         })
-        updateColorScheme(isDark ? .dark : .light, notify: notify)
+        updateColorScheme(.dark, notify: false)
     }
 
     // MARK: Shortcuts

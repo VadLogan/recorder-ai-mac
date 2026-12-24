@@ -21,7 +21,7 @@ final class FakeClaude {
         #!/bin/sh
         dir=$(dirname "$0")
         if [ "$1" = agents ]; then cat "$dir/agents.json"; exit; fi
-        { echo "cwd=$(pwd -P)"; echo "path=$PATH"; for a in "$@"; do echo "arg=$a"; done; } >> "$dir/calls"
+        { echo "cwd=$(pwd -P)"; echo "path=$PATH"; for a in "$@"; do printf 'arg=%s\\n' "$a"; done; } >> "$dir/calls"
         [ -e "$dir/exit" ] && exit 0
         echo "Hello from Claude Code"
         exec cat > "$dir/typed"
@@ -121,7 +121,7 @@ final class AgentRunTests: XCTestCase {
         let call = fake.calls[0]
         XCTAssertEqual(call[0], real(fake.path()))
         XCTAssertEqual(call[1], "/usr/bin:/bin:/opt/test path", "the login shell's PATH")
-        XCTAssertEqual(Array(call[2...]), ["--session-id", run.record.session, "--permission-mode", "manual", "--settings", #"{"theme":"auto"}"#,
+        XCTAssertEqual(Array(call[2...]), ["--session-id", run.record.session, "--permission-mode", "manual", "--settings", StatusLine.settings,
                                            "/recorder:last A 2 3"])
         XCTAssertEqual(run.state, .working)
         XCTAssertTrue(run.isOpen)
@@ -176,7 +176,7 @@ final class AgentRunTests: XCTestCase {
         try fake.say([])
         runs.resume("A")
         try await waitUntil("continued") { self.fake.calls.count == 2 }
-        XCTAssertEqual(Array(fake.calls[1][2...]), ["--resume", session, "--permission-mode", "manual", "--settings", #"{"theme":"auto"}"#, "Continue."])
+        XCTAssertEqual(Array(fake.calls[1][2...]), ["--resume", session, "--permission-mode", "manual", "--settings", StatusLine.settings, "Continue."])
         XCTAssertEqual(run.state, .working)
         XCTAssertTrue(runs.run(of: "A") === run, "the text stays")
     }
@@ -415,28 +415,37 @@ final class AgentRunTests: XCTestCase {
         XCTAssertNil(current([], done: [], .done))
     }
 
-    func testTheTerminalFollowsTheAppearance() async throws {
+    /// The glass behind the terminal shows through, in light and dark.
+    func testTheTerminalIsClear() async throws {
         let view = RunTerminalView(defaults: UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!)
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
         defer { window.close() }
-        for (name, hex) in [(NSAppearance.Name.aqua, UInt32(0xFFFFFF)), (.darkAqua, 0x0B0C0E), (.aqua, 0xFFFFFF)] {
+        for name in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
             window.appearance = NSAppearance(named: name)
             try await settle(0.3)
-            XCTAssertEqual(view.nativeBackgroundColor, NSColor(hex: hex))
-            XCTAssertEqual(view.layer?.backgroundColor, NSColor(hex: hex).cgColor)
+            XCTAssertEqual(view.nativeBackgroundColor.alphaComponent, 0)
+            XCTAssertEqual(view.layer?.backgroundColor?.alpha, 0)
+            XCTAssertEqual(view.nativeForegroundColor, NSColor(hex: Glass.text))
         }
-        // Shown again in another window, as when the user comes back to the page after the appearance changed.
-        let other = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        other.isReleasedWhenClosed = false
-        other.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = nil
-        other.contentView = view
-        other.orderBack(nil)
-        defer { other.close() }
-        try await settle(0.5)
-        XCTAssertEqual(view.layer?.backgroundColor, NSColor(hex: 0x0B0C0E).cgColor)
+    }
+
+    /// Runs as Claude Code runs it, on what its documentation says it gets.
+    func testTheStatusLine() async throws {
+        func line(_ json: String) async throws -> String {
+            let file = base.appendingPathComponent("status.json")
+            try json.write(to: file, atomically: true, encoding: .utf8)
+            let done = await Command.run("/bin/sh", ["-c", "(" + StatusLine.command + ") < \(AgentLauncher.quote(file.path))"], in: base.path)
+            let out = String(decoding: try XCTUnwrap(done).out, as: UTF8.self)
+            return out.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\u{E0B6}", with: "(").replacingOccurrences(of: "\u{E0B4}", with: ")")
+        }
+        _ = await Command.run("/usr/bin/git", ["-C", base.path, "init", "-q", "-b", "login-fixes"])
+        let full = try await line(#"{"model":{"display_name":"Opus 5.6"},"workspace":{"project_dir":"/w/it's a \u001b[2Jshop"},"context_window":{"used_percentage":23.4}}"#)
+        XCTAssertEqual(full, "(Opus 5.6) (it's a [2Jshop) (login-fixes) (Context 23%) ")
+        let empty = try await line(#"{"context_window":{"used_percentage":null}}"#)
+        XCTAssertEqual(empty, "(login-fixes) (Context 0%) ")
     }
 
     func testTerminalShortcutsOnlyWithTheFocusInIt() async throws {

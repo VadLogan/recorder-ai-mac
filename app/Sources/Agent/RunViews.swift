@@ -467,7 +467,7 @@ struct DiffBox: View {
 
 // MARK: Terminal
 
-/// Design 02T–05T: the terminal, and below it Insert, or Continue once it ended.
+/// The terminal in its glass panel, and below it Insert, or Continue once it ended.
 struct TerminalPane: View {
     let run: AgentRun
     let runs: AgentRuns
@@ -476,30 +476,42 @@ struct TerminalPane: View {
     let isPaused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group {
-                if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
-                    // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
-                    Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Palette.tertiary)
-                } else { Color.clear }
+        VStack(spacing: 10) {
+            GlassPanel {
+                VStack(spacing: 0) {
+                    header
+                    Group {
+                        if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
+                            // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
+                            Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Glass.color(Glass.dim))
+                        } else { Color.clear }
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Terminal")
             if run.state.isLive || run.terminal?.isRunning == true { insertBar } else { endedBar }
         }
-        .background(Palette.field)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Terminal")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Glass.color(Glass.peach)).frame(width: 8, height: 8)
+            Text("Claude Code").foregroundStyle(Glass.color(Glass.text))
+            Text((run.record.project as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Glass.color(Glass.dim))
+        .padding(.horizontal, 16).frame(height: 38)
+        .background(.white.opacity(0.07))
+        .overlay(alignment: .bottom) { Color.white.opacity(0.13).frame(height: 1) }
+        .accessibilityElement(children: .combine)
     }
 
     private func bar(@ViewBuilder _ content: () -> some View) -> some View {
-        HStack(spacing: 6, content: content)
-            .padding(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 10))
-            .frame(minHeight: 40)
-            .background(Palette.card)
-            .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+        HStack(spacing: 6, content: content).frame(minHeight: 30)
     }
 
     /// Text for the cursor: what to call a mark or the picture the video stands at.
