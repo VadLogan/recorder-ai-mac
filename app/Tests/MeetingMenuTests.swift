@@ -148,8 +148,7 @@ final class MeetingMenuTests: XCTestCase {
         let summary = AfterRecordingView.summary(job, marks: 0)
         XCTAssertTrue(summary.hasSuffix(" · 1:02 · Me + Others (Zoom) · App window"), summary)
         XCTAssertFalse(summary.contains("click"))
-        XCTAssertEqual(AfterRecordingView.prompt(job, latestID: nil), "/recorder:meeting \(id(7))")
-        XCTAssertEqual(AfterRecordingView.prompt(job, latestID: id(7)), "/recorder:meeting \(id(7))", "always named, even when latest")
+        XCTAssertEqual(HandOffCard.command(job), "/recorder:meeting \(id(7))")
         XCTAssertEqual(job.media.lastPathComponent, "video.mp4")
         XCTAssertNotNil(AfterRecordingView.framesNote(job), "waiting for frames")
         job.apply(.frames([KeyFrame(file: "frames/0001.jpg", t: 0, reason: .interval)]))
@@ -178,7 +177,7 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertFalse(job.isMeeting)
         XCTAssertEqual(AfterRecordingView.heading(job), "Recording finished")
         XCTAssertTrue(AfterRecordingView.summary(job, marks: 2).contains(" clicks · 2 marks"))
-        XCTAssertEqual(AfterRecordingView.prompt(job, latestID: job.id), "/recorder:last")
+        XCTAssertEqual(HandOffCard.command(job), "/recorder:last \(try XCTUnwrap(job.id))", "always named, even when latest")
         XCTAssertEqual(StepsCard.header(job), "Step 2 of 5")
     }
 

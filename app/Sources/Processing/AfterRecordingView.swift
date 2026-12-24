@@ -10,18 +10,21 @@ struct AfterRecordingView: View {
     let library: Library
     let agent: AgentMonitor
     let secure: SecureQueue
+    let projects: ProjectStore
     let recordNext: () -> Void
     /// Moves the item to the Trash (046: through the main window, which selects the next item and offers Undo).
     let delete: () -> Void
     @State private var isFullScreen: Bool
 
-    init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, secure: SecureQueue, startsFullScreen: Bool = false,
+    init(job: ProcessingJob, player: PlayerModel, library: Library, agent: AgentMonitor, secure: SecureQueue,
+         projects: ProjectStore, startsFullScreen: Bool = false,
          recordNext: @escaping () -> Void, delete: @escaping () -> Void) {
         self.job = job
         self.player = player
         self.library = library
         self.agent = agent
         self.secure = secure
+        self.projects = projects
         self.recordNext = recordNext
         self.delete = delete
         _isFullScreen = State(initialValue: startsFullScreen)
@@ -315,14 +318,6 @@ struct AfterRecordingView: View {
         return out
     }
 
-    /// The hand-off (007's rule): `/recorder:meeting <id>` for a meeting, `/recorder:last` for the latest recording,
-    /// `/recorder:list` for an older one.
-    static func prompt(_ job: ProcessingJob, latestID: String?) -> String {
-        if job.isMeeting, let id = job.id { return MeetingEntry.prompt(id) }
-        // A recording still processing is the newest one: it is the latest once ready.
-        return !job.isFinished || job.id == latestID ? "/recorder:last" : "/recorder:list"
-    }
-
     static func words(_ transcript: [TranscriptSegment]) -> Int {
         transcript.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
     }
@@ -339,16 +334,14 @@ struct AfterRecordingView: View {
                            isSmall: videoSize.map { SecureCheck.isSmall($0, job.manifest?.capture.rect ?? job.meeting?.capture.rect) } ?? false,
                            viewport: viewport, drawing: $drawing)
             }
-            // A locked recording isn't in the library, but may be the latest again when it is done.
-            HandOffCard(job: job, mark: marks?.selectedItem?.n, isPaused: isLocked,
-                        latestID: (isLocked ? secure.recordings.first { $0.manifest.status == .ready } : library.ready.first)?.id)
+            HandOffCard(job: job, projects: projects, marks: marks, isPaused: isLocked)
             if job.isReady, let meeting = job.meeting, meeting.speakers != nil {
                 SpeakersCard(manifest: meeting, transcript: job.transcript ?? [], rename: { id, name in
                     do { try job.renameSpeaker(id, to: name); library.refresh() } catch { self.error = error.localizedDescription }
                 })
                 .disabled(isLocked)
             }
-            if let marks { MarksCard(model: marks, id: job.id, isLocked: isLocked) }
+            if let marks { MarksCard(model: marks, isLocked: isLocked) }
             if job.isReady { steps }
         }
     }
@@ -385,13 +378,11 @@ struct AfterRecordingView: View {
     }
 }
 
-/// 046/02: the marks with a checkbox each (ticks the mark done, 034) and the two prompts the menu's submenu had.
-/// 046 (02): the marks with a checkbox each and the two Copy Prompt buttons. The heading (chevron, "Marks", the count)
+/// 046 (02): the marks with a checkbox each (ticks the mark done, 034). The heading (chevron, "Marks", the count)
 /// collapses them; the count stays. Starts expanded.
 struct MarksCard: View {
     let model: MarksModel
-    let id: String?
-    /// 047: being secured, so nothing is ticked or handed over.
+    /// 047: being secured, so nothing is ticked.
     var isLocked = false
     @State var open = true
 
@@ -412,14 +403,14 @@ struct MarksCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Marks, \(count)")
             .accessibilityValue(open ? "Expanded" : "Collapsed")
-            if open { marksList(left) }
+            if open { marksList }
         }
         .padding(16)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
     }
 
-    @ViewBuilder private func marksList(_ left: [Int]) -> some View {
+    @ViewBuilder private var marksList: some View {
             ForEach(model.marks, id: \.n) { mark in
                 let done = model.isDone(mark.n)
                 Toggle(isOn: Binding(get: { done }, set: { _ in model.toggleDone(mark.n) })) {
@@ -432,19 +423,6 @@ struct MarksCard: View {
                 .toggleStyle(.checkbox)
                 .disabled(isLocked)
             }
-            VStack(spacing: 6) {
-                Button("Copy Prompt for What’s Left") { copy(Recording.prompt(id, marks: left)) }
-                    .disabled(left.isEmpty)
-                Button("Copy Prompt for All Marks") { copy(Recording.prompt(id, marks: [])) }
-            }
-            .buttonStyle(DarkButton(fill: true))
-            .disabled(isLocked)
-            .padding(.top, 4)
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// A mark's fix on one line, cut to 60 characters.
@@ -898,57 +876,19 @@ private struct IndeterminateBar: View {
     }
 }
 
-/// "Hand it to Claude Code": `/recorder:last`, and with a mark selected (034) `/recorder:last <n>`. An older recording
-/// than the latest is named by its id. A meeting's is `/recorder:meeting <id>` (039).
-private struct HandOffCard: View {
-    let job: ProcessingJob
-    var mark: Int?
-    /// 047: being secured, so Claude can't open it.
-    var isPaused = false
-    /// The latest ready recording's id.
-    var latestID: String?
-
-    /// The recording's id when it isn't the latest.
-    private var id: String? { job.id == latestID ? nil : job.id }
-    private var isReady: Bool { job.isReady && !isPaused }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(job.isMeeting ? "Triage it in Claude Code" : "Hand it to Claude Code").font(.system(size: 15, weight: .semibold))
-            Text(isPaused ? "Paused: Claude can’t open this \(job.isMeeting ? "meeting" : "recording") until you finish or cancel."
-                 : job.isReady ? (job.isMeeting ? "The agent splits the meeting into bugs, features and goals, with an owner for each."
-                                              : "Ready. Run this in Claude Code and the agent will watch the recording and do what you showed.")
-                 : job.error != nil ? "Processing failed, so there is nothing to hand over. Delete it and record again."
-                 : "Available when the package is ready.")
-                .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Palette.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if job.isMeeting {
-                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: isReady)
-            } else if let mark {
-                PromptRow(title: "Selected mark only", prompt: Recording.prompt(id, marks: [mark]), enabled: isReady)
-                PromptRow(title: "All marks", prompt: Recording.prompt(id, marks: []), enabled: isReady)
-            } else {
-                PromptRow(title: "", prompt: AfterRecordingView.prompt(job, latestID: latestID), enabled: isReady)
-            }
-        }
-        .padding(18)
-        .background(Palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isReady ? Palette.green : Palette.line))
-    }
-}
-
 /// 36 pt secondary button from the canvas; Delete is the outlined red variant.
 struct DarkButton: ButtonStyle {
     var destructive = false
-    /// Full width (046's Marks card).
+    /// Full width.
     var fill = false
+    var padding: CGFloat = 14
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(destructive ? Palette.redText : Palette.cream)
-            .padding(.horizontal, 14).frame(maxWidth: fill ? .infinity : nil).frame(height: 34)
+            .padding(.horizontal, padding).frame(maxWidth: fill ? .infinity : nil).frame(height: 34)
             .background(destructive ? Color.clear : Palette.control, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
