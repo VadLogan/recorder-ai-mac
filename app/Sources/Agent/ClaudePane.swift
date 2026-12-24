@@ -104,7 +104,8 @@ private struct EntryRow: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Palette.selection, in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 60)
-                .accessibilityLabel("You: \(text)")
+                // Not on the text itself: with a label, one that can be selected asks itself for it without end.
+                .accessibilityElement(children: .contain).accessibilityLabel("You")
         case let .step(step): if !step.isRunning { StepRow(step: step) }
         }
     }

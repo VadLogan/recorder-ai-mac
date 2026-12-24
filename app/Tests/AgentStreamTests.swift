@@ -491,6 +491,26 @@ final class RunSwitchTests: XCTestCase {
     }
 
     /// After a relaunch the log comes from the session's file, and nothing starts.
+    /// With VoiceOver on, reading a message of the user's own ended the app: a label on text that can be selected asks itself.
+    func testVoiceOverReadsTheUsersMessages() async throws {
+        try session([#"{"type":"user","message":{"role":"user","content":"And the title"}}"#])
+        runs.restore(RunRecord(session: "s", project: fake.path(), command: "/recorder:last A", view: .claude, state: .done, startedAt: .now, began: true), of: "A")
+        let run = try XCTUnwrap(runs.run(of: "A"))
+        await runs.transcript(of: run)
+        assistive(true)
+        defer { assistive(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ClaudePane(run: run, runs: runs, marks: nil, isPaused: false))
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<5 {
+            XCTAssertTrue(shows(window, "And the title"))
+            try await settle(0.1)
+        }
+        XCTAssertTrue(elements(window).contains { $0.label == "You" })
+    }
+
     func testTheLogAfterARelaunch() async throws {
         try fake.replay(FakeClaude.recorded("edits"))
         runs.start("A", in: fake.path(), command: "/recorder:last A")
