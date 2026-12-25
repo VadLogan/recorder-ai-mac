@@ -10,7 +10,7 @@ final class MainWindow: NSWindow {
     static let defaultSize = NSSize(width: 1100, height: 760)
     static let frameName = "RecorderMain"
 
-    init(nav: MainNav, agent: AgentMonitor, content: some View) {
+    init(nav: MainNav, agent: AgentMonitor, runs: AgentRuns? = nil, content: some View) {
         self.nav = nav
         host = NSHostingController(rootView: AnyView(content))
         super.init(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
@@ -19,7 +19,7 @@ final class MainWindow: NSWindow {
         isReleasedWhenClosed = false
         sharingType = .none
         applyAppearance()
-        backgroundColor = NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x15171A) : NSColor(hex: 0xF6F5F2) }
+        backgroundColor = Self.ground
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .line
         collectionBehavior = Self.joinsActiveSpace
@@ -33,7 +33,7 @@ final class MainWindow: NSWindow {
 
         let status = NSTitlebarAccessoryViewController()
         status.layoutAttribute = .trailing
-        let statusView = NSHostingView(rootView: AgentTitleStatus(agent: agent))
+        let statusView = NSHostingView(rootView: AgentTitleStatus(agent: agent, runs: runs))
         statusView.frame.size = statusView.fittingSize
         status.view = statusView
         addTitlebarAccessoryViewController(status)
@@ -45,6 +45,36 @@ final class MainWindow: NSWindow {
             MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
         }
     }
+
+    static let ground = NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x15171A) : NSColor(hex: 0xF6F5F2) }
+
+    /// 021: the page is clear and what is behind the window shows through. The title bar stays solid.
+    var isGlass = false {
+        didSet {
+            guard isGlass != oldValue else { return }
+            if isGlass, styleMask.contains(.fullScreen) { toggleFullScreen(nil) } // nothing is behind it there
+            isOpaque = !isGlass
+            // Not quite clear, so the window keeps its outline and shadow.
+            backgroundColor = isGlass ? .white.withAlphaComponent(0.001) : Self.ground
+            ignoresMouseEvents = false // said out loud, it holds for the clear parts too
+            titleGround.isHidden = !isGlass
+            invalidateShadow()
+        }
+    }
+
+    /// The title bar shows the window's own ground, which Glass takes away.
+    private lazy var titleGround: NSView = {
+        let view = NSBox()
+        view.boxType = .custom
+        view.borderWidth = 0
+        view.fillColor = Self.ground
+        view.autoresizingMask = [.width, .height]
+        if let bar = standardWindowButton(.closeButton)?.superview {
+            view.frame = bar.bounds
+            bar.addSubview(view, positioned: .below, relativeTo: nil)
+        }
+        return view
+    }()
 
     /// System (nil: follows the Mac and switches with it), Light or Dark.
     func applyAppearance() {
@@ -59,6 +89,12 @@ final class MainWindow: NSWindow {
     override func toggleFullScreen(_ sender: Any?) {
         if !styleMask.contains(.fullScreen) { collectionBehavior = .fullScreenPrimary }
         super.toggleFullScreen(sender)
+    }
+
+    /// 021: with the focus in the terminal, ⌘F, ⌘C, ⌘V, ⌘+ and ⌘− are its own.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let terminal = RunTerminalView.around(firstResponder), terminal.handleShortcut(event, isFocused: firstResponder === terminal) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     /// Brings the window forward at `destination` (nil keeps what it shows).

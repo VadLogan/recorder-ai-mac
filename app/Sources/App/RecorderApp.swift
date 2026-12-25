@@ -2,12 +2,12 @@ import SwiftUI
 
 @main
 struct RecorderApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var library: Library
     @State private var capture: CaptureController
     @State private var installer: ModelInstaller
     @State private var permissions: Permissions
     @State private var agent: AgentMonitor
-    private let notifier = AgentNotifier()
     @AppStorage(Prefs.onboardingDone) private var onboardingDone = false
 
     init() {
@@ -16,7 +16,12 @@ struct RecorderApp: App {
         let installer = ModelInstaller()
         _library = State(initialValue: library)
         let agent = AgentMonitor(dir: library.agentDir)
-        let notifier = notifier
+        let permissions = Permissions()
+        _permissions = State(initialValue: permissions)
+        let capture = CaptureController(library: library, installer: installer, agent: agent, permissions: permissions)
+        _capture = State(initialValue: capture)
+        AppDelegate.capture = capture
+        let notifier = capture.notifier
         agent.onConnect = { notifier.connected($0) }
         agent.onRead = { read in
             // Reads of recordings that no longer exist are ignored.
@@ -24,9 +29,6 @@ struct RecorderApp: App {
         }
         _agent = State(initialValue: agent)
         _installer = State(initialValue: installer)
-        let permissions = Permissions()
-        _permissions = State(initialValue: permissions)
-        _capture = State(initialValue: CaptureController(library: library, installer: installer, agent: agent, permissions: permissions))
     }
 
     var body: some Scene {
@@ -41,6 +43,37 @@ struct RecorderApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(onboardingDone ? .suppressed : .presented)
+    }
+}
+
+/// 021: quitting ends what Claude does in Recorder, so it asks first.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var capture: CaptureController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) { Self.capture?.notifier.listen() }
+
+    static func question(_ titles: [String]) -> String {
+        titles.count == 1 ? "Claude is still working on “\(titles[0])”" : "Claude is still working on \(titles.count) items"
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let runs = Self.capture?.runs, runs.hasProcess else { return .terminateNow }
+        let live = runs.live
+        if !live.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = Self.question(live.map { runs.title($0.item) })
+            alert.informativeText = "Quitting stops it. You can continue the run next time."
+            alert.addButton(withTitle: "Keep Working")
+            alert.addButton(withTitle: "Quit and Stop")
+            sender.activate()
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        Task {
+            await runs.stopAll()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }
 

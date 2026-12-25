@@ -14,6 +14,9 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
     exactVersion: 0.15.5
+  # 021: the terminal (MIT), 1.99.6 without its build plugin. See its README.
+  SwiftTerm:
+    path: Vendor/SwiftTerm
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -32,6 +35,8 @@ targets:
         product: WhisperKit
       - package: FluidAudio
         product: FluidAudio
+      - package: SwiftTerm
+        product: SwiftTerm
     info:
       path: Sources/App/Info.plist
       properties:

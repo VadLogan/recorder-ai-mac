@@ -9,6 +9,8 @@ struct SecureCard: View {
     let texts: SecureReview.Texts?
     /// The video is smaller than the screen was.
     let isSmall: Bool
+    /// 021: Claude works on the item, so its files stay as they are.
+    var isInUse = false
     /// The page's visible height: a long list scrolls inside the card, so its buttons stay in view.
     let viewport: CGFloat
     @Binding var drawing: Bool
@@ -71,12 +73,13 @@ struct SecureCard: View {
             text(hidden == 0 ? (checked.isEmpty ? "" : "\(checked). ")
                 + (left ? "You left everything visible." : "Nothing is hidden in this \(job.isMeeting ? "meeting" : "recording").")
                 : "Hidden for good in the \(job.isAudioOnly ? "sound" : "video, frames") and transcript.")
-            Button("Check Again") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true))
+            Button("Check Again") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true)).disabled(isInUse)
         } else {
             SecureHeader(title: "Sensitive data", note: "Not checked")
             text("Check \(job.isAudioOnly ? "" : "every frame and ")the transcript for keys, passwords and personal data before you hand it over.")
             smallText
-            Button("Make Secure") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true))
+            Button("Make Secure") { queue.secure(job.folder, options: .saved()) }.buttonStyle(DarkButton(fill: true)).disabled(isInUse)
+                .help(isInUse ? "Claude is working on it" : "")
         }
     }
 

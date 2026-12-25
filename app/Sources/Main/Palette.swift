@@ -36,6 +36,11 @@ enum Palette {
     static let confirmText = Color(dark: 0xD9CFC8, light: 0x5E5A53)
     static let redDisabled = Color(dark: 0x5A3A36, light: 0xF2B8AF)
     static let onRed = Color(dark: 0x1A0A07, light: 0x1A0A07)
+    /// 021: a folder that doesn't look like a project.
+    static let warning = Color(dark: 0x2A2312, light: 0xFBF3E0)
+    /// 021: a diff's added and removed lines.
+    static let added = Color(dark: 0x14301E, light: 0xE3F1E6)
+    static let removed = Color(dark: 0x3A1C18, light: 0xFBE6E2)
     static let boxBorder = Color(dark: 0x6E6A63, light: 0xA8A399)
     /// The video's control bar.
     static let controlBar = Color(nsColor: NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x0E0F11).withAlphaComponent(0.85) : NSColor.white.withAlphaComponent(0.9) })
@@ -89,16 +94,18 @@ extension Color {
 /// 010/011's bot glyph with the agent light, and the agent state text, on the right of the title bar.
 struct AgentTitleStatus: View {
     let agent: AgentMonitor
+    /// 021: what Claude does here comes first.
+    var runs: AgentRuns?
 
     var body: some View {
         let state = agent.state
         HStack(spacing: 6) {
             BotGlyph(state: state)
-            Text(state.title).font(.system(size: 12)).foregroundStyle(Palette.secondary)
+            Text(runs?.headline ?? state.title).font(.system(size: 12)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.middle)
         }
         .padding(.horizontal, 12)
-        .frame(height: 28)
-        .fixedSize()
+        // The title bar gives it one size for good, so it is wide enough for every text.
+        .frame(width: 320, height: 28, alignment: .trailing)
         .accessibilityElement(children: .combine)
     }
 }

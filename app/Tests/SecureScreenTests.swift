@@ -230,8 +230,8 @@ final class SecureScreenTests: XCTestCase {
         let dir = try await made.recording()
         open()
         let window = try await page(dir)
-        let locked = ["Title", "Delete", "Copy /recorder:last 1", "Copy /recorder:last", "What to fix, mark 1", "Mark 1 as done",
-                      "Mark 1 · ", "Mark 2, To do", "Copy Prompt for What’s Left", "Copy Prompt for All Marks"]
+        let locked = ["Title", "Delete", "Copy /recorder:last \(dir.lastPathComponent)", "What to fix, mark 1", "Mark 1 as done",
+                      "Mark 1 · ", "Mark 2, To do"]
         func check(_ enabled: Bool, _ when: String) throws {
             let all = elements(window)
             for label in locked {

@@ -21,9 +21,15 @@ struct SidebarItem: Identifiable, Equatable {
     let url: URL
     /// 047: its Make Secure run, while that locks it; the row shows how far it is.
     var secure: SecureJob?
+    /// 021: its Claude Code run, which shows in place of the length.
+    var run: RunState?
 
     var isProcessing: Bool { if case .processing = state { true } else { false } }
-    var canDelete: Bool { !isProcessing && secure == nil }
+    /// Processing or being secured.
+    var isBusy: Bool { isProcessing || secure != nil }
+    var canDelete: Bool { !isBusy && run?.isLive != true }
+    /// Why it can't be deleted, or nil.
+    var lock: String? { isBusy ? "Processing, can’t delete yet" : canDelete ? nil : "Claude is working on it, can’t delete yet" }
 }
 
 /// A section of the list: its items grouped under day headings, newest first, processing ones first.
@@ -46,7 +52,8 @@ enum SidebarModel {
     static let kinds: [PackageKind] = [.recording, .meeting]
 
     /// Processing jobs (newest first) and the library's finished packages, those being secured among them.
-    static func items(recordings: [Recording], meetings: [MeetingEntry], jobs: [ProcessingJob], securing: [SecureJob] = []) -> [SidebarItem] {
+    static func items(recordings: [Recording], meetings: [MeetingEntry], jobs: [ProcessingJob], securing: [SecureJob] = [],
+                      runs: [String: RunState] = [:]) -> [SidebarItem] {
         func secure(_ id: String) -> SecureJob? { securing.first { $0.isLocked && $0.itemID == id } }
         let processing = jobs.filter { !$0.isFinished }.map { job in
             SidebarItem(id: job.itemID, kind: job.isMeeting ? .meeting : .recording,
@@ -58,12 +65,12 @@ enum SidebarModel {
         let recs = recordings.filter { !ids.contains($0.id) }.map { r in
             SidebarItem(id: r.id, kind: .recording, title: r.manifest.title, createdAt: r.manifest.createdAt,
                         durationSec: r.manifest.durationSec, state: r.manifest.status == .failed ? .failed : .ready,
-                        sizeBytes: r.sizeBytes, marks: r.hasMarks ? r.markState : nil, url: r.url, secure: secure(r.id))
+                        sizeBytes: r.sizeBytes, marks: r.hasMarks ? r.markState : nil, url: r.url, secure: secure(r.id), run: runs[r.id])
         }
         let meets = meetings.filter { !ids.contains($0.id) }.map { m in
             SidebarItem(id: m.id, kind: .meeting, title: m.manifest.title, createdAt: m.manifest.createdAt,
                         durationSec: m.manifest.durationSec, state: m.manifest.status == .failed ? .failed : .ready,
-                        sizeBytes: m.sizeBytes, marks: nil, url: m.url, secure: secure(m.id))
+                        sizeBytes: m.sizeBytes, marks: nil, url: m.url, secure: secure(m.id), run: runs[m.id])
         }
         return processing + recs + meets
     }
@@ -82,12 +89,13 @@ enum SidebarModel {
 
     /// Recordings then Meetings, each newest first with processing items on top, grouped by day. With a query, only
     /// items whose title or transcript (`text`) contains it, case-insensitive; sections with no match are left out.
+    /// `shows` is the project filter (021), given an item's id.
     static func sections(_ items: [SidebarItem], query: String = "", text: (SidebarItem) -> String = { _ in "" },
-                         now: Date = .now) -> [SidebarSection] {
+                         shows: (String) -> Bool = { _ in true }, now: Date = .now) -> [SidebarSection] {
         let q = query.trimmingCharacters(in: .whitespaces)
         return kinds.compactMap { kind in
             let mine = items.filter { item in
-                item.kind == kind && (q.isEmpty || item.title.localizedCaseInsensitiveContains(q) || text(item).localizedCaseInsensitiveContains(q))
+                item.kind == kind && shows(item.id) && (q.isEmpty || item.title.localizedCaseInsensitiveContains(q) || text(item).localizedCaseInsensitiveContains(q))
             }
             .sorted { a, b in
                 a.isProcessing != b.isProcessing ? a.isProcessing : a.createdAt > b.createdAt
@@ -113,6 +121,25 @@ enum SidebarModel {
         if calendar.isDate(date, inSameDayAs: now) { return "Today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+
+    /// What to say when nothing is listed: for a search, else for a project filter (B-059). An empty library has its own line.
+    static func message(_ sections: [SidebarSection], of items: [SidebarItem], query: String, filter: ProjectFilter, project: String) -> String? {
+        guard sections.allSatisfy(\.items.isEmpty) else { return nil }
+        if !query.trimmingCharacters(in: .whitespaces).isEmpty { return "Nothing matches “\(query)”." }
+        if items.isEmpty { return nil }
+        return switch filter {
+        case .all: nil
+        case .none: "Every item has a project."
+        case .project: "Nothing in “\(project)” yet."
+        }
+    }
+
+    /// "17 items · 1.2 GB", or with a project filter "5 of 17 items · 214 MB". Unfinished items don't count yet.
+    static func footer(_ items: [SidebarItem], filter: ProjectFilter = .all, shows: (String) -> Bool = { _ in true }) -> String {
+        let finished = items.filter { !$0.isProcessing }, shown = finished.filter { shows($0.id) }
+        let size = shown.reduce(Int64(0)) { $0 + $1.sizeBytes }.formatted(.byteCount(style: .file))
+        return (filter == .all ? "" : "\(shown.count) of ") + "\(MainNav.items(finished.count)) · \(size)"
     }
 
     /// The rows ↑/↓ move through: open sections only.

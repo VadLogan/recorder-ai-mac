@@ -120,7 +120,6 @@ final class Library {
     }
 
     var totalBytes: Int64 { recordings.reduce(0) { $0 + $1.sizeBytes } }
-    var ready: [Recording] { recordings.filter { $0.manifest.status == .ready } }
 
     func refresh() {
         let new = Self.scan(root)

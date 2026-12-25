@@ -260,21 +260,21 @@ struct MarksSection: View {
 
 /// A prompt to paste in Claude Code, with Copy once ready.
 struct PromptRow: View {
-    let title: String
+    /// What Copy copies.
     let prompt: String
+    /// The item's id in it, shown shortened so that the command and the mark numbers both fit.
+    let id: String
     let enabled: Bool
     @State private var copied = false
 
     var body: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                if !title.isEmpty { Text(title).font(.system(size: 11)).foregroundStyle(Palette.tertiary) }
-                Text(prompt).font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(enabled ? Palette.cream : Palette.tertiary)
-                    .textSelection(.enabled)
-                    .allowsHitTesting(enabled) // not to be selected and copied either
-            }
-            Spacer()
+            // Not selectable: a copied selection would hold the short id.
+            Text(prompt.replacingOccurrences(of: id, with: "…\(id.suffix(3))"))
+                .font(.system(size: 12.5, design: .monospaced)).lineLimit(1)
+                .foregroundStyle(enabled ? Palette.cream : Palette.tertiary)
+                .help(prompt)
+            Spacer(minLength: 0)
             Button {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(prompt, forType: .string)
@@ -282,16 +282,17 @@ struct PromptRow: View {
                 Task { try? await Task.sleep(for: .seconds(2)); copied = false }
             } label: {
                 Text(copied ? "Copied" : "Copy").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.titleBar)
-                    .padding(.horizontal, 12).frame(height: 32)
-                    .background(Palette.cream, in: RoundedRectangle(cornerRadius: 6))
-                    .opacity(enabled ? 1 : 0.35)
+                    .foregroundStyle(Palette.cream)
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .background(Palette.control, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlBorder))
+                    .opacity(enabled ? 1 : 0.45)
             }
             .buttonStyle(.plain)
             .disabled(!enabled)
             .accessibilityLabel(copied ? "Copied" : "Copy \(prompt)")
         }
-        .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 6))
+        .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 5))
         .background(Palette.well, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
     }

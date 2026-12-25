@@ -18,9 +18,13 @@ extension XCTestCase {
             guard let o = any as? NSObject, seen.insert(ObjectIdentifier(o)).inserted else { return }
             let e = o as AnyObject
             if o.responds(to: #selector(NSView.accessibilityRole)) {
-                let label = [e.accessibilityLabel?(), e.accessibilityTitle?()].compactMap { $0 ?? nil }.first { !$0.isEmpty } ?? ""
-                let value: Any? = o.responds(to: Selector(("accessibilityValue"))) ? o.perform(Selector(("accessibilityValue")))?.takeUnretainedValue() : nil
-                out.append(Element(role: e.accessibilityRole?() ?? nil, label: label, value: value.map { "\($0)" } ?? "",
+                // A menu button's texts are attributed strings.
+                func text(_ name: String) -> String {
+                    guard o.responds(to: Selector((name))), let v = o.perform(Selector((name)))?.takeUnretainedValue() else { return "" }
+                    return (v as? NSAttributedString)?.string ?? "\(v)"
+                }
+                let label = [text("accessibilityLabel"), text("accessibilityTitle")].first { !$0.isEmpty } ?? ""
+                out.append(Element(role: e.accessibilityRole?() ?? nil, label: label, value: text("accessibilityValue"),
                                    enabled: e.isAccessibilityEnabled?() ?? false, frame: e.accessibilityFrame?() ?? .zero, object: o))
                 for child in (e.accessibilityChildren?() ?? nil) ?? [] { walk(child) }
             }
