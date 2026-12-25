@@ -13,6 +13,7 @@ struct MainView: View {
         let items = SidebarModel.items(recordings: capture.secure.recordings, meetings: capture.secure.meetings,
                                        jobs: capture.jobs, securing: capture.secure.jobs, runs: capture.runs.states)
         let sections = SidebarModel.sections(items, query: nav.query, text: { library.transcriptText($0.url) }, shows: nav.shows)
+        let isGlass = if case .item = nav.destination, let detail = nav.detail { capture.runs.isGlass(detail.job.itemID) } else { false }
         HStack(spacing: 0) {
             Group {
                 if nav.collapsed {
@@ -26,7 +27,12 @@ struct MainView: View {
             .overlay(alignment: .trailing) { Palette.line.frame(width: 1) }
             detail(items)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Palette.window)
+                .background(isGlass ? .clear : Palette.window)
+        }
+        .onChange(of: isGlass) { capture.mainWindow().isGlass = isGlass }
+        // Nothing is behind a window in full screen; pressing Glass there leaves it.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) {
+            if $0.object is MainWindow { capture.runs.isGlass = false }
         }
         .foregroundStyle(Palette.cream)
         .background { shortcuts }

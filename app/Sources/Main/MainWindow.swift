@@ -19,7 +19,7 @@ final class MainWindow: NSWindow {
         isReleasedWhenClosed = false
         sharingType = .none
         applyAppearance()
-        backgroundColor = NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x15171A) : NSColor(hex: 0xF6F5F2) }
+        backgroundColor = Self.ground
         titlebarAppearsTransparent = true
         titlebarSeparatorStyle = .line
         collectionBehavior = Self.joinsActiveSpace
@@ -45,6 +45,36 @@ final class MainWindow: NSWindow {
             MainActor.assumeIsolated { self?.collectionBehavior = Self.joinsActiveSpace }
         }
     }
+
+    static let ground = NSColor(name: nil) { $0.isDark ? NSColor(hex: 0x15171A) : NSColor(hex: 0xF6F5F2) }
+
+    /// 021: the page is clear and what is behind the window shows through. The title bar stays solid.
+    var isGlass = false {
+        didSet {
+            guard isGlass != oldValue else { return }
+            if isGlass, styleMask.contains(.fullScreen) { toggleFullScreen(nil) } // nothing is behind it there
+            isOpaque = !isGlass
+            // Not quite clear, so the window keeps its outline and shadow.
+            backgroundColor = isGlass ? .white.withAlphaComponent(0.001) : Self.ground
+            ignoresMouseEvents = false // said out loud, it holds for the clear parts too
+            titleGround.isHidden = !isGlass
+            invalidateShadow()
+        }
+    }
+
+    /// The title bar shows the window's own ground, which Glass takes away.
+    private lazy var titleGround: NSView = {
+        let view = NSBox()
+        view.boxType = .custom
+        view.borderWidth = 0
+        view.fillColor = Self.ground
+        view.autoresizingMask = [.width, .height]
+        if let bar = standardWindowButton(.closeButton)?.superview {
+            view.frame = bar.bounds
+            bar.addSubview(view, positioned: .below, relativeTo: nil)
+        }
+        return view
+    }()
 
     /// System (nil: follows the Mac and switches with it), Light or Dark.
     func applyAppearance() {

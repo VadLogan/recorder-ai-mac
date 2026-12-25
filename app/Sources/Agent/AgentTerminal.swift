@@ -139,6 +139,15 @@ final class RunTerminalView: LocalProcessTerminalView {
     var onEnd: () -> Void = {}
     /// When the user last typed or pasted.
     var lastInput = Date.distantPast
+    /// Glass: the ground is clear, and `strips` stand under the text.
+    var isGlass = false {
+        didSet {
+            guard isGlass != oldValue else { return }
+            applyColors(notify: false) // a new ground also takes the colours of Claude Code's theme away
+            strips.isHidden = !isGlass
+        }
+    }
+    let strips = TerminalStrips()
     private let defaults: UserDefaults
     private let guardian = TerminalGuard()
 
@@ -151,6 +160,8 @@ final class RunTerminalView: LocalProcessTerminalView {
         minimumContrastRatio = 4.5
         spaceLines()
         applyColors(notify: false)
+        strips.terminal = self
+        strips.isHidden = true
         setAccessibilityLabel("Terminal")
     }
 
@@ -171,6 +182,13 @@ final class RunTerminalView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
+    // Whatever draws the text again (output, scrolling, zoom, size, colours) draws the strips with it.
+    override var needsDisplay: Bool { didSet { if needsDisplay, isGlass { strips.needsDisplay = true } } }
+    override func setNeedsDisplay(_ rect: NSRect) {
+        super.setNeedsDisplay(rect)
+        if isGlass { strips.needsDisplay = true }
+    }
+
     // MARK: Colours
 
     override func viewDidChangeEffectiveAppearance() {
@@ -183,7 +201,7 @@ final class RunTerminalView: LocalProcessTerminalView {
         func hex(_ pair: Satai.Pair) -> UInt32 { isDark ? pair.dark : pair.light }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             nativeForegroundColor = NSColor(hex: hex(Satai.text))
-            nativeBackgroundColor = NSColor(hex: hex(Satai.ground))
+            nativeBackgroundColor = NSColor(hex: hex(Satai.ground)).withAlphaComponent(isGlass ? 0 : 1)
             caretColor = NSColor(hex: hex(Satai.caret))
             selectedTextBackgroundColor = NSColor(hex: hex(Satai.selection))
         }
@@ -243,6 +261,42 @@ final class RunTerminalView: LocalProcessTerminalView {
     }
 }
 
+/// Stands behind a terminal in Glass: a strip of its ground under each stretch of text, like a subtitle's, and nothing between.
+final class TerminalStrips: NSView {
+    /// How far a strip goes past its text on both sides.
+    static let margin: CGFloat = 10
+    fileprivate(set) weak var terminal: RunTerminalView?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    // ponytail: copies the whole screen for each drawing; ask only for the rows that changed if a fast program slows it.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let terminal, let screen = terminal.terminalContentSnapshot(region: .viewport), let columns = screen.rows.first?.cells.count, columns > 0 else { return }
+        let size = terminal.getOptimalFrameSize().size
+        let cell = NSSize(width: size.width / CGFloat(columns), height: size.height / CGFloat(screen.rows.count))
+        NSColor(hex: effectiveAppearance.isDark ? Satai.ground.dark : Satai.ground.light).withAlphaComponent(Satai.strip).setFill()
+        for (i, row) in screen.rows.enumerated() {
+            for text in Self.stretches(row.cells.map(\.text)) {
+                NSRect(x: CGFloat(text.lowerBound) * cell.width, y: CGFloat(i) * cell.height,
+                       width: CGFloat(text.count) * cell.width + 2 * Self.margin, height: cell.height).fill()
+            }
+        }
+    }
+
+    /// The columns of a row to put a strip under. A gap of 24 and more stays clear, as before a hint on the right; a shorter
+    /// one is code's indent. Nor is there one under a rule: it is only a line.
+    nonisolated static func stretches(_ cells: [String]) -> [Range<Int>] {
+        // The second half of a wide character is empty too; it only counts at the end of a row, where the margin covers it.
+        let written = cells.indices.filter { !["", " ", "\0", "\u{A0}"].contains(cells[$0]) }
+        if written.allSatisfy({ cells[$0].unicodeScalars.allSatisfy { (0x2500...0x257F).contains($0.value) } }) { return [] }
+        return written.reduce(into: []) { out, i in
+            let end = out.last?.upperBound ?? 0
+            if i - end < 24 { out = out.dropLast() + [(out.last?.lowerBound ?? 0)..<(i + 1)] } else { out.append(i..<(i + 1)) }
+        }
+    }
+}
+
 /// Stands between a terminal and its view, whose own answer to a program that asks for the clipboard (OSC 52) is to type it
 /// in; anything printed can ask. That method can't be overridden, so everything else is passed on from here (B-061).
 /// Kitty's clipboard requests (OSC 5522) aren't passed on either: SwiftTerm turns them down by default.
@@ -271,14 +325,19 @@ private final class TerminalGuard: TerminalViewDelegate {
 /// Shows the run's terminal, which outlives the page. It never takes the focus by itself.
 struct TerminalHost: NSViewRepresentable {
     let view: RunTerminalView
+    let isGlass: Bool
 
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ host: NSView, context: Context) {
+        view.isGlass = isGlass
         guard view.superview !== host else { return }
         host.subviews.forEach { $0.removeFromSuperview() }
         view.frame = host.bounds
-        view.autoresizingMask = [.width, .height]
-        host.addSubview(view)
+        view.strips.frame = host.bounds.insetBy(dx: -TerminalStrips.margin, dy: 0)
+        for part in [view.strips, view] {
+            part.autoresizingMask = [.width, .height]
+            host.addSubview(part)
+        }
     }
 }

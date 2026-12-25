@@ -11,10 +11,12 @@ struct RunPage: View {
     let isPaused: Bool
 
     var body: some View {
+        let isGlass = runs.isGlass(run.item)
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(title).font(.system(size: 20, weight: .bold)).lineLimit(1).truncationMode(.tail)
                     .accessibilityAddTraits(.isHeader)
+                    .plate(isGlass)
                 RunSwitch(run: run)
                 if let question = runs.questions[run.item] {
                     RunQuestionCard(question: question, runs: runs)
@@ -38,7 +40,7 @@ struct RunPage: View {
             .frame(width: 320)
         }
         .padding(24)
-        .background(Palette.window)
+        .background(isGlass ? .clear : Palette.window)
         .task(id: run.state) {
             await runs.refreshFiles(run)
             while run.state.isLive, !Task.isCancelled {
@@ -46,6 +48,15 @@ struct RunPage: View {
                 await runs.refreshFiles(run)
             }
         }
+    }
+}
+
+private extension View {
+    /// Glass: what else stands on the page itself gets a ground of its own.
+    func plate(_ isGlass: Bool) -> some View {
+        padding(.horizontal, 6).padding(.vertical, 4)
+            .background(isGlass ? Palette.window : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, -6).padding(.vertical, -4)
     }
 }
 
@@ -301,7 +312,10 @@ struct RunMarksCard: View {
             .overlay(Circle().strokeBorder(done ? Palette.green : Palette.redText, lineWidth: 2))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Mark \(mark.n)" + (mark.fix.isEmpty ? "" : " · \(MarksCard.short(mark.fix))")).font(.system(size: 13))
+                // What was said is the title; the ring has the number.
+                Text(mark.fix.isEmpty ? "Mark \(mark.n)" : MarksCard.short(mark.fix)).font(.system(size: 13, weight: .medium))
+                    .accessibilityLabel("Mark \(mark.n)" + (mark.fix.isEmpty ? "" : ": \(mark.fix)"))
+                    .help(mark.fix)
                 Text(isCurrent ? "Claude is on it" : model.progress.status(of: mark.n)).font(.system(size: 12))
                     .foregroundStyle(done ? Palette.green : isCurrent ? Palette.secondary : Palette.tertiary)
             }
@@ -455,13 +469,16 @@ struct TerminalPane: View {
     let marks: MarksModel?
     let isPaused: Bool
 
+    private var isGlass: Bool { runs.isGlass(run.item) }
+
     var body: some View {
         VStack(spacing: 10) {
             VStack(spacing: 0) {
-                TerminalHeader(project: runs.projectName(run.record.project), state: run.state, facts: run.terminal?.facts)
+                TerminalHeader(project: runs.projectName(run.record.project), state: run.state, facts: run.terminal?.facts,
+                               isGlass: run.terminal == nil ? nil : Bindable(runs).isGlass)
                     .help((run.record.project as NSString).abbreviatingWithTildeInPath)
                 Group {
-                    if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
+                    if let terminal = run.terminal { TerminalHost(view: terminal.view, isGlass: isGlass) } else if !run.state.isLive {
                         // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
                         Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Palette.secondary)
                     } else { Color.clear }
@@ -469,9 +486,9 @@ struct TerminalPane: View {
                 .padding(.leading, 28).padding(.trailing, 16).padding(.vertical, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .background(Satai.color(Satai.ground))
+            .background(isGlass ? .clear : Satai.color(Satai.ground))
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Satai.color(Satai.edge)))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Satai.color(isGlass ? Satai.band : Satai.edge)))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Terminal")
             if run.state.isLive || run.terminal?.isRunning == true { insertBar } else { endedBar }
@@ -487,7 +504,7 @@ struct TerminalPane: View {
         let numbers = run.record.marks.isEmpty ? marks?.marks.map(\.n) ?? [] : run.record.marks
         let time = formatDuration(player.time)
         return bar {
-            Text("Insert").font(.system(size: 12)).foregroundStyle(Palette.tertiary).padding(.trailing, 4)
+            Text("Insert").font(.system(size: 12)).foregroundStyle(Palette.tertiary).plate(isGlass).padding(.trailing, 4)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(numbers, id: \.self) { n in Button("Mark \(n)") { run.terminal?.insert("mark \(n)") } }
@@ -504,7 +521,7 @@ struct TerminalPane: View {
 
     private var endedBar: some View {
         bar {
-            Text(run.record.status).font(.system(size: 13)).foregroundStyle(Palette.secondary)
+            Text(run.record.status).font(.system(size: 13)).foregroundStyle(Palette.secondary).plate(isGlass)
             Spacer()
             Button(run.record.moved ? "Continue Here" : "Continue") { runs.resume(run.item) }
                 .buttonStyle(DarkButton(height: 30)).disabled(isPaused)
@@ -522,6 +539,7 @@ private struct InsertButton: ButtonStyle {
             .background(Palette.control, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.controlBorder))
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+            .background(Palette.window, in: RoundedRectangle(cornerRadius: 7)) // for Glass
             .contentShape(Rectangle())
     }
 }

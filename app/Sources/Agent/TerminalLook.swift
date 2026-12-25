@@ -13,6 +13,8 @@ enum Satai {
     static let band: Pair = (0x1D3AA6, 0x2347C5)
     static let wave: Pair = (0x3D5EDB, 0x6C87EA)
     static let coral: UInt32 = 0xFF7A68
+    /// Glass: how solid the strips under the text are. Any less, and the lightest of `ansi` can't be read over a dark app.
+    static let strip: CGFloat = 0.97
 
     /// The 16 colours programs pick by number. White is text and black is ink in light mode too, where white can't be read.
     static let ansi: [Pair] = [(0x26335A, 0x0C1633), (0xFF9385, 0xB32A18), (0x7FD6B0, 0x1E7A5A), (0xF2CC80, 0x855700),
@@ -90,8 +92,19 @@ struct TerminalHeader: View {
     let project: String
     let state: RunState
     let facts: RunFacts?
+    /// Nil without a terminal to look through.
+    let isGlass: Binding<Bool>?
 
     var body: some View {
+        HStack(spacing: 12) {
+            parts
+            if let isGlass { GlassButton(isOn: isGlass) }
+        }
+        .padding(.leading, 18).padding(.trailing, isGlass != nil ? 8 : facts == nil ? 0 : 18).frame(height: 42)
+        .background(Satai.color(Satai.band))
+    }
+
+    private var parts: some View {
         HStack(spacing: 12) {
             Circle().fill(state == .needsInput ? SwiftUI.Color(hex: Satai.coral) : .white.opacity(state == .working ? 1 : 0.6))
                 .frame(width: 9, height: 9)
@@ -114,9 +127,27 @@ struct TerminalHeader: View {
             }
         }
         .font(Font(Satai.font(12.5)).weight(.medium)).lineLimit(1).foregroundStyle(.white)
-        .padding(.leading, 18).padding(.trailing, facts == nil ? 0 : 18).frame(height: 42)
-        .background(Satai.color(Satai.band))
         .accessibilityElement(children: .combine)
+    }
+
+    /// Makes the page and the terminal clear, so the app behind Recorder can be seen changing.
+    private struct GlassButton: View {
+        @Binding var isOn: Bool
+
+        var body: some View {
+            Button { isOn.toggle() } label: {
+                Label("Glass", systemImage: "square.on.square.dashed").font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isOn ? SwiftUI.Color(hex: Satai.band.dark) : .white)
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(isOn ? .white : SwiftUI.Color(hex: Satai.band.dark), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SwiftUI.Color(hex: 0x93A9EE)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).fixedSize()
+            .help("See the app behind Recorder")
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityValue(isOn ? "On" : "Off")
+        }
     }
 
     /// The engraving of the Satai page, in the space the text leaves.

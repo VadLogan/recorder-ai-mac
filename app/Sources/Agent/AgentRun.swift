@@ -114,6 +114,8 @@ final class AgentRun {
 final class AgentRuns {
     private(set) var runs: [String: AgentRun] = [:]
     private(set) var questions: [String: RunQuestion] = [:]
+    /// The Glass switch: one for all runs, off at each launch.
+    var isGlass = false
     let projects: ProjectStore
 
     @ObservationIgnored private let file: URL
@@ -149,6 +151,8 @@ final class AgentRuns {
     }
 
     func run(of item: String) -> AgentRun? { runs[item] }
+    /// The page of `item` shows a terminal in Glass; everything else in the window stays solid.
+    func isGlass(_ item: String) -> Bool { isGlass && runs[item].map { $0.isOpen && $0.problem == nil && $0.terminal != nil } == true }
     func isLive(_ item: String) -> Bool { runs[item]?.state.isLive == true }
     var live: [AgentRun] { runs.values.filter(\.state.isLive).sorted { $0.record.startedAt < $1.record.startedAt } }
     var states: [String: RunState] { runs.mapValues(\.state) }

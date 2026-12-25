@@ -421,13 +421,16 @@ final class AgentRunTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = view
         defer { window.close() }
-        for (name, isDark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true), (.aqua, false)] {
+        for (name, isDark, isGlass) in [(NSAppearance.Name.aqua, false, false), (.darkAqua, true, false), (.darkAqua, true, true), (.aqua, false, true), (.aqua, false, false)] {
             window.appearance = NSAppearance(named: name)
+            view.isGlass = isGlass
             try await settle(0.3)
             func hex(_ pair: Satai.Pair) -> UInt32 { isDark ? pair.dark : pair.light }
             XCTAssertEqual(view.nativeForegroundColor, NSColor(hex: hex(Satai.text)))
-            XCTAssertEqual(view.nativeBackgroundColor, NSColor(hex: hex(Satai.ground)))
-            XCTAssertEqual(view.layer?.backgroundColor, NSColor(hex: hex(Satai.ground)).cgColor)
+            let ground = NSColor(hex: hex(Satai.ground)).withAlphaComponent(isGlass ? 0 : 1)
+            XCTAssertEqual(view.nativeBackgroundColor, ground)
+            XCTAssertEqual(view.layer?.backgroundColor, ground.cgColor)
+            XCTAssertEqual(view.strips.isHidden, !isGlass)
             // The terminal answers a program that asks for a colour: one of the 16, and Claude Code's for added lines.
             for (slot, pair) in [(1, Satai.ansi[1]), (Satai.first + 4, Satai.theme[4].color)] {
                 view.feed(text: "\u{1b}]4;\(slot);?\u{1b}\\")
@@ -438,6 +441,34 @@ final class AgentRunTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(view.minimumContrastRatio, 4.5)
+    }
+
+    func testGlassIsOnlyForATerminalThatShows() async throws {
+        let run = try await started(), item = run.item
+        XCTAssertFalse(runs.isGlass(item), "off at first")
+        runs.isGlass = true
+        XCTAssertTrue(run.isOpen && runs.isGlass(item))
+        XCTAssertFalse(runs.isGlass("other"))
+        run.isOpen = false
+        XCTAssertFalse(runs.isGlass(item), "the recording shows")
+
+        let window = MainWindow(nav: MainNav(defaults: UserDefaults(suiteName: UUID().uuidString)!), agent: fake.store.agent, runs: runs, content: Color.clear)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.isGlass = true
+        XCTAssertFalse(window.isOpaque)
+        window.isGlass = false
+        XCTAssertTrue(window.isOpaque)
+        XCTAssertEqual(window.backgroundColor, MainWindow.ground)
+    }
+
+    func testStripsStandUnderText() {
+        func strips(_ row: String) -> [Range<Int>] { TerminalStrips.stretches(row.map { $0 == "_" ? "\0" : String($0) }) }
+        XCTAssertEqual(strips("● Update___"), [0..<8])
+        XCTAssertEqual(strips("   4 " + String(repeating: " ", count: 16) + "<Button>"), [0..<29], "an indent is no gap")
+        XCTAssertEqual(strips("? for" + String(repeating: "_", count: 30) + "/effort"), [0..<5, 35..<42])
+        XCTAssertEqual(strips(String(repeating: "_", count: 30) + "[-]"), [30..<33])
+        for empty in ["", "   ___\u{A0}", "──────", "╌╌╌╌  "] { XCTAssertEqual(strips(empty), [], empty) }
     }
 
     /// Text of the look on what it stands on.
@@ -453,6 +484,13 @@ final class AgentRunTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(contrast(color[keyPath: mode], ground), 4.5, "\(i)")
             }
             XCTAssertGreaterThanOrEqual(contrast(Satai.text[keyPath: mode], ground), 7)
+            // Glass: on a strip, over an app that is all black or all white.
+            for behind in [0.0, 255] {
+                let strip = [16, 8, 0].reduce(UInt32(0)) { $0 | UInt32((Double(ground >> $1 & 0xFF) * Satai.strip + behind * (1 - Satai.strip)).rounded()) << $1 }
+                for (i, color) in Satai.ansi.enumerated() where i != 0 || mode == \Satai.Pair.light {
+                    XCTAssertGreaterThanOrEqual(contrast(color[keyPath: mode], strip), 4.5, "\(i) over \(behind)")
+                }
+            }
             for i in 3..<Satai.theme.count { XCTAssertGreaterThanOrEqual(contrast(Satai.text[keyPath: mode], Satai.theme[i].color[keyPath: mode]), 4.5, "\(i)") }
             XCTAssertGreaterThanOrEqual(contrast(0xFFFFFF, Satai.band[keyPath: mode]), 4.5)
         }
