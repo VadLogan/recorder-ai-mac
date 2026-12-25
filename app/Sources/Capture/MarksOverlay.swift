@@ -145,7 +145,7 @@ final class MarksOverlay {
         let marksView = NSHostingView(rootView: MarksLayer(marks: session.marks, size: session.target.rect.size, area: session.area))
         let live = LiveStrokeView(marks: session.marks, area: session.area)
         self.live = live
-        follower = ContentFollower(marks: session.marks)
+        follower = ContentFollower(marks: session.marks, area: session.area, tracker: session.pictures)
         handler.redraw = { [weak live] in live?.needsDisplay = true }
         let content = NSView(frame: NSRect(origin: .zero, size: session.target.rect.size))
         for view in [marksView, live] {
