@@ -58,6 +58,7 @@ final class RecordingSession {
     @ObservationIgnored private let globalRect: CGRect
     /// Window mode: the stream's configuration, whose crop moves with the window (`followWindow`).
     @ObservationIgnored private let config: SCStreamConfiguration
+    @ObservationIgnored let pictures = PictureTracker()
 
     var level: LengthLevel { LengthLevel(seconds: elapsed) }
     /// A meeting has no length warning (037) and no voice check: listening in silence is normal.
@@ -99,6 +100,8 @@ final class RecordingSession {
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.captureMicrophone = true
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.queueDepth = 6  // `pictures` keeps up to two frames; the default is 3
         // A meeting's Others comes from `othersTap`, not this stream (B-044).
         if meeting?.audioOnly == true { Self.idle(config) }
 
@@ -118,6 +121,9 @@ final class RecordingSession {
                 recording.outputFileType = .mp4
                 recording.videoCodecType = .h264
                 try stream.addRecordingOutput(SCRecordingOutput(configuration: recording, delegate: sink))
+                // The marks follow the picture of a map (B-068).
+                sink.picture = { [pictures] in pictures.frame($0) }
+                try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: pictures.queue)
             }
             try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
             try await stream.startCapture()
@@ -327,6 +333,8 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
     let writer: MeetingWriter?
     /// Set on the main actor before capture and cleared at Stop; read on ScreenCaptureKit's queue.
     var stopped: ((Error) -> Void)?
+    /// Each new frame of a recording, on the queue its screen output was added with. Set before capture.
+    var picture: ((CVPixelBuffer) -> Void)?
     private let lock = NSLock()
     private let start: Date
     private var _level: Float = 0
@@ -355,6 +363,7 @@ private final class StreamSink: NSObject, SCStreamOutput, SCStreamDelegate, SCRe
             @unknown default: break
             }
         }
+        if type == .screen, let picture, let frame = CMSampleBufferGetImageBuffer(buffer) { picture(frame) }
         guard type == .microphone, let (rms, peak) = Self.measure(buffer) else { return }
         let time = Date().timeIntervalSince(start)
         lock.withLock {

@@ -79,11 +79,25 @@ final class RecordingMarks {
 
         /// `shift`: how far the content scrolled in its window since the mark was made. `viewport`: the scrolling view it is in,
         /// in window points. `lags`: the app reports the place late while scrolling (Chromium).
+        /// On a map or a canvas (B-068) also `pane`, its frame when the mark was made, `picture`, how far the picture in it moved
+        /// since, and `lost`: it no longer looks the same (zoomed), so the place on it isn't known.
         struct Content: Equatable, Sendable {
             var shift: CGVector
             var inSight: Bool
             let viewport: CGRect
             let lags: Bool
+            var pane: CGRect?
+            var picture = CGVector.zero
+            var lost = false
+
+            var isShown: Bool { inSight && !lost }
+            /// How far the place moved in its window.
+            var moved: CGVector { CGVector(dx: shift.dx + picture.dx, dy: shift.dy + picture.dy) }
+            /// What a moved mark shows in, window points. Nil: it didn't move, nothing to cut.
+            var clip: CGRect? {
+                guard picture != .zero, let pane else { return shift == .zero ? nil : viewport }
+                return viewport.intersection(pane.offsetBy(dx: shift.dx, dy: shift.dy))
+            }
         }
 
         /// Where to look for what the mark is on: a dot's point; a drawing's middle (often around something), then its path.
@@ -157,17 +171,22 @@ final class RecordingMarks {
         marks[i].content = content
     }
 
-    /// What a new mark sits on, found a moment after it was made: by now the earlier marks' places are right too.
-    func attach(_ id: UUID, _ content: Mark.Content) {
+    /// What a new mark sits on, found a moment after it was made: by now the earlier marks' places are right too. Except on a
+    /// map (B-068), which the same press may be dragging already: `then` is their content when the mark was made.
+    func attach(_ id: UUID, _ content: Mark.Content, then: [UUID: Mark.Content] = [:]) {
         place(id, content)
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
-        marks[i].earlier = scrolled(marks[..<i])
+        marks[i].earlier = scrolled(marks[..<i].map { m in
+            var m = m
+            if let was = then[m.id] { m.content?.picture = was.picture; m.content?.lost = was.lost }
+            return m
+        })
     }
 
-    /// How far the content of each mark in sight has scrolled since it was made.
+    /// How far the content of each mark in sight has moved since it was made.
     private func scrolled(_ marks: some Sequence<Mark>) -> [UUID: CGVector] {
         Dictionary(uniqueKeysWithValues: marks.compactMap { m in
-            m.content?.inSight == false ? nil : (m.id, m.content?.shift ?? .zero)
+            m.content?.isShown == false ? nil : (m.id, m.content?.moved ?? .zero)
         })
     }
 
@@ -184,12 +203,12 @@ final class RecordingMarks {
     /// same points; a scrolled mark's own `clip` is the view it scrolls in, so it never shows over a toolbar.
     func visible(in area: CGRect) -> (marks: [(n: Int, mark: Mark, clip: CGRect?)], clip: CGRect?) {
         let shown = marks.enumerated().compactMap { i, m -> (n: Int, mark: Mark, clip: CGRect?)? in
-            guard m.window?.id == front?.id, m.content?.inSight != false, !(scrolling && m.content?.lags == true) else { return nil }
+            guard m.window?.id == front?.id, m.content?.isShown != false, !(scrolling && m.content?.lags == true) else { return nil }
             guard let w = m.window, let f = front else { return (i + 1, m, nil) }
             let origin = CGVector(dx: f.frame.minX - area.minX, dy: f.frame.minY - area.minY)
-            let shift = m.content?.shift ?? .zero
+            let shift = m.content?.moved ?? .zero
             return (i + 1, m.shifted(by: CGVector(dx: w.offset.dx + origin.dx + shift.dx, dy: w.offset.dy + origin.dy + shift.dy)),
-                    shift == .zero ? nil : m.content?.viewport.offsetBy(dx: origin.dx, dy: origin.dy))
+                    m.content?.clip?.offsetBy(dx: origin.dx, dy: origin.dy))
         }
         return (shown, front.map { $0.frame.offsetBy(dx: -area.minX, dy: -area.minY) })
     }
@@ -200,8 +219,8 @@ final class RecordingMarks {
         func local(_ q: CGPoint, _ o: Mark.Owner?) -> CGPoint { CGPoint(x: q.x + (o?.offset.dx ?? 0), y: q.y + (o?.offset.dy ?? 0)) }
         let p = local(p, window)
         return marks.last { m in
-            guard m.window?.id == window?.id, m.content?.inSight != false else { return false }
-            let m = m.shifted(by: m.content?.shift ?? .zero)
+            guard m.window?.id == window?.id, m.content?.isShown != false, m.content?.clip?.contains(p) != false else { return false }
+            let m = m.shifted(by: m.content?.moved ?? .zero)
             if let c = m.point.map({ local($0, m.window) }) { return hypot(p.x - c.x, p.y - c.y) <= Self.reach }
             let s = m.stroke.map { local($0, m.window) }
             return zip(s, s.dropFirst()).contains { Self.distance(p, $0, $1) <= Self.reach }
