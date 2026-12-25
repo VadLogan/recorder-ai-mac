@@ -121,8 +121,8 @@ final class AgentRunTests: XCTestCase {
         let call = fake.calls[0]
         XCTAssertEqual(call[0], real(fake.path()))
         XCTAssertEqual(call[1], "/usr/bin:/bin:/opt/test path", "the login shell's PATH")
-        XCTAssertEqual(Array(call[2...]), ["--session-id", run.record.session, "--permission-mode", "manual", "--settings", StatusLine.settings,
-                                           "/recorder:last A 2 3"])
+        XCTAssertEqual(Array(call[2...]), ["--session-id", run.record.session, "--permission-mode", "manual"]
+            + ClaudeLook.arguments(session: run.record.session) + ["/recorder:last A 2 3"])
         XCTAssertEqual(run.state, .working)
         XCTAssertTrue(run.isOpen)
         XCTAssertEqual(fake.file("typed"), "", "Recorder types nothing by itself")
@@ -176,7 +176,7 @@ final class AgentRunTests: XCTestCase {
         try fake.say([])
         runs.resume("A")
         try await waitUntil("continued") { self.fake.calls.count == 2 }
-        XCTAssertEqual(Array(fake.calls[1][2...]), ["--resume", session, "--permission-mode", "manual", "--settings", StatusLine.settings, "Continue."])
+        XCTAssertEqual(Array(fake.calls[1][2...]), ["--resume", session, "--permission-mode", "manual"] + ClaudeLook.arguments(session: session) + ["Continue."])
         XCTAssertEqual(run.state, .working)
         XCTAssertTrue(runs.run(of: "A") === run, "the text stays")
     }
@@ -415,37 +415,77 @@ final class AgentRunTests: XCTestCase {
         XCTAssertNil(current([], done: [], .done))
     }
 
-    /// The glass behind the terminal shows through, in light and dark.
-    func testTheTerminalIsClear() async throws {
-        let view = RunTerminalView(defaults: UserDefaults(suiteName: base.appendingPathComponent("preferences").path)!)
+    func testTheTerminalFollowsTheAppearance() async throws {
+        let run = try await started(), view = try XCTUnwrap(run.terminal?.view)
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
         defer { window.close() }
-        for name in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+        for (name, isDark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true), (.aqua, false)] {
             window.appearance = NSAppearance(named: name)
             try await settle(0.3)
-            XCTAssertEqual(view.nativeBackgroundColor.alphaComponent, 0)
-            XCTAssertEqual(view.layer?.backgroundColor?.alpha, 0)
-            XCTAssertEqual(view.nativeForegroundColor, NSColor(hex: Glass.text))
+            func hex(_ pair: Satai.Pair) -> UInt32 { isDark ? pair.dark : pair.light }
+            XCTAssertEqual(view.nativeForegroundColor, NSColor(hex: hex(Satai.text)))
+            XCTAssertEqual(view.nativeBackgroundColor, NSColor(hex: hex(Satai.ground)))
+            XCTAssertEqual(view.layer?.backgroundColor, NSColor(hex: hex(Satai.ground)).cgColor)
+            // The terminal answers a program that asks for a colour: one of the 16, and Claude Code's for added lines.
+            for (slot, pair) in [(1, Satai.ansi[1]), (Satai.first + 4, Satai.theme[4].color)] {
+                view.feed(text: "\u{1b}]4;\(slot);?\u{1b}\\")
+                try await settle(0.2) // it answers a moment later, and `cat` reads whole lines
+                view.send(txt: "\n")
+                let rgb = [16, 8, 0].map { String(format: "%02x", hex(pair) >> $0 & 0xFF) }.map { $0 + $0 }.joined(separator: "/")
+                try await waitUntil("\(slot) is \(rgb)") { self.fake.file("typed").components(separatedBy: "4;\(slot);").last?.hasPrefix("rgb:" + rgb) == true }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(view.minimumContrastRatio, 4.5)
+    }
+
+    /// Text of the look on what it stands on.
+    func testTheLookCanBeRead() {
+        func light(_ hex: UInt32) -> Double {
+            let c = [16, 8, 0].map { Double(hex >> $0 & 0xFF) / 255 }.map { $0 <= 0.03928 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        }
+        func contrast(_ a: UInt32, _ b: UInt32) -> Double { let l = [light(a), light(b)].sorted(); return (l[1] + 0.05) / (l[0] + 0.05) }
+        for mode in [\Satai.Pair.dark, \Satai.Pair.light] {
+            let ground = Satai.ground[keyPath: mode]
+            for (i, color) in Satai.ansi.enumerated() where i != 0 || mode == \Satai.Pair.light {
+                XCTAssertGreaterThanOrEqual(contrast(color[keyPath: mode], ground), 4.5, "\(i)")
+            }
+            XCTAssertGreaterThanOrEqual(contrast(Satai.text[keyPath: mode], ground), 7)
+            for i in 3..<Satai.theme.count { XCTAssertGreaterThanOrEqual(contrast(Satai.text[keyPath: mode], Satai.theme[i].color[keyPath: mode]), 4.5, "\(i)") }
+            XCTAssertGreaterThanOrEqual(contrast(0xFFFFFF, Satai.band[keyPath: mode]), 4.5)
         }
     }
 
     /// Runs as Claude Code runs it, on what its documentation says it gets.
-    func testTheStatusLine() async throws {
-        func line(_ json: String) async throws -> String {
-            let file = base.appendingPathComponent("status.json")
-            try json.write(to: file, atomically: true, encoding: .utf8)
-            let done = await Command.run("/bin/sh", ["-c", "(" + StatusLine.command + ") < \(AgentLauncher.quote(file.path))"], in: base.path)
-            let out = String(decoding: try XCTUnwrap(done).out, as: UTF8.self)
-            return out.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "\u{E0B6}", with: "(").replacingOccurrences(of: "\u{E0B4}", with: ")")
+    func testTheHeadersFacts() async throws {
+        let out = base.appendingPathComponent("it's facts.json"), input = base.appendingPathComponent("status.json")
+        func facts(_ json: String) async throws -> RunFacts? {
+            try json.write(to: input, atomically: true, encoding: .utf8)
+            let done = await Command.run("/bin/sh", ["-c", "(" + ClaudeLook.statusLine(to: out) + ") < \(AgentLauncher.quote(input.path))"], in: base.path)
+            XCTAssertEqual(done?.out, Data(), "nothing under the prompt")
+            return RunFacts.read(out)
         }
+        let none = try await facts("{}")
+        XCTAssertEqual(none, RunFacts(model: nil, context: nil, branch: ""), "not a git folder")
         _ = await Command.run("/usr/bin/git", ["-C", base.path, "init", "-q", "-b", "login-fixes"])
-        let full = try await line(#"{"model":{"display_name":"Opus 5.6"},"workspace":{"project_dir":"/w/it's a \u001b[2Jshop"},"context_window":{"used_percentage":23.4}}"#)
-        XCTAssertEqual(full, "(Opus 5.6) (it's a [2Jshop) (login-fixes) (Context 23%) ")
-        let empty = try await line(#"{"context_window":{"used_percentage":null}}"#)
-        XCTAssertEqual(empty, "(login-fixes) (Context 0%) ")
+        let full = try await facts(#"{"model":{"display_name":"Opus 5.6"},"context_window":{"used_percentage":23.4}}"#)
+        XCTAssertEqual(full, RunFacts(model: "Opus 5.6", context: 23.4, branch: "login-fixes"))
+        try "{\"model\":".write(to: out, atomically: true, encoding: .utf8)
+        XCTAssertNil(RunFacts.read(out), "half written")
+    }
+
+    func testTheHeaderKeepsTheFactsOfTheRun() async throws {
+        let run = try await started(), file = RunFacts.file(of: run.record.session)
+        XCTAssertNil(run.terminal?.facts)
+        try #"{"model":"Opus 5.6","context":14,"branch":"main"}"#.write(to: file, atomically: true, encoding: .utf8)
+        try await waitUntil("read") { run.terminal?.facts?.model == "Opus 5.6" }
+        await runs.stopAll()
+        XCTAssertEqual(run.terminal?.facts, RunFacts(model: "Opus 5.6", context: 14, branch: "main"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let theme = try JSONSerialization.jsonObject(with: Data(contentsOf: ClaudeLook.folder.appendingPathComponent("themes/satai.json"))) as? [String: Any]
+        XCTAssertEqual((theme?["overrides"] as? [String: String])?["diffAdded"], "ansi256(\(Satai.first + 4))")
     }
 
     func testTerminalShortcutsOnlyWithTheFocusInIt() async throws {
@@ -469,14 +509,14 @@ final class AgentRunTests: XCTestCase {
         }
         XCTAssertNil(RunTerminalView.around(window.firstResponder))
         _ = press("+")
-        XCTAssertEqual(view.font.pointSize, 12.5)
+        XCTAssertEqual(view.font.pointSize, 14)
 
         window.makeFirstResponder(view)
         XCTAssertTrue(press("+", [.command, .shift]))
         XCTAssertTrue(press("="))
-        XCTAssertEqual(view.font.pointSize, 14.5)
+        XCTAssertEqual(view.font.pointSize, 16)
         XCTAssertTrue(press("-"))
-        XCTAssertEqual(RunTerminalView(defaults: defaults).font.pointSize, 13.5, "remembered")
+        XCTAssertEqual(RunTerminalView(defaults: defaults).font.pointSize, 15, "remembered")
 
         view.feed(text: "copy me")
         view.selectAll(nil)

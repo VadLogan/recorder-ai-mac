@@ -37,6 +37,9 @@ final class AgentTerminal {
     @ObservationIgnored private var wasBusy = false
     /// How long the session's file was at the start: the mode is read from what comes after. Nil once that is settled.
     @ObservationIgnored var logStart: Int?
+    /// What the header shows; the last of it stays when the run ends.
+    private(set) var facts: RunFacts?
+    @ObservationIgnored private var factsFile: URL?
 
     init(defaults: UserDefaults = .standard) {
         view = RunTerminalView(defaults: defaults)
@@ -44,8 +47,8 @@ final class AgentTerminal {
     }
 
     static func arguments(resuming: Bool, session: String, mode: RunMode, message: String?) -> [String] {
-        [resuming ? "--resume" : "--session-id", session, "--permission-mode", mode.rawValue, "--settings", StatusLine.settings]
-            + (message.map { [$0] } ?? [])
+        [resuming ? "--resume" : "--session-id", session, "--permission-mode", mode.rawValue]
+            + ClaudeLook.arguments(session: session) + (message.map { [$0] } ?? [])
     }
 
     func start(_ claude: ClaudeCode, resuming: Bool, session: String, mode: RunMode, message: String?, in project: String) {
@@ -56,6 +59,8 @@ final class AgentTerminal {
         wasListed = false
         wasBusy = false
         startedAt = .now
+        factsFile = RunFacts.file(of: session)
+        ClaudeLook.write()
         view.startProcess(executable: claude.path, args: Self.arguments(resuming: resuming, session: session, mode: mode, message: message),
                           environment: claude.environment(terminal: true).map { "\($0.key)=\($0.value)" }, currentDirectory: project)
     }
@@ -82,9 +87,15 @@ final class AgentTerminal {
         guard isRunning else { return }
         isRunning = false
         canInsert = false
+        readFacts()
+        if let factsFile { try? FileManager.default.removeItem(at: factsFile) }
         // What a killed program leaves behind: the other screen, a hidden cursor, mouse and paste modes.
         view.feed(text: "\u{1b}[?1049l\u{1b}[?25h\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?2004l\u{1b}[0m\r\n")
         if !isStopping { onExit() }
+    }
+
+    func readFacts() {
+        if let read = factsFile.flatMap(RunFacts.read), read != facts { facts = read }
     }
 
     /// Types at the cursor as a paste, so no part of it can be taken for a key, and never presses Return.
@@ -122,7 +133,7 @@ final class AgentTerminal {
     }
 }
 
-/// The terminal itself: `Glass`'s colours, Terminal's shortcuts and a text size that is remembered.
+/// The terminal itself: `Satai`'s colours, Terminal's shortcuts and a text size that is remembered.
 final class RunTerminalView: LocalProcessTerminalView {
     static let sizeKey = "agentRun.terminalTextSize"
     var onEnd: () -> Void = {}
@@ -133,12 +144,13 @@ final class RunTerminalView: LocalProcessTerminalView {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        let size = defaults.object(forKey: Self.sizeKey) as? Double ?? 12.5
-        super.init(frame: NSRect(x: 0, y: 0, width: 700, height: 560), font: .monospacedSystemFont(ofSize: size, weight: .regular), options: .default)
+        let size = defaults.object(forKey: Self.sizeKey) as? Double ?? 14
+        super.init(frame: NSRect(x: 0, y: 0, width: 700, height: 560), font: Satai.font(size), options: .default)
         terminalDelegate = guardian
-        appearance = NSAppearance(named: .darkAqua)
-        lineSpacing = 1.3
-        applyColors()
+        // Colours a program fixes for a dark terminal can be read in light mode too, as Claude Code's first question has.
+        minimumContrastRatio = 4.5
+        spaceLines()
+        applyColors(notify: false)
         setAccessibilityLabel("Terminal")
     }
 
@@ -161,16 +173,27 @@ final class RunTerminalView: LocalProcessTerminalView {
 
     // MARK: Colours
 
-    private func applyColors() {
-        nativeForegroundColor = NSColor(hex: Glass.text)
-        // The panel behind it shows through.
-        nativeBackgroundColor = NSColor(hex: Glass.tint).withAlphaComponent(0)
-        caretColor = NSColor(hex: Glass.text)
-        selectedTextBackgroundColor = NSColor(hex: 0x3B6478)
-        installColors(Glass.ansi.map {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors(notify: true)
+    }
+
+    private func applyColors(notify: Bool) {
+        let isDark = effectiveAppearance.isDark
+        func hex(_ pair: Satai.Pair) -> UInt32 { isDark ? pair.dark : pair.light }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            nativeForegroundColor = NSColor(hex: hex(Satai.text))
+            nativeBackgroundColor = NSColor(hex: hex(Satai.ground))
+            caretColor = NSColor(hex: hex(Satai.caret))
+            selectedTextBackgroundColor = NSColor(hex: hex(Satai.selection))
+        }
+        installColors(Satai.ansi.map(hex).map {
             SwiftTerm.Color(red: UInt16($0 >> 16 & 0xFF) * 257, green: UInt16($0 >> 8 & 0xFF) * 257, blue: UInt16($0 & 0xFF) * 257)
         })
-        updateColorScheme(.dark, notify: false)
+        // Those of Claude Code's theme. The view only installs 16, so these are set as a program would (OSC 4).
+        // ponytail: a sequence the program is in the middle of right then is cut; it draws again on the next change.
+        feed(text: Satai.theme.enumerated().map { "\u{1b}]4;\(Satai.first + $0.offset);#\(String(format: "%06x", hex($0.element.color)))\u{1b}\\" }.joined())
+        updateColorScheme(isDark ? .dark : .light, notify: notify)
     }
 
     // MARK: Shortcuts
@@ -199,7 +222,13 @@ final class RunTerminalView: LocalProcessTerminalView {
     private func zoom(_ by: CGFloat) {
         let size = min(max(font.pointSize + by, 8), 32)
         defaults.set(Double(size), forKey: Self.sizeKey)
-        font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        font = Satai.font(size)
+        spaceLines()
+    }
+
+    /// 1.6 of the text size, whatever the font's own height.
+    private func spaceLines() {
+        lineSpacing = 1.6 * font.pointSize / (font.ascender - font.descender + font.leading)
     }
 
     /// The terminal `responder` is in, if any.

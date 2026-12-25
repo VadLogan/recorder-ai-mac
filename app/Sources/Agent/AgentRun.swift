@@ -391,7 +391,10 @@ final class AgentRuns {
                     }
                     for run in open where run.terminal?.wasListed == true { change(run) { $0.began = true } }
                 }
-                for run in open { await followMode(run) }
+                for run in open {
+                    run.terminal?.readFacts()
+                    await followMode(run)
+                }
                 // One that is done only has to be asked often after the user typed something.
                 let isQuiet = !open.contains { $0.state.isLive || $0.terminal?.wasUsedLately == true }
                 try? await Task.sleep(for: .seconds(isQuiet ? pollEvery * 4 : pollEvery))

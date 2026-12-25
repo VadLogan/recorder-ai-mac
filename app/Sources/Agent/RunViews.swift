@@ -291,18 +291,15 @@ struct RunMarksCard: View {
 
     private func row(_ mark: RecordingMark, isCurrent: Bool) -> some View {
         let done = model.isDone(mark.n)
-        return HStack(alignment: .top, spacing: 9) {
+        return HStack(spacing: 11) {
+            // The ring the mark has on the recording, green once it is done.
             Group {
-                if done {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Palette.card)
-                        .frame(width: 16, height: 16).background(Palette.green, in: RoundedRectangle(cornerRadius: 4))
-                } else if isCurrent {
-                    RunSpinner().frame(width: 16, height: 16)
-                } else {
-                    RoundedRectangle(cornerRadius: 4).fill(Palette.field).strokeBorder(Palette.controlBorder, lineWidth: 1.5).frame(width: 16, height: 16)
-                }
+                if done { Image(systemName: "checkmark").foregroundStyle(Palette.green) } else { Text("\(mark.n)") }
             }
-            .padding(.top, 1)
+            .font(.system(size: 12, weight: .bold)).minimumScaleFactor(0.7).lineLimit(1)
+            .frame(width: 18, height: 18).padding(3)
+            .overlay(Circle().strokeBorder(done ? Palette.green : Palette.redText, lineWidth: 2))
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Mark \(mark.n)" + (mark.fix.isEmpty ? "" : " · \(MarksCard.short(mark.fix))")).font(.system(size: 13))
                 Text(isCurrent ? "Claude is on it" : model.progress.status(of: mark.n)).font(.system(size: 12))
@@ -311,23 +308,6 @@ struct RunMarksCard: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// The design's ring; it stands still with Reduce Motion.
-struct RunSpinner: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
-            ZStack {
-                Circle().stroke(Palette.track, lineWidth: 2)
-                Circle().trim(from: 0, to: 0.25).stroke(Palette.blueText, lineWidth: 2).rotationEffect(.degrees(turn * 360 - 135))
-            }
-            .frame(width: 10, height: 10)
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -467,7 +447,7 @@ struct DiffBox: View {
 
 // MARK: Terminal
 
-/// The terminal in its glass panel, and below it Insert, or Continue once it ended.
+/// The terminal under its header, and below it Insert, or Continue once it ended.
 struct TerminalPane: View {
     let run: AgentRun
     let runs: AgentRuns
@@ -477,37 +457,25 @@ struct TerminalPane: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            GlassPanel {
-                VStack(spacing: 0) {
-                    header
-                    Group {
-                        if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
-                            // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
-                            Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Glass.color(Glass.dim))
-                        } else { Color.clear }
-                    }
-                    .padding(.horizontal, 20).padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                TerminalHeader(project: runs.projectName(run.record.project), state: run.state, facts: run.terminal?.facts)
+                    .help((run.record.project as NSString).abbreviatingWithTildeInPath)
+                Group {
+                    if let terminal = run.terminal { TerminalHost(view: terminal.view) } else if !run.state.isLive {
+                        // After a relaunch: what was said is in Claude Code's session, which its own screen shows again.
+                        Text("Continue shows the session again.").font(.system(size: 13)).foregroundStyle(Palette.secondary)
+                    } else { Color.clear }
                 }
+                .padding(.leading, 28).padding(.trailing, 16).padding(.vertical, 18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(Satai.color(Satai.ground))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Satai.color(Satai.edge)))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Terminal")
             if run.state.isLive || run.terminal?.isRunning == true { insertBar } else { endedBar }
         }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Circle().fill(Glass.color(Glass.peach)).frame(width: 8, height: 8)
-            Text("Claude Code").foregroundStyle(Glass.color(Glass.text))
-            Text((run.record.project as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Glass.color(Glass.dim))
-        .padding(.horizontal, 16).frame(height: 38)
-        .background(.white.opacity(0.07))
-        .overlay(alignment: .bottom) { Color.white.opacity(0.13).frame(height: 1) }
-        .accessibilityElement(children: .combine)
     }
 
     private func bar(@ViewBuilder _ content: () -> some View) -> some View {
