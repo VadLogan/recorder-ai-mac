@@ -20,4 +20,14 @@ final class BuildInfoTests: XCTestCase {
         XCTAssertEqual(BuildInfo(branch: "", commit: "", dirty: false).detail, "unknown build")
         XCTAssertEqual(BuildInfo(branch: "main", commit: hash, dirty: false).copyText, "main@\(hash)")
     }
+
+    /// The test host is a Debug Recorder.app, so the build phase must have written its keys (B-069).
+    /// The keys went missing on every build after the first, so only a repeated run can catch that.
+    func testBuildPhaseWroteTheKeys() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        let current = try XCTUnwrap(BuildInfo.current, "no RecorderGit* keys in the built Info.plist")
+        XCTAssertEqual(current.branch, try XCTUnwrap(info["RecorderGitBranch"] as? String))
+        XCTAssertEqual(current.commit, try XCTUnwrap(info["RecorderGitCommit"] as? String))
+        XCTAssertEqual(current.dirty, try XCTUnwrap(info["RecorderGitDirty"] as? Bool))
+    }
 }
