@@ -110,7 +110,7 @@ struct MenuContent: View {
 
     /// Spec 012: which branch this Debug build came from. Clicking copies `<branch>@<full hash>`.
     @ViewBuilder private var buildInfo: some View {
-        if let info = BuildInfo.current {
+        if let info = GitBuildInfo.current {
             let copy = {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(info.copyText, forType: .string)

@@ -66,7 +66,7 @@ targets:
           [ -n "$(git --no-optional-locks status --porcelain 2>/dev/null)" ] && dirty=true
           plutil -replace RecorderGitBranch -string "$branch" "$plist" || true
           plutil -replace RecorderGitCommit -string "$commit" "$plist" || true
-          plutil -replace RecorderGitDirty -bool "$dirty" "$plist" || true
+          plutil -replace RecorderGitDirty -string "$dirty" "$plist" || true
           exit 0
     scheme:
       testTargets: [RecorderTests]

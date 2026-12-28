@@ -2,16 +2,16 @@ import Foundation
 
 /// Spec 012: which branch a Debug build came from, written into Info.plist at build time.
 /// Release builds carry no keys, so `current` is nil and the menu shows nothing.
-struct BuildInfo {
+struct GitBuildInfo {
     let branch: String
     let commit: String
     let dirty: Bool
 
-    static let current: BuildInfo? = {
+    static let current: GitBuildInfo? = {
         let info = Bundle.main.infoDictionary ?? [:]
         guard let branch = info["RecorderGitBranch"] as? String else { return nil }
-        return BuildInfo(branch: branch, commit: info["RecorderGitCommit"] as? String ?? "",
-                         dirty: info["RecorderGitDirty"] as? Bool ?? false)
+        return GitBuildInfo(branch: branch, commit: info["RecorderGitCommit"] as? String ?? "",
+                            dirty: info["RecorderGitDirty"] as? String == "true")
     }()
 
     /// Line 1: "Feature 012 · slug" or "Bug B-014 · slug", nil for any other branch.
