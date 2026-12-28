@@ -72,6 +72,7 @@ struct MenuContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        buildInfo
         if let session = capture.session {
             // 037: a meeting's rows say Meeting.
             let noun = session.meeting == nil ? "Recording" : "Meeting"
@@ -125,6 +126,19 @@ struct MenuContent: View {
         case .page(.settings): Button("Settings…") { capture.showMain(.settings) }.keyboardShortcut(",")
         case .quit: Button("Quit Recorder") { capture.quit() }.keyboardShortcut("q")
         case .divider: Divider()
+        }
+    }
+
+    /// Spec 012: which branch this Debug build came from. Clicking copies `<branch>@<full hash>`.
+    @ViewBuilder private var buildInfo: some View {
+        if let info = GitBuildInfo.current {
+            let copy = {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(info.copyText, forType: .string)
+            }
+            if let label = info.label { Button(label, action: copy) }
+            Button(info.detail, action: copy)
+            Divider()
         }
     }
 
