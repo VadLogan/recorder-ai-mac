@@ -21,13 +21,35 @@ final class BuildInfoTests: XCTestCase {
         XCTAssertEqual(GitBuildInfo(branch: "main", commit: hash, dirty: false).copyText, "main@\(hash)")
     }
 
-    /// The test host is a Debug Recorder.app, so the build phase must have written its keys (B-069).
+    /// The test host is a Debug Recorder.app, so the build phase must have written what git knows (B-069)
+    /// and left out what it doesn't: no branch on a detached HEAD, nothing without git (B-072).
     /// The keys went missing on every build after the first, so only a repeated run can catch that.
-    func testBuildPhaseWroteTheKeys() throws {
+    func testBuildPhaseWroteWhatGitKnows() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
-        let current = try XCTUnwrap(GitBuildInfo.current, "no RecorderGit* keys in the built Info.plist")
-        XCTAssertEqual(current.branch, try XCTUnwrap(info["RecorderGitBranch"] as? String))
-        XCTAssertEqual(current.commit, try XCTUnwrap(info["RecorderGitCommit"] as? String))
-        XCTAssertEqual(current.dirty, try XCTUnwrap(info["RecorderGitDirty"] as? String) == "true")
+        let branch = try git("symbolic-ref", "--short", "-q", "HEAD")
+        let commit = try git("rev-parse", "-q", "--verify", "HEAD")
+        XCTAssertEqual(info["RecorderGitBranch"] as? String, branch)
+        XCTAssertEqual(info["RecorderGitCommit"] as? String, commit)
+        let dirty = info["RecorderGitDirty"] as? String
+        XCTAssertTrue(commit == nil ? dirty == nil : ["true", "false"].contains(dirty), "dirty: \(dirty ?? "absent")")
+
+        let current = try XCTUnwrap(GitBuildInfo.current, "a Debug build always has the menu section")
+        XCTAssertEqual(current.branch, branch ?? "")
+        XCTAssertEqual(current.commit, commit ?? "")
+        XCTAssertEqual(current.dirty, dirty == "true")
+    }
+
+    /// What git says about this checkout, nil when it doesn't know.
+    private func git(_ arguments: String...) throws -> String? {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", URL(fileURLWithPath: #filePath).deletingLastPathComponent().path] + arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        process.waitUntilExit()
+        return process.terminationStatus == 0 && !output.isEmpty ? output : nil
     }
 }

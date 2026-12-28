@@ -1,17 +1,22 @@
 import Foundation
 
 /// Spec 012: which branch a Debug build came from, written into Info.plist at build time.
-/// Release builds carry no keys, so `current` is nil and the menu shows nothing.
+/// A key is absent when git didn't know the value; that is "" here (B-072).
 struct GitBuildInfo {
     let branch: String
     let commit: String
     let dirty: Bool
 
+    /// nil in Release builds, so the menu shows nothing. A Debug build without git still says "unknown build".
     static let current: GitBuildInfo? = {
+        #if DEBUG
         let info = Bundle.main.infoDictionary ?? [:]
-        guard let branch = info["RecorderGitBranch"] as? String else { return nil }
-        return GitBuildInfo(branch: branch, commit: info["RecorderGitCommit"] as? String ?? "",
+        return GitBuildInfo(branch: info["RecorderGitBranch"] as? String ?? "",
+                            commit: info["RecorderGitCommit"] as? String ?? "",
                             dirty: info["RecorderGitDirty"] as? String == "true")
+        #else
+        return nil
+        #endif
     }()
 
     /// Line 1: "Feature 012 · slug" or "Bug B-014 · slug", nil for any other branch.
